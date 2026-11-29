@@ -13,6 +13,8 @@ pub const QMF_ROUNDTRIP_LATENCY_SAMPLES: usize = 577;
 /// Length of the normative prototype and analysis state.
 pub const QMF_LENGTH: usize = 640;
 const SYNTHESIS_LENGTH: usize = 2 * QMF_LENGTH;
+const ANALYSIS_TILE_WIDTH: usize = 8;
+const SYNTHESIS_TILE_WIDTH: usize = 8;
 const PHASE_TABLE_LENGTH: usize = QMF_BANDS * (2 * QMF_BANDS);
 
 #[allow(dead_code)]
@@ -32,39 +34,78 @@ fn prototype_f64() -> &'static [f64] {
     })
 }
 
-fn analysis_phases() -> &'static [Complex64] {
-    // These are the exact `from_polar(1.0, angle)` factors from the analysis
-    // equation. Only their construction moves out of the block loop.
-    static PHASES: OnceLock<Box<[Complex64]>> = OnceLock::new();
+fn analysis_phase(subband: usize, folded_index: usize) -> Complex64 {
+    let angle = PI * (subband as f64 + 0.5) * (folded_index as f64 - 0.5) / QMF_BANDS as f64;
+    Complex64::from_polar(1.0, angle)
+}
+
+fn analysis_phases() -> &'static [[Complex64; ANALYSIS_TILE_WIDTH]] {
+    static PHASES: OnceLock<Box<[[Complex64; ANALYSIS_TILE_WIDTH]]>> = OnceLock::new();
     PHASES.get_or_init(|| {
-        let mut phases = vec![Complex64::ZERO; PHASE_TABLE_LENGTH].into_boxed_slice();
-        for (index, phase) in phases.iter_mut().enumerate() {
-            let subband = index / (2 * QMF_BANDS);
-            let folded_index = index % (2 * QMF_BANDS);
-            let angle =
-                PI * (subband as f64 + 0.5) * (folded_index as f64 - 0.5) / QMF_BANDS as f64;
-            *phase = Complex64::from_polar(1.0, angle);
+        let mut phases =
+            vec![[Complex64::ZERO; ANALYSIS_TILE_WIDTH]; PHASE_TABLE_LENGTH / ANALYSIS_TILE_WIDTH]
+                .into_boxed_slice();
+        for (tile_index, tile) in phases.chunks_exact_mut(2 * QMF_BANDS).enumerate() {
+            for (folded_index, row) in tile.iter_mut().enumerate() {
+                for (lane, phase) in row.iter_mut().enumerate() {
+                    *phase = analysis_phase(tile_index * ANALYSIS_TILE_WIDTH + lane, folded_index);
+                }
+            }
         }
         phases
     })
 }
 
-fn synthesis_phases() -> &'static [Complex64] {
-    // Store synthesis phases in the loop's [sample][subband] traversal order;
-    // this preserves each equation while keeping the inner loop contiguous.
-    static PHASES: OnceLock<Box<[Complex64]>> = OnceLock::new();
+fn synthesis_phase(sample_index: usize, subband: usize) -> Complex64 {
+    // Clause 7.3 centers the synthesis index at j - 128 + 1/2.
+    let angle = PI / 256.0 * (2 * subband + 1) as f64 * (2.0 * sample_index as f64 - 255.0);
+    Complex64::from_polar(1.0, angle)
+}
+
+struct SynthesisPhaseTile {
+    real: [f64; SYNTHESIS_TILE_WIDTH],
+    imag: [f64; SYNTHESIS_TILE_WIDTH],
+}
+
+fn synthesis_phases() -> &'static [SynthesisPhaseTile] {
+    static PHASES: OnceLock<Vec<SynthesisPhaseTile>> = OnceLock::new();
     PHASES.get_or_init(|| {
-        let mut phases = vec![Complex64::ZERO; PHASE_TABLE_LENGTH].into_boxed_slice();
-        for (index, phase) in phases.iter_mut().enumerate() {
-            let sample_index = index / QMF_BANDS;
-            let subband = index % QMF_BANDS;
-            // Clause 7.3 defines N[j,k] with the synthesis index centered at
-            // j - 128 + 1/2, i.e. the equivalent integer term (2*j - 255).
-            let angle = PI / 256.0 * (2 * subband + 1) as f64 * (2.0 * sample_index as f64 - 255.0);
-            *phase = Complex64::from_polar(1.0, angle);
-        }
-        phases
+        (0..PHASE_TABLE_LENGTH / SYNTHESIS_TILE_WIDTH)
+            .map(|index| {
+                let sample_start = index / QMF_BANDS * SYNTHESIS_TILE_WIDTH;
+                let band = index % QMF_BANDS;
+                let phases: [Complex64; SYNTHESIS_TILE_WIDTH] =
+                    std::array::from_fn(|lane| synthesis_phase(sample_start + lane, band));
+                SynthesisPhaseTile {
+                    real: phases.map(|phase| phase.re),
+                    imag: phases.map(|phase| phase.im),
+                }
+            })
+            .collect()
     })
+}
+
+fn synthesize_samples(subbands: &[Complex64; QMF_BANDS], output: &mut [f64]) {
+    // With finite phases, an all-zero slot produces only +0 accumulators.
+    // The caller still advances and folds the synthesis history.
+    if subbands.iter().all(|value| *value == Complex64::ZERO) {
+        output.fill(0.0);
+        return;
+    }
+    // Adjacent lanes accumulate independent samples, allowing SIMD without
+    // changing the subband addition order of any individual sample.
+    for (samples, phases) in output
+        .chunks_exact_mut(SYNTHESIS_TILE_WIDTH)
+        .zip(synthesis_phases().chunks_exact(QMF_BANDS))
+    {
+        let mut sums = [0.0; SYNTHESIS_TILE_WIDTH];
+        for (value, row) in subbands.iter().zip(phases) {
+            for (lane, sample) in sums.iter_mut().enumerate() {
+                *sample += (value.re * row.real[lane] - value.im * row.imag[lane]) / 64.0;
+            }
+        }
+        samples.copy_from_slice(&sums);
+    }
 }
 
 /// Stateful, direct-equation f64 implementation of the clause 7 transform pair.
@@ -103,22 +144,31 @@ impl ReferenceQmf64F64 {
         }
 
         let mut folded = [0.0; 2 * QMF_BANDS];
-        let prototype = prototype_f64();
-        for (index, value) in folded.iter_mut().enumerate() {
-            for fold in 0..QMF_LENGTH / (2 * QMF_BANDS) {
-                let window_index = index + fold * 2 * QMF_BANDS;
-                *value += self.analysis_state[window_index] * prototype[window_index];
+        for (state, window) in self
+            .analysis_state
+            .chunks_exact(folded.len())
+            .zip(prototype_f64().chunks_exact(folded.len()))
+        {
+            for ((output, &sample), &weight) in folded.iter_mut().zip(state).zip(window) {
+                *output += sample * weight;
             }
         }
 
         let mut subbands = [Complex64::ZERO; QMF_BANDS];
-        let phases = analysis_phases();
-        for (subband, output) in subbands.iter_mut().enumerate() {
-            let start = subband * (2 * QMF_BANDS);
-            let row = &phases[start..start + 2 * QMF_BANDS];
-            for (sample, phase) in folded.iter().copied().zip(row.iter()) {
-                *output += Complex64::new(sample * phase.re, sample * phase.im);
+        if folded.iter().all(|&sample| sample == 0.0) {
+            return subbands;
+        }
+        for (outputs, tile) in subbands
+            .chunks_exact_mut(ANALYSIS_TILE_WIDTH)
+            .zip(analysis_phases().chunks_exact(folded.len()))
+        {
+            let mut sums = [Complex64::ZERO; ANALYSIS_TILE_WIDTH];
+            for (sample, phases) in folded.iter().copied().zip(tile) {
+                for (output, phase) in sums.iter_mut().zip(phases) {
+                    *output += Complex64::new(sample * phase.re, sample * phase.im);
+                }
             }
+            outputs.copy_from_slice(&sums);
         }
         subbands
     }
@@ -129,14 +179,7 @@ impl ReferenceQmf64F64 {
         self.synthesis_state
             .copy_within(0..SYNTHESIS_LENGTH - 2 * QMF_BANDS, 2 * QMF_BANDS);
 
-        let phases = synthesis_phases();
-        for (index, state_sample) in self.synthesis_state[..2 * QMF_BANDS].iter_mut().enumerate() {
-            let mut sample = 0.0;
-            for (subband, value) in subbands.iter().enumerate() {
-                sample += (value * phases[index * QMF_BANDS + subband]).re / 64.0;
-            }
-            *state_sample = sample;
-        }
+        synthesize_samples(subbands, &mut self.synthesis_state[..2 * QMF_BANDS]);
 
         let mut pcm = [0.0; QMF_BANDS];
         let prototype = prototype_f64();
@@ -190,10 +233,9 @@ mod tests {
         }
 
         let mut subbands = [Complex64::ZERO; QMF_BANDS];
-        let phases = analysis_phases();
         for (subband, output) in subbands.iter_mut().enumerate() {
             for (index, sample) in folded.iter().copied().enumerate() {
-                let phase = phases[subband * (2 * QMF_BANDS) + index];
+                let phase = analysis_phase(subband, index);
                 *output += Complex64::new(sample * phase.re, sample * phase.im);
             }
         }
@@ -257,7 +299,35 @@ mod tests {
     }
 
     #[test]
-    fn zipped_analysis_matches_original_indexed_f64_bits() {
+    fn tiled_synthesis_matches_original_sample_order_bits() {
+        let mut output = [0.0; 2 * QMF_BANDS];
+        for block_index in 0..128 {
+            let real = deterministic_block(block_index);
+            let imaginary = deterministic_block(block_index + 173);
+            let subbands = std::array::from_fn(|band| match block_index {
+                0 => Complex64::new(-0.0, 0.0),
+                1 => Complex64::new(real[band] * f64::MIN_POSITIVE, imaginary[band]),
+                2 => Complex64::new(real[band], imaginary[band] * f64::MIN_POSITIVE),
+                _ => Complex64::new(real[band], imaginary[band]),
+            });
+            synthesize_samples(&subbands, &mut output);
+
+            for (sample_index, actual) in output.iter().enumerate() {
+                let mut expected = 0.0;
+                for (band, value) in subbands.iter().enumerate() {
+                    expected += (value * synthesis_phase(sample_index, band)).re / 64.0;
+                }
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "synthesis bits at block {block_index}, sample {sample_index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tiled_analysis_matches_original_indexed_f64_bits() {
         let mut candidate = ReferenceQmf64F64::new();
         let mut reference = ReferenceQmf64F64::new();
         let mut block_index = 0;

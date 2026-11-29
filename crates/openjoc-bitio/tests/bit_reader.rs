@@ -79,6 +79,26 @@ fn truncated_subreader_request_does_not_advance_parent() {
     assert_eq!(parent.bits_remaining(), 8);
 }
 
+#[test]
+fn reads_every_width_at_every_bit_offset_against_scalar_oracle() {
+    let bytes = [0xd2, 0x91, 0xa8, 0x13, 0x7e, 0x01, 0xdc, 0x9b, 0x59];
+    for offset in 0..=7 {
+        for width in 0..=64 {
+            let mut reader = BitReader::new(&bytes);
+            reader.read_bits(offset).unwrap();
+            let mut field = reader.take_bits(usize::from(width)).unwrap();
+            let expected = (offset..offset + width).fold(0_u64, |word, position| {
+                let bit = bytes[usize::from(position / 8)] >> (7 - position % 8) & 1;
+                (word << 1) | u64::from(bit)
+            });
+            assert_eq!(field.read_bits(width), Ok(expected), "{offset}/{width}");
+            assert_eq!(field.bits_remaining(), 0);
+            assert_eq!(field.read_bits(0), Ok(0));
+            assert!(field.read_bit().is_err());
+        }
+    }
+}
+
 proptest! {
     #[test]
     fn sequential_bits_match_a_boolean_oracle(bytes in proptest::collection::vec(any::<u8>(), 0..128)) {

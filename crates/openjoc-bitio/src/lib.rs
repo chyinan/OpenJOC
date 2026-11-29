@@ -140,18 +140,26 @@ impl BitRead for BitReader<'_> {
             .bit_position
             .checked_add(requested)
             .ok_or(BitError::LengthOverflow)?;
-        let mut value = 0_u64;
-        while self.bit_position < end {
-            let byte_index = self.bit_position / 8;
-            let bit_index = self.bit_position % 8;
-            let bit = (self.bytes[byte_index] >> (7 - bit_index)) & 1;
-            value = (value << 1) | u64::from(bit);
-            self.bit_position = self
-                .bit_position
-                .checked_add(1)
-                .ok_or(BitError::LengthOverflow)?;
+        if requested == 0 {
+            return Ok(0);
         }
-        Ok(value)
+
+        let bytes = &self.bytes[self.bit_position / 8..end.div_ceil(8)];
+        let trailing = (8 - end % 8) % 8;
+        let value = match *bytes {
+            [a] => u64::from(a) >> trailing,
+            [a, b] => u64::from(u16::from_be_bytes([a, b])) >> trailing,
+            [a, b, c] => u64::from(u32::from_be_bytes([0, a, b, c])) >> trailing,
+            _ => {
+                // An unaligned 64-bit field can occupy nine bytes.
+                let joined = bytes
+                    .iter()
+                    .fold(0_u128, |word, &byte| (word << 8) | u128::from(byte));
+                (joined >> trailing) as u64
+            }
+        };
+        self.bit_position = end;
+        Ok(value & (u64::MAX >> (64 - requested)))
     }
 
     fn bits_remaining(&self) -> usize {

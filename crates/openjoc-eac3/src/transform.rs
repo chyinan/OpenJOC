@@ -12,6 +12,7 @@ const TRANSFORM_SAMPLES: usize = 512;
 const HALF_SAMPLES: usize = 256;
 const QUARTER_SAMPLES: usize = 128;
 const EIGHTH_SAMPLES: usize = 64;
+const DFT_TILE_WIDTH: usize = 8;
 
 // ETSI TS 102 366 V1.4.1 Table 6.33, rendered and visually inspected on page
 // 86 at 300 DPI. The table address is (10 * A) + B.
@@ -70,9 +71,9 @@ static SHORT_ROTATIONS: LazyLock<[Complex; EIGHTH_SAMPLES]> = LazyLock::new(|| {
     })
 });
 
-static LONG_INVERSE_ROTATIONS: LazyLock<Vec<Complex>> =
+static LONG_INVERSE_ROTATIONS: LazyLock<Vec<RotationTile>> =
     LazyLock::new(|| inverse_rotation_table(QUARTER_SAMPLES, 8.0));
-static SHORT_INVERSE_ROTATIONS: LazyLock<Vec<Complex>> =
+static SHORT_INVERSE_ROTATIONS: LazyLock<Vec<RotationTile>> =
     LazyLock::new(|| inverse_rotation_table(EIGHTH_SAMPLES, 16.0));
 
 /// The bit-exact intermediate values of one inverse transform.
@@ -281,31 +282,94 @@ fn post_rotate_short_transform(value: Complex, index: usize) -> Complex {
     }
 }
 
-fn inverse_rotation_table(length: usize, stride: f64) -> Vec<Complex> {
-    let mut rotations = Vec::with_capacity(length * length);
-    for n in 0..length {
-        for k in 0..length {
-            let angle = stride * PI * k as f64 * n as f64 / TRANSFORM_SAMPLES as f64;
-            rotations.push(Complex {
-                real: angle.cos(),
-                imag: angle.sin(),
+struct RotationTile {
+    real: [f64; DFT_TILE_WIDTH],
+    imag: [f64; DFT_TILE_WIDTH],
+}
+
+fn inverse_rotation(length_stride: f64, input: usize, output: usize) -> Complex {
+    let angle = length_stride * PI * input as f64 * output as f64 / TRANSFORM_SAMPLES as f64;
+    Complex {
+        real: angle.cos(),
+        imag: angle.sin(),
+    }
+}
+
+fn inverse_rotation_table(length: usize, stride: f64) -> Vec<RotationTile> {
+    let mut rotations = Vec::with_capacity(length * (length / DFT_TILE_WIDTH));
+    for tile_start in (0..length).step_by(DFT_TILE_WIDTH) {
+        for input in 0..length {
+            let phases: [Complex; DFT_TILE_WIDTH] =
+                std::array::from_fn(|lane| inverse_rotation(stride, input, tile_start + lane));
+            rotations.push(RotationTile {
+                real: phases.map(|phase| phase.real),
+                imag: phases.map(|phase| phase.imag),
             });
         }
     }
     rotations
 }
 
-// Direct inverse complex DFT: positive-exponent rotations, with no 1/N scaling.
+#[inline]
+fn accumulate_dft_tile(
+    input: Complex,
+    rotation: &RotationTile,
+    real: &mut [f64; DFT_TILE_WIDTH],
+    imag: &mut [f64; DFT_TILE_WIDTH],
+) {
+    for lane in 0..DFT_TILE_WIDTH {
+        real[lane] += input.real * rotation.real[lane] - input.imag * rotation.imag[lane];
+        imag[lane] += input.real * rotation.imag[lane] + input.imag * rotation.real[lane];
+    }
+}
+
+// Vectorize across independent output bins. Each bin visits the input bins in
+// their original order, so the two f64 reductions keep their original rounding.
 fn inverse_dft_unnormalized<const N: usize>(
     input: &[Complex; N],
-    rotations: &[Complex],
+    rotations: &[RotationTile],
 ) -> [Complex; N] {
-    debug_assert_eq!(rotations.len(), N * N);
+    debug_assert_eq!(N % DFT_TILE_WIDTH, 0);
+    debug_assert_eq!(rotations.len(), N * (N / DFT_TILE_WIDTH));
+    // LFE and other sparse blocks can skip zero complex inputs. Each term
+    // contributes only signed zero, and a sum started at +0 cannot become -0.
+    let mut active_bins = [0; DFT_TILE_WIDTH];
+    let mut nonzero = input
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| value.real != 0.0 || value.imag != 0.0)
+        .map(|(index, _)| index);
+    let mut count = 0;
+    for index in nonzero.by_ref().take(DFT_TILE_WIDTH) {
+        active_bins[count] = index;
+        count += 1;
+    }
+    let sparse = nonzero.next().is_none();
+    if sparse && count == 0 {
+        return [Complex::default(); N];
+    }
+
     let mut output = [Complex::default(); N];
-    for (value, row) in output.iter_mut().zip(rotations.chunks_exact(N)) {
-        for (input_value, rotation) in input.iter().zip(row) {
-            value.real += input_value.real * rotation.real - input_value.imag * rotation.imag;
-            value.imag += input_value.real * rotation.imag + input_value.imag * rotation.real;
+    for (output, tile) in output
+        .chunks_exact_mut(DFT_TILE_WIDTH)
+        .zip(rotations.chunks_exact(N))
+    {
+        let mut real = [0.0; DFT_TILE_WIDTH];
+        let mut imag = [0.0; DFT_TILE_WIDTH];
+        if sparse {
+            for &bin in &active_bins[..count] {
+                accumulate_dft_tile(input[bin], &tile[bin], &mut real, &mut imag);
+            }
+        } else {
+            for (&input, rotation) in input.iter().zip(tile) {
+                accumulate_dft_tile(input, rotation, &mut real, &mut imag);
+            }
+        }
+        for (lane, value) in output.iter_mut().enumerate() {
+            *value = Complex {
+                real: real[lane],
+                imag: imag[lane],
+            };
         }
     }
     output
@@ -332,4 +396,61 @@ fn validate_transform_coefficients(coefficients: &[f64]) -> Result<(), Eac3Error
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_dft_bits<const N: usize>(stride: f64, rotations: &[RotationTile]) {
+        for pattern in 0..16 {
+            let input: [Complex; N] = std::array::from_fn(|index| {
+                let real = ((index * 19 + pattern * 17) % 101) as f64 / 32.0 - 1.0;
+                let imag = ((index * 23 + pattern * 43) % 107) as f64 / 64.0 - 0.25;
+                match pattern {
+                    0 => Complex {
+                        real: -0.0,
+                        imag: 0.0,
+                    },
+                    1 => Complex {
+                        real: real * f64::MIN_POSITIVE,
+                        imag,
+                    },
+                    2 if index > 7 => Complex::default(),
+                    3 if index % 9 != 0 => Complex::default(),
+                    4 if index > 2 => Complex::default(),
+                    4 => Complex {
+                        real: real * f64::MIN_POSITIVE,
+                        imag: 0.0,
+                    },
+                    _ => Complex { real, imag },
+                }
+            });
+            let actual = inverse_dft_unnormalized(&input, rotations);
+            for (bin, value) in actual.iter().enumerate() {
+                let mut expected = Complex::default();
+                for (input_bin, input) in input.iter().enumerate() {
+                    let rotation = inverse_rotation(stride, input_bin, bin);
+                    expected.real += input.real * rotation.real - input.imag * rotation.imag;
+                    expected.imag += input.real * rotation.imag + input.imag * rotation.real;
+                }
+                assert_eq!(
+                    value.real.to_bits(),
+                    expected.real.to_bits(),
+                    "real bin {bin}"
+                );
+                assert_eq!(
+                    value.imag.to_bits(),
+                    expected.imag.to_bits(),
+                    "imag bin {bin}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tiled_inverse_dft_matches_original_bits_for_long_and_short_blocks() {
+        assert_dft_bits::<QUARTER_SAMPLES>(8.0, &LONG_INVERSE_ROTATIONS);
+        assert_dft_bits::<EIGHTH_SAMPLES>(16.0, &SHORT_INVERSE_ROTATIONS);
+    }
 }
