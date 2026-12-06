@@ -133,6 +133,12 @@ jobs:
       - name: Cargo package verification
         run: cargo package --workspace --locked
 
+      - name: Built-in HRTF crate size and byte restore
+        run: python scripts/check_hrtf_crate_size.py
+
+      - name: CLI without embedded HRTF
+        run: cargo check -p openjoc-cli --locked --no-default-features
+
       - name: Diff check
         run: git diff --check
 

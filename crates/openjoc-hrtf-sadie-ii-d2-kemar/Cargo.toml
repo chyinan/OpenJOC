@@ -1,0 +1,27 @@
+[package]
+name = "openjoc-hrtf-sadie-ii-d2-kemar"
+version.workspace = true
+description = "SADIE II D2/KEMAR built-in HRTF resource for OpenJOC"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+include = [
+    "/Cargo.toml",
+    "/README.md",
+    "/LICENSE",
+    "/NOTICE",
+    "/build.rs",
+    "/src/**",
+    "/assets/distribution.bin",
+]
+
+[build-dependencies]
+openjoc-hrtf-distribution = { version = "0.21.1", path = "../openjoc-hrtf-distribution" }
+
+[dev-dependencies]
+sha2 = "0.10"
+
+[lints]
+workspace = true

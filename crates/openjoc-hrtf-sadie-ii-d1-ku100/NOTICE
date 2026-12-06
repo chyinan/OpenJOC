@@ -1,0 +1,9 @@
+SADIE II D1 / Neumann KU100
+
+Dataset: SADIE II Database, University of York Audio Lab.
+Record: https://zenodo.org/records/10886409
+DOI: https://doi.org/10.5281/zenodo.10886409
+Upstream: https://sofacoustics.org/data/database/sadie/D1_48K_24bit_256tap_FIR_SOFA.sofa
+License: Apache License 2.0
+
+OpenJOC retains the prepared .ojhrtf v2 measurements and restores those bytes at build time from assets/distribution.bin. SHA-256 of the restored file: 78d048a68f84d34051578c262e401e35baa0e718901f85349afe0232f985d4df

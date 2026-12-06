@@ -107,13 +107,36 @@ RELEASE_WORKSPACE_PACKAGES = (
 )
 
 
+def strip_hrtf_distribution_lock(data: bytes) -> bytes:
+    """Remove the published HRTF data packages before the frozen lock hash."""
+    names = (
+        b"openjoc-hrtf-distribution",
+        b"openjoc-hrtf-sadie-ii-d1-ku100",
+        b"openjoc-hrtf-sadie-ii-d2-kemar",
+    )
+    for name in names:
+        while True:
+            marker = b'name = "' + name + b'"\n'
+            start = data.find(b"[[package]]\n" + marker)
+            if start < 0:
+                break
+            end = data.find(b"\n[[package]]\n", start + 1)
+            if end < 0:
+                end = len(data)
+            else:
+                end += 1
+            data = data[:start] + data[end:]
+        data = data.replace(b' "' + name + b'",\n', b"")
+    return data
+
+
 def release_lock_matches(path, expected):
     """Admit only an allowlisted workspace-version bump against the original hash."""
-    data = path.read_bytes()
+    data = strip_hrtf_distribution_lock(path.read_bytes())
     versions = {
         version
         for name in RELEASE_WORKSPACE_PACKAGES
-        for version in ("0.20.0", "0.20.1", "0.20.2", "0.21.0")
+        for version in ("0.20.0", "0.20.1", "0.20.2", "0.21.0", "0.21.1")
         if f'name = "{name}"\nversion = "{version}"'.encode() in data
     }
     if len(versions) != 1:

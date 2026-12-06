@@ -28,7 +28,17 @@ Read the [capability matrix](docs/site/project/capabilities.md) for the evidence
 
 ## Quick start
 
-Build or download OpenJOC, then render a JOC programme:
+Install the CLI from crates.io, or add the library to a Rust project:
+
+```sh
+cargo install openjoc-cli --locked
+openjoc --version
+cargo add openjoc-api
+```
+
+The default install embeds the SADIE II D1/KU100 and D2/KEMAR HRTFs. No extra HRTF download is required for binaural rendering. `openjoc-cli` is the package name; `openjoc` is the command.
+
+Build from a checkout or download a release archive, then render a JOC programme:
 
 ```sh
 openjoc render-joc input.m4a --layout 7.1.4 --output output.wav
