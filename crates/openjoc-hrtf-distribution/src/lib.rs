@@ -23,8 +23,8 @@ pub fn pack_ojhrtf(original: &[u8]) -> Result<Vec<u8>, String> {
     let mut highs = Vec::new();
     let mut offset = FILE_HEADER_BYTES + PAYLOAD_HEADER_BYTES;
     for prefix in &prefixes {
-        let tap_count =
-            u32::from_le_bytes(prefix[24..28].try_into().expect("prefix slice")) as usize;
+        let tap_count = usize::try_from(le_u32(&prefix[24..28])?)
+            .map_err(|_| "direction tap count does not fit this platform".to_owned())?;
         let tap_bytes = tap_count
             .checked_mul(8)
             .ok_or_else(|| "FIR byte length overflow".to_owned())?;
@@ -34,9 +34,9 @@ pub fn pack_ojhrtf(original: &[u8]) -> Result<Vec<u8>, String> {
             .ok_or_else(|| "truncated FIR payload".to_owned())?;
         offset += tap_bytes;
         for chunk in taps.chunks_exact(4) {
-            let sample = f32::from_le_bytes(chunk.try_into().expect("f32 slice"));
+            let sample = le_f32(chunk)?;
             let integer = exact_i24(sample)?;
-            let bits = integer as u32;
+            let bits = u32::from_le_bytes(integer.to_le_bytes());
             lows.push(bits as u8);
             mids.push((bits >> 8) as u8);
             highs.push((bits >> 16) as u8);
@@ -73,13 +73,13 @@ pub fn restore_ojhrtf(packed: &[u8]) -> Result<Vec<u8>, String> {
     if packed.len() < 24 || &packed[..8] != DISTRIBUTION_MAGIC {
         return Err("bad HRTF distribution magic".to_owned());
     }
-    let version = u32::from_le_bytes(packed[8..12].try_into().expect("version slice"));
-    let original_len =
-        u32::from_le_bytes(packed[12..16].try_into().expect("length slice")) as usize;
-    let preserved_len =
-        u32::from_le_bytes(packed[16..20].try_into().expect("length slice")) as usize;
-    let coefficient_count =
-        u32::from_le_bytes(packed[20..24].try_into().expect("count slice")) as usize;
+    let version = le_u32(&packed[8..12])?;
+    let original_len = usize::try_from(le_u32(&packed[12..16])?)
+        .map_err(|_| "original HRTF length does not fit this platform".to_owned())?;
+    let preserved_len = usize::try_from(le_u32(&packed[16..20])?)
+        .map_err(|_| "preserved HRTF length does not fit this platform".to_owned())?;
+    let coefficient_count = usize::try_from(le_u32(&packed[20..24])?)
+        .map_err(|_| "coefficient count does not fit this platform".to_owned())?;
     if version != DISTRIBUTION_VERSION {
         return Err(format!("unsupported HRTF distribution version {version}"));
     }
@@ -110,8 +110,8 @@ pub fn restore_ojhrtf(packed: &[u8]) -> Result<Vec<u8>, String> {
     let mut coefficient = 0usize;
     while prefix_at < preserved.len() {
         let prefix = &preserved[prefix_at..prefix_at + RECORD_PREFIX_BYTES];
-        let tap_count =
-            u32::from_le_bytes(prefix[24..28].try_into().expect("prefix slice")) as usize;
+        let tap_count = usize::try_from(le_u32(&prefix[24..28])?)
+            .map_err(|_| "direction tap count does not fit this platform".to_owned())?;
         let pair_count = tap_count
             .checked_mul(2)
             .ok_or_else(|| "FIR coefficient count overflow".to_owned())?;
@@ -143,11 +143,11 @@ fn validated_prefixes(original: &[u8]) -> Result<Vec<[u8; RECORD_PREFIX_BYTES]>,
     if &original[..8] != FILE_MAGIC {
         return Err("bad .ojhrtf magic".to_owned());
     }
-    let version = u32::from_le_bytes(original[8..12].try_into().expect("version slice"));
+    let version = le_u32(&original[8..12])?;
     if version != ASSET_VERSION {
         return Err(format!("unsupported .ojhrtf version {version}"));
     }
-    let payload_len = u64::from_le_bytes(original[16..24].try_into().expect("length slice"));
+    let payload_len = le_u64(&original[16..24])?;
     if payload_len != (original.len() - FILE_HEADER_BYTES) as u64 {
         return Err("payload length does not match the .ojhrtf header".to_owned());
     }
@@ -158,14 +158,14 @@ fn validated_prefixes(original: &[u8]) -> Result<Vec<[u8; RECORD_PREFIX_BYTES]>,
     if &payload[..8] != PAYLOAD_MAGIC {
         return Err("bad packed-payload magic".to_owned());
     }
-    let direction_count =
-        u32::from_le_bytes(payload[12..16].try_into().expect("count slice")) as usize;
-    let max_taps = u32::from_le_bytes(payload[16..20].try_into().expect("count slice"));
-    let coordinate_code = u32::from_le_bytes(payload[20..24].try_into().expect("code slice"));
-    let ear_order_code = u32::from_le_bytes(payload[24..28].try_into().expect("code slice"));
-    let direction_code = u32::from_le_bytes(payload[28..32].try_into().expect("code slice"));
-    let tap_code = u32::from_le_bytes(payload[32..36].try_into().expect("code slice"));
-    let delay_code = u32::from_le_bytes(payload[36..40].try_into().expect("code slice"));
+    let direction_count = usize::try_from(le_u32(&payload[12..16])?)
+        .map_err(|_| "direction count does not fit this platform".to_owned())?;
+    let max_taps = le_u32(&payload[16..20])?;
+    let coordinate_code = le_u32(&payload[20..24])?;
+    let ear_order_code = le_u32(&payload[24..28])?;
+    let direction_code = le_u32(&payload[28..32])?;
+    let tap_code = le_u32(&payload[32..36])?;
+    let delay_code = le_u32(&payload[36..40])?;
     if coordinate_code != 1
         || ear_order_code != 1
         || direction_code != 1
@@ -189,7 +189,7 @@ fn validated_prefixes(original: &[u8]) -> Result<Vec<[u8; RECORD_PREFIX_BYTES]>,
             .ok_or_else(|| "truncated direction prefix".to_owned())?;
         let mut prefix = [0u8; RECORD_PREFIX_BYTES];
         prefix.copy_from_slice(prefix_bytes);
-        let tap_count = u32::from_le_bytes(prefix[24..28].try_into().expect("prefix slice"));
+        let tap_count = le_u32(&prefix[24..28])?;
         if tap_count == 0 || tap_count > max_taps {
             return Err("direction tap count is outside the payload header".to_owned());
         }
@@ -222,7 +222,8 @@ fn exact_i24(sample: f32) -> Result<i32, String> {
             "FIR coefficient {sample:?} is outside the signed 24-bit range"
         ));
     }
-    let integer = integer as i32;
+    let integer = i32::try_from(integer)
+        .map_err(|_| format!("FIR coefficient {sample:?} does not fit in i32"))?;
     if i24_to_f32_value(integer).to_bits() != sample.to_bits() {
         return Err(format!(
             "FIR coefficient {sample:?} does not round-trip through signed 24-bit storage"
@@ -241,6 +242,27 @@ fn i24_to_f32(low: u8, mid: u8, high: u8) -> f32 {
 
 fn i24_to_f32_value(integer: i32) -> f32 {
     (integer as f32) / (SCALE as f32)
+}
+
+fn le_u32(bytes: &[u8]) -> Result<u32, String> {
+    let array: [u8; 4] = bytes
+        .try_into()
+        .map_err(|_| "expected a 4-byte little-endian field".to_owned())?;
+    Ok(u32::from_le_bytes(array))
+}
+
+fn le_u64(bytes: &[u8]) -> Result<u64, String> {
+    let array: [u8; 8] = bytes
+        .try_into()
+        .map_err(|_| "expected an 8-byte little-endian field".to_owned())?;
+    Ok(u64::from_le_bytes(array))
+}
+
+fn le_f32(bytes: &[u8]) -> Result<f32, String> {
+    let array: [u8; 4] = bytes
+        .try_into()
+        .map_err(|_| "expected a 4-byte little-endian field".to_owned())?;
+    Ok(f32::from_le_bytes(array))
 }
 
 fn u32_len(len: usize) -> Result<u32, String> {
