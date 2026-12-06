@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.21.1] — 2026-12-06
+
+### Added
+
+- Publish the CLI and library crates. Install the command with
+  `cargo install openjoc-cli --locked` and add the library with
+  `cargo add openjoc-api`.
+- Package the two built-in SADIE II HRTFs as `openjoc-hrtf-sadie-ii-d1-ku100`
+  and `openjoc-hrtf-sadie-ii-d2-kemar`. The default `embedded-builtin-hrtf`
+  feature still embeds both. Disabling it does not fetch either archive.
+
+### Changed
+
+- Store each built-in HRTF as an exact signed-24-bit distribution payload and
+  restore the original `.ojhrtf` bytes at build time. Direction, delay, and
+  checksum bytes stay intact, and a coefficient that is not an exact signed
+  24-bit value is rejected.
+
 ## [0.21.0] — 2026-11-28
 
 ### Added

@@ -3,13 +3,23 @@
 
 # 安装
 
-你可以直接使用发行版压缩包，也可以从仓库源代码构建 CLI。
+你可以从 crates.io 安装，也可以使用发行版压缩包，或者从仓库源代码构建 CLI。
+
+## crates.io
+
+```sh
+cargo install openjoc-cli --locked
+openjoc --version
+cargo add openjoc-api
+```
+
+crates.io 上的包名是 `openjoc-cli`，安装后的命令是 `openjoc`。默认安装包含 SADIE II 的 D1/KU100 和 D2/KEMAR 两套 HRTF，双耳渲染不需要再下载 HRTF。只有在构建需要排除这两份资源时，才关闭 `embedded-builtin-hrtf` feature。
 
 ## 发行版压缩包
 
 从 [OpenJOC 发行版页面](https://github.com/chyinan/OpenJOC/releases)下载与你的平台匹配的软件包。把它解压到自己有权限管理的目录，然后将 CLI 加入 `PATH`，或者直接使用完整路径调用。
 
-v0.21.0 提供 macOS arm64、Windows x86_64 和 GNU/Linux x86_64 版本。不同平台的软件包有各自的运行时和许可要求；请参考压缩包附带的快速开始说明。
+v0.21.1 提供 macOS arm64、Windows x86_64 和 GNU/Linux x86_64 版本。不同平台的软件包有各自的运行时和许可要求；请参考压缩包附带的快速开始说明。
 
 ## 从源代码构建
 

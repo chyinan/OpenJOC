@@ -1,0 +1,15 @@
+[package]
+name = "openjoc-hrtf-distribution"
+version.workspace = true
+description = "Lossless signed-24-bit packing for OpenJOC built-in HRTF resources"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+
+[dependencies]
+sha2 = "0.10"
+
+[lints]
+workspace = true

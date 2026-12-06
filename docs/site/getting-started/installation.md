@@ -1,12 +1,22 @@
 # Installation
 
-You can use a release archive or build the CLI from the repository.
+You can install from crates.io, use a release archive, or build the CLI from the repository.
+
+## crates.io
+
+```sh
+cargo install openjoc-cli --locked
+openjoc --version
+cargo add openjoc-api
+```
+
+`openjoc-cli` is the crates.io package and `openjoc` is the installed command. A default installation embeds both SADIE II presets, D1/KU100 and D2/KEMAR, so binaural rendering does not download an HRTF. Disable the `embedded-builtin-hrtf` feature only when a build should omit those resources.
 
 ## Release archive
 
 Download the matching platform asset from the [OpenJOC releases page](https://github.com/chyinan/OpenJOC/releases). Extract it into a directory you control and put the CLI on your `PATH`, or invoke it by its full path.
 
-The v0.21.0 release workflow targets macOS arm64, Windows x86_64, and GNU/Linux x86_64. Ecosystem packages have their own runtime and licensing boundaries; use the package quick-start material that ships with each archive.
+The v0.21.1 release workflow targets macOS arm64, Windows x86_64, and GNU/Linux x86_64. Ecosystem packages have their own runtime and licensing boundaries; use the package quick-start material that ships with each archive.
 
 ## Build from source
 

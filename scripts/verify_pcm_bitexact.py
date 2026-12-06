@@ -731,6 +731,88 @@ def install_baseline_feature_overlay(baseline_root: Path) -> None:
         path.write_bytes(expected)
 
 
+HRTF_DATA_CRATES = (
+    "openjoc-hrtf-sadie-ii-d1-ku100",
+    "openjoc-hrtf-sadie-ii-d2-kemar",
+)
+HRTF_CRATES = ("openjoc-hrtf-distribution", *HRTF_DATA_CRATES)
+HRTF_MEMBERS = tuple(f"crates/{name}" for name in HRTF_CRATES)
+CLI_HRTF_FEATURES = {
+    "default": ["embedded-builtin-hrtf"],
+    "embedded-builtin-hrtf": [
+        "openjoc-api/embedded-builtin-hrtf",
+        "openjoc-sofa/embedded-builtin-hrtf",
+    ],
+}
+CAPI_HRTF_FEATURES = {
+    "default": ["embedded-builtin-hrtf"],
+    "embedded-builtin-hrtf": ["openjoc-api/embedded-builtin-hrtf"],
+}
+
+
+def normalize_hrtf_distribution_workspace(candidate: dict, baseline: dict) -> None:
+    """Remove the published HRTF data members when they are the only additions."""
+    members = candidate["workspace"]["members"]
+    baseline_members = baseline["workspace"]["members"]
+    extra = [member for member in members if member not in baseline_members]
+    if not extra:
+        return
+    if extra != list(HRTF_MEMBERS):
+        raise GateError(f"unexpected workspace members: {extra}")
+    candidate["workspace"]["members"] = [
+        member for member in members if member not in HRTF_MEMBERS
+    ]
+
+
+def normalize_hrtf_distribution_manifest(member: str, candidate: dict, old: str, new: str) -> None:
+    """Fold the lossless HRTF packaging edges back to the frozen manifest shape."""
+    if member == "crates/openjoc-sofa":
+        package = candidate.get("package", {})
+        if package.get("exclude") == ["assets/*.ojhrtf"]:
+            package.pop("exclude")
+        feature = candidate.get("features", {}).get("embedded-builtin-hrtf")
+        expected = [f"dep:{name}" for name in HRTF_DATA_CRATES]
+        if feature == expected:
+            candidate["features"]["embedded-builtin-hrtf"] = []
+            for name in HRTF_DATA_CRATES:
+                dependency = candidate.get("dependencies", {}).pop(name, None)
+                if dependency != {"version": new, "path": f"../{name}", "optional": True}:
+                    raise GateError(f"unexpected sofa HRTF data dependency: {dependency}")
+    if member == "crates/openjoc-cli" and candidate.get("features") == CLI_HRTF_FEATURES:
+        candidate.pop("features")
+        for name in ("openjoc-api", "openjoc-ffmpeg", "openjoc-render-scene", "openjoc-sofa"):
+            if candidate["dependencies"][name].pop("default-features", None) is not False:
+                raise GateError(f"cli dependency must disable default features: {name}")
+    if member == "crates/openjoc-ffmpeg":
+        candidate.get("dependencies", {}).get("openjoc-api", {}).pop("default-features", None)
+    if member == "crates/openjoc-render-scene":
+        candidate.get("dependencies", {}).get("openjoc-sofa", {}).pop("default-features", None)
+    if member == "crates/openjoc-capi" and candidate.get("features") == CAPI_HRTF_FEATURES:
+        candidate.pop("features")
+        if candidate["dependencies"]["openjoc-api"].pop("default-features", None) is not False:
+            raise GateError("capi API dependency must disable default features")
+    _ = old
+
+
+def normalize_hrtf_distribution_lock(lock: dict) -> None:
+    """Drop the HRTF distribution packages and their lock edges."""
+    names = set(HRTF_CRATES)
+    lock["package"] = [
+        package for package in lock.get("package", []) if package.get("name") not in names
+    ]
+    for package in lock["package"]:
+        dependencies = package.get("dependencies")
+        if not dependencies:
+            continue
+        filtered = [edge for edge in dependencies if edge.split(" ")[0] not in names]
+        if filtered == dependencies:
+            continue
+        if filtered:
+            package["dependencies"] = filtered
+        else:
+            del package["dependencies"]
+
+
 def validate_versioned_dependencies(baseline_root: Path, candidate_root: Path) -> None:
     """Compare Cargo metadata with exact release, parser and native-layout allowances.
 
@@ -763,11 +845,12 @@ def validate_versioned_dependencies(baseline_root: Path, candidate_root: Path) -
     candidate_workspace = read(candidate_root / "Cargo.toml")
     old = baseline_workspace["workspace"]["package"]["version"]
     new = candidate_workspace["workspace"]["package"]["version"]
-    historical = old == "0.18.0" and new in ("0.18.0", "0.19.0", "0.20.0", "0.20.1", "0.20.2", "0.21.0")
-    current = old == "0.20.1" and new in ("0.20.1", "0.20.2", "0.21.0")
+    historical = old == "0.18.0" and new in ("0.18.0", "0.19.0", "0.20.0", "0.20.1", "0.20.2", "0.21.0", "0.21.1")
+    current = old == "0.20.1" and new in ("0.20.1", "0.20.2", "0.21.0", "0.21.1")
     if not historical and not current:
         raise GateError("unsupported workspace version transition")
     candidate_workspace["workspace"]["package"]["version"] = old
+    normalize_hrtf_distribution_workspace(candidate_workspace, baseline_workspace)
     if candidate_workspace != baseline_workspace:
         raise GateError("workspace manifest differs beyond the release version")
     normalized_manifests = [(candidate_workspace, baseline_workspace)]
@@ -796,6 +879,16 @@ def validate_versioned_dependencies(baseline_root: Path, candidate_root: Path) -
                     if not isinstance(dependency, dict) or "path" not in dependency:
                         continue
                     name = dependency.get("package", alias)
+                    if name in HRTF_DATA_CRATES:
+                        if member != "crates/openjoc-sofa" or dependency.get("optional") is not True:
+                            raise GateError(f"unexpected HRTF data dependency: {member}:{alias}")
+                        if dependency.get("version") != new:
+                            raise GateError(f"wrong HRTF data dependency version: {member}:{alias}")
+                        expected = (candidate_root / f"crates/{name}").resolve()
+                        actual = (candidate_root / member / dependency["path"]).resolve()
+                        if actual != expected:
+                            raise GateError(f"wrong HRTF data dependency path: {member}:{alias}")
+                        continue
                     expected_member = identities.get(name)
                     if expected_member is None:
                         raise GateError(f"unrecognized internal path dependency: {member}:{alias}")
@@ -823,6 +916,7 @@ def validate_versioned_dependencies(baseline_root: Path, candidate_root: Path) -
             if same_metadata(candidate, native_layout):
                 native_scene_dependency = True
                 baseline = native_layout
+        normalize_hrtf_distribution_manifest(member, candidate, old, new)
         if candidate != baseline:
             raise GateError(f"package manifest differs beyond audited allowances: {member}")
         normalized_manifests.append((candidate, baseline))
@@ -833,6 +927,7 @@ def validate_versioned_dependencies(baseline_root: Path, candidate_root: Path) -
         raise GateError("native-layout allowance requires exact normalized manifest field types")
     baseline_lock = read(baseline_root / "Cargo.lock")
     candidate_lock = read(candidate_root / "Cargo.lock")
+    normalize_hrtf_distribution_lock(candidate_lock)
     seen = set()
     for package in candidate_lock.get("package", []):
         name = package["name"]

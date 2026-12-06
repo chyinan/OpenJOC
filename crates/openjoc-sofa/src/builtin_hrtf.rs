@@ -263,8 +263,8 @@ pub fn builtin_hrtf_asset_bytes(preset: BuiltinHrtf) -> Result<&'static [u8], So
     #[cfg(feature = "embedded-builtin-hrtf")]
     {
         Ok(match preset {
-            BuiltinHrtf::SadieD1Ku100 => &include_bytes!("../assets/sadie-ii-d1-ku100.ojhrtf")[..],
-            BuiltinHrtf::SadieD2Kemar => &include_bytes!("../assets/sadie-ii-d2-kemar.ojhrtf")[..],
+            BuiltinHrtf::SadieD1Ku100 => openjoc_hrtf_sadie_ii_d1_ku100::ASSET,
+            BuiltinHrtf::SadieD2Kemar => openjoc_hrtf_sadie_ii_d2_kemar::ASSET,
         })
     }
     #[cfg(not(feature = "embedded-builtin-hrtf"))]
