@@ -339,6 +339,66 @@ impl FinalLinkedGain {
             }
         }
 
+        let (old_norm, new_norm) = self.update_block_gain(peak);
+        for (channel_index, active) in self.active_channels.iter().copied().enumerate() {
+            if !active {
+                continue;
+            }
+            {
+                let previous_history = &self.previous_audio_history[channel_index];
+                let history = &mut self.audio_history[channel_index];
+                // Capture the current block before writing the delayed output;
+                // the previous-history plane supplies Xhist for this write.
+                for (sample_index, source) in channels[channel_index]
+                    [block_start..block_start + self.block_length]
+                    .iter()
+                    .enumerate()
+                {
+                    history[sample_index] = *source as f32;
+                }
+                for (sample_index, destination) in channels[channel_index]
+                    [block_start..block_start + self.block_length]
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let old_term = f32_mul(
+                        f32_mul(
+                            self.window[self.block_length - 1 - sample_index],
+                            previous_history[sample_index],
+                        ),
+                        old_norm,
+                    );
+                    let new_term = f32_mul(
+                        f32_mul(previous_history[sample_index], new_norm),
+                        self.window[sample_index],
+                    );
+                    *destination = f64::from(f32_mul(f32_add(old_term, new_term), 256.0));
+                }
+            }
+            self.previous_audio_history[channel_index]
+                .copy_from_slice(&self.audio_history[channel_index]);
+        }
+    }
+
+    pub(crate) fn process_flat7_block(&mut self, block: &mut [[f32; 8]; 32]) {
+        debug_assert_eq!(self.block_length, 32);
+        debug_assert_eq!(self.active_channels, [true; 8]);
+        let peak = block
+            .iter()
+            .flatten()
+            .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+        let (old_norm, new_norm) = self.update_block_gain(peak);
+        for (sample_index, frame) in block.iter_mut().enumerate() {
+            for (sample, history) in frame.iter_mut().zip(&mut self.previous_audio_history) {
+                let prior = std::mem::replace(&mut history[sample_index], *sample);
+                let old_term = f32_mul(f32_mul(prior, old_norm), self.window[31 - sample_index]);
+                let new_term = f32_mul(f32_mul(prior, new_norm), self.window[sample_index]);
+                *sample = f32_mul(f32_add(new_term, old_term), 256.0);
+            }
+        }
+    }
+
+    fn update_block_gain(&mut self, peak: f32) -> (f32, f32) {
         let peak_hold = self.previous_peak.max(peak);
         let product = f32_mul(peak_hold, self.scale);
         let candidate = if product <= 1.0 {
@@ -386,46 +446,10 @@ impl FinalLinkedGain {
         self.applied_gain = next_gain;
         self.smoothing = next_smoothing;
 
-        let old_norm = f32_mul(old_gain, OUTPUT_SCALE);
-        let new_norm = f32_mul(next_gain, OUTPUT_SCALE);
-        for (channel_index, active) in self.active_channels.iter().copied().enumerate() {
-            if !active {
-                continue;
-            }
-            {
-                let previous_history = &self.previous_audio_history[channel_index];
-                let history = &mut self.audio_history[channel_index];
-                // Capture the current block before writing the delayed output;
-                // the previous-history plane supplies Xhist for this write.
-                for (sample_index, source) in channels[channel_index]
-                    [block_start..block_start + self.block_length]
-                    .iter()
-                    .enumerate()
-                {
-                    history[sample_index] = *source as f32;
-                }
-                for (sample_index, destination) in channels[channel_index]
-                    [block_start..block_start + self.block_length]
-                    .iter_mut()
-                    .enumerate()
-                {
-                    let old_term = f32_mul(
-                        f32_mul(
-                            self.window[self.block_length - 1 - sample_index],
-                            previous_history[sample_index],
-                        ),
-                        old_norm,
-                    );
-                    let new_term = f32_mul(
-                        f32_mul(previous_history[sample_index], new_norm),
-                        self.window[sample_index],
-                    );
-                    *destination = f64::from(f32_mul(f32_add(old_term, new_term), 256.0));
-                }
-            }
-            self.previous_audio_history[channel_index]
-                .copy_from_slice(&self.audio_history[channel_index]);
-        }
+        (
+            f32_mul(old_gain, OUTPUT_SCALE),
+            f32_mul(next_gain, OUTPUT_SCALE),
+        )
     }
 }
 

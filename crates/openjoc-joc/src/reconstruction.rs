@@ -2,9 +2,16 @@
 
 use crate::{QuantMode, Slope};
 use num_complex::Complex64;
-use std::fmt;
+use std::{cmp::Ordering, fmt};
 
 const QMF_SUBBANDS: usize = 64;
+pub(crate) const MATRIX_TIMESLOTS: usize = 24;
+
+#[derive(Clone, Copy)]
+pub(crate) enum MatrixTiming {
+    Conformance,
+    SinglePrecision { previous_available: bool },
+}
 
 /// The eight parameter-band resolutions from TS 103 420 table 50.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -296,7 +303,6 @@ pub fn qmf_subband_to_parameter_band(
 ///
 /// Returns [`ReconstructionError`] for invalid point, channel, band, offset, or
 /// previous-state dimensions.
-#[allow(clippy::too_many_lines)]
 pub fn interpolate_matrix(
     points: &[Vec<Vec<f64>>],
     previous: &[[f64; QMF_SUBBANDS]],
@@ -304,6 +310,27 @@ pub fn interpolate_matrix(
     offsets: &[Option<u8>],
     band_count: JocBandCount,
     timeslots: usize,
+) -> Result<InterpolatedMatrix, ReconstructionError> {
+    interpolate_matrix_with_timing(
+        points,
+        previous,
+        slope,
+        offsets,
+        band_count,
+        timeslots,
+        MatrixTiming::Conformance,
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn interpolate_matrix_with_timing(
+    points: &[Vec<Vec<f64>>],
+    previous: &[[f64; QMF_SUBBANDS]],
+    slope: Slope,
+    offsets: &[Option<u8>],
+    band_count: JocBandCount,
+    timeslots: usize,
+    timing: MatrixTiming,
 ) -> Result<InterpolatedMatrix, ReconstructionError> {
     if !matches!(points.len(), 1 | 2) {
         return Err(ReconstructionError::InvalidDataPointCount {
@@ -347,6 +374,17 @@ pub fn interpolate_matrix(
                 u8::try_from(subband).unwrap_or(u8::MAX),
             )?);
             for (timeslot, slot) in matrix.iter_mut().enumerate() {
+                if let MatrixTiming::SinglePrecision { previous_available } = timing {
+                    slot[channel][subband] = single_precision_coefficient(
+                        timeslot,
+                        previous_available.then_some(previous[channel][subband]),
+                        points[0][channel][parameter_band],
+                        points.get(1).map(|point| point[channel][parameter_band]),
+                        slope,
+                        offsets,
+                    );
+                    continue;
+                }
                 let timeslot_one =
                     f64::from(u32::try_from(timeslot + 1).map_err(|_| {
                         ReconstructionError::InvalidTimeslotCount { count: timeslots }
@@ -419,6 +457,55 @@ pub fn interpolate_matrix(
         matrix,
         next_previous: carry_forward_coefficients,
     })
+}
+
+fn single_precision_coefficient(
+    timeslot: usize,
+    previous: Option<f64>,
+    first: f64,
+    second: Option<f64>,
+    slope: Slope,
+    offsets: &[Option<u8>],
+) -> f64 {
+    match slope {
+        Slope::Steep => {
+            // Parsed steep offsets are one-based.
+            if timeslot + 1 < usize::from(offsets[0].unwrap_or(u8::MAX)) {
+                previous.unwrap_or(first)
+            } else if let Some(second) = second
+                && timeslot + 1 >= usize::from(offsets[1].unwrap_or(u8::MAX))
+            {
+                second
+            } else {
+                first
+            }
+        }
+        Slope::Smooth => {
+            let midpoint = MATRIX_TIMESLOTS / 2;
+            if let Some(second) = second {
+                match timeslot.cmp(&midpoint) {
+                    Ordering::Less => previous.map_or(first, |previous| {
+                        single_precision_blend(previous, first, timeslot + 1, midpoint)
+                    }),
+                    Ordering::Equal => first,
+                    Ordering::Greater => {
+                        single_precision_blend(first, second, timeslot - midpoint, midpoint)
+                    }
+                }
+            } else {
+                previous.map_or(first, |previous| {
+                    single_precision_blend(previous, first, timeslot + 1, MATRIX_TIMESLOTS)
+                })
+            }
+        }
+    }
+}
+
+fn single_precision_blend(previous: f64, current: f64, position: usize, span: usize) -> f64 {
+    let alpha = position as f32 * (1.0 / span as f32);
+    let previous = (1.0 - alpha) * previous as f32;
+    let current = alpha * current as f32;
+    f64::from(current + previous)
 }
 
 /// Reconstructs basis-row QMF values by clause 6.6.6 complex matrix multiplication.

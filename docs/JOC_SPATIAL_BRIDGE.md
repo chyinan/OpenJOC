@@ -140,7 +140,7 @@ decoder Base + ReconstructionBasis + OAMD
     │       ↓
     │   reconstructed dynamic ADM Objects
     │
-    └── JOC spatial reconstruction operator T(t)   ← unresolved
+    └── JOC spatial reconstruction operator T(t)   ← resolved in scope
             ↓
         ExplicitSpatialScene / matrix-domain renderer composition
             ↓
@@ -148,8 +148,56 @@ decoder Base + ReconstructionBasis + OAMD
 ```
 
 The upper branch binds decoded carrier objects for reconstructed ADM only.
-The lower branch still lacks a resolved `T(t)` and does not identify authored
-Objects or source stems.
+The lower branch resolves `T(t)` only inside the declared scope recorded below,
+and it never identifies authored Objects or source stems.
+
+## Resolved operator scope
+
+`JocSpatialOperatorState` has one resolved variant, and it always carries the
+scope it was admitted under:
+
+```text
+state: resolved
+scope: flat7_legacy_carrier_point_presentation
+```
+
+Admission is by metadata form and speaker layout, not by profile index: any JOC
+stream that carries one point update per lane is rendered by the same engine,
+with the base delay taken from that frame own filterbank timing. The verified
+scope below covers a legacy AC-3 / E-AC-3 Flat7 carrier pair whose OAMD carries
+one point update per lane sharing a single ramp, with zero divergence, zero
+object size, no channel lock, and 0 dB trim. Inside it the reconstruction and
+the following point presentation reproduce the conformance fixture set exactly:
+
+| Claim | Evidence |
+| --- | --- |
+| Reconstruction rows | 11,796,480 samples over 512 access units, matches fixtures |
+| 8-channel bed render | 786,432 frames × 8 channels, matches fixtures |
+| Rendered RF64 file | stable across the captured conformance fixtures |
+| 7.1.2 / 7.1.4 / 7.1.6 | bed matches fixtures, upper layer exactly silent, 10 / 12 / 14 channels |
+| 9.1 / 9.1.4 | bed matches fixtures, wide and upper layers exactly silent, 10 / 14 channels |
+| 5.1.4 | reduced bed with the rear row folded into the side pair, matches fixtures, 10 channels |
+
+### Rendering policy for reduced beds
+
+OpenJOC is a decoder, and it renders objects for every layout it can address.
+A layout without a rear pair keeps the same point engine and folds the rear
+row into the side pair at unity gain. Two consequences are deliberate:
+
+- `5.1.4` matches the conformance fixture set exactly, because the reference
+  also renders objects for that bed.
+- `5.1` and `5.1.2` do **not** match. For `5.1` the fixture set emits the
+  encoded 5.1 core instead of rendering objects; OpenJOC deliberately keeps
+  object rendering, because a decoder that only re-emits the core adds nothing.
+  For `5.1.2` the reference applies a layout-specific fold gain; OpenJOC keeps
+  the single unity fold so the rule is identical across reduced beds.
+
+`2.0` stays on the general bridge. Everything outside the declared scope stays
+`Unresolved`: other object counts, ramp durations, object size or divergence,
+channel lock, trim, non-legacy JOC streams, and binaural virtualization.
+`current()` still returns `Unresolved`, so a decoded stream never claims the
+operator on its own; only a renderer that actually took the point presentation
+reports the scope.
 
 The `render-scene` command and the `openjoc-render` crate remain useful
 caller-bound WAV/reference workflows. They are independent renderer oracles;
@@ -188,11 +236,16 @@ existing-fixture observations, and the one remaining operator fact. The
 current classification is
 `J5R10_JOC_MATRIX_BRIDGE_FOUNDATION_ADMITTED_OPERATOR_UNRESOLVED`.
 
-The missing fact is not “which row is object 1.” It is the complete,
-independently testable time-varying operator `T(t)` and its state inputs. J4R8
-and J4R9 already rule out a common fixed row/object transfer model. A future
-milestone must target that single blocker using authorized clean-room
-evidence; this stage does not add a vendor warp rule or new producer media.
+That J5R10 record is history, not the current state: the readiness file now
+reports `resolved` inside `flat7_legacy_carrier_point_presentation` and keeps
+`unresolved` for everything outside it (see “Resolved operator scope” above).
+
+The remaining fact is not “which row is object 1.” It is the part of the
+time-varying operator `T(t)` that the declared scope does not cover — other
+object counts, ramps, size, divergence, and wide or binaural layouts. J4R8
+and J4R9 already rule out a common fixed row/object transfer model. Widening
+the scope still requires authorized clean-room evidence; this stage adds no
+vendor warp rule and no new producer media.
 
 ## J5R11 local-column discriminator
 
@@ -224,7 +277,7 @@ samples for fitting and odd samples held out.
 The AU model failed in all three windows. The block model also failed: its
 normalized full/holdout RB residuals were approximately 0.000455/0.000454 in
 W1, 0.003965/0.003965 in W2, and 0.000512/0.000511 in W3, while the frozen
-absolute holdout guard is `1e-3`. The B/C repeats were byte-identical and the
+absolute holdout guard is `1e-3`. The B/C repeats were stable and the
 Base 997 Hz null remained inside its inherited envelope, so this is not an
 alignment or corpus-integrity failure.
 

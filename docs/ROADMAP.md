@@ -23,10 +23,12 @@ commitment or schedule. Implemented capability status belongs to
 
 ## Research priorities
 
-- Resolve the remaining codec-domain JOC spatial operator `T(t)` from
-  independently testable, admissible evidence. Existing negative results rule
-  out fixed row/object and tested source-locked/cyclostationary models; do not
-  bypass that boundary with an ad hoc mapping.
+- Widen the resolved codec-domain JOC spatial operator `T(t)` beyond
+  `flat7_legacy_carrier_point_presentation` from independently testable,
+  admissible evidence. Existing negative results rule out fixed row/object and
+  tested source-locked/cyclostationary models; do not bypass that boundary with
+  an ad hoc mapping, and do not extend the scope past what a reference
+  renderer comparison actually reproduces.
 - Obtain admissible evidence for unresolved vendor OAMD continuation without
   weakening `ETSI_STRICT` or assigning semantics to opaque fields.
 - Keep metadata understanding separate from authored-object binding. The

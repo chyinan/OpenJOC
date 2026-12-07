@@ -25,7 +25,7 @@ CLI、GStreamer 插件和 FFmpeg 外部桥接都只是同一个 `OpenJocSession`
                   ├── OAMD ──► 对象元数据和带时间状态
                   └── JOC  ──► ReconstructionBasis 行
                                       ├──► 编解码器域 JOC 桥接层
-                                      │       （T(t) 仍未解决）
+                                      │       （T(t) 仅在 legacy Flat7 范围内解析）
                                       │
                                       └──► 精确清洁室绑定检查
                                                │
@@ -96,7 +96,7 @@ JOC 重建会生成带结构索引、数值行为确定的行。这些行仍然�
 
 `openjoc-scene` 提供 `JocSpatialFrameBridge` 和带版本的 `openjoc.joc-spatial-reconstruction.v1` 编解码器域约定。借用的 `CodecBasisBlock` 携带明确标记的 Base 全频带 PCM、带索引的 ReconstructionBasis 行和独立的 RcLfe；`JocSpatialMetadataFrame` 携带当前 OAMD 负载和节目结构维度；`SampleRange` 为每个已提交的解码帧提供绝对的半开采样区间。桥接层采用流式处理，不保留与时长成比例的 PCM。
 
-语义操作表示为 `o(t) = T(t)c(t)`，随后交给独立的渲染器算子。`T(t)` 尚未知，因此 `JocSpatialOperatorState` 保持 `Unresolved`，`require_resolved_operator()` 是硬性检查。解码组件不会自动转换成 `ExplicitSpatialScene`。范围受限的解码对象绑定，只解决重建 ADM 中解码 JOC 行 `j` 与解码 OAMD 动态序号 `j` 的 JOC 数据内部关联；它不会解决 `T(t)`、扬声器渲染算子或原始创作来源身份。不存在固定的 RB 行/创作对象映射，也不存在隐式矩阵或置换。准备度统计仍是仓库内部产物，可在[`docs/joc_reconstruction_readiness.json`](https://github.com/chyinan/OpenJOC/blob/master/docs/joc_reconstruction_readiness.json)查看。
+语义操作表示为 `o(t) = T(t)c(t)`，随后交给独立的渲染器算子。`T(t)` 只在声明的 `flat7_legacy_carrier_point_presentation` 范围内已知（该范围内可逐位复现参考渲染器）；`JocSpatialOperatorState::current()` 仍返回 `Unresolved`，只有渲染器实际进入该范围时才声明 `Resolved`，`require_resolved_operator()` 仍是硬性检查。解码组件不会自动转换成 `ExplicitSpatialScene`。范围受限的解码对象绑定，只解决重建 ADM 中解码 JOC 行 `j` 与解码 OAMD 动态序号 `j` 的 JOC 数据内部关联；它不会解决范围外的 `T(t)`、扬声器渲染算子或原始创作来源身份。不存在固定的 RB 行/创作对象映射，也不存在隐式矩阵或置换。准备度统计仍是仓库内部产物，可在[`docs/joc_reconstruction_readiness.json`](https://github.com/chyinan/OpenJOC/blob/master/docs/joc_reconstruction_readiness.json)查看。
 
 明确激活的 `JocSpatialBridge` 是下游空间函数，目前仍属于实验性功能。它读取无损保留的拓扑/坐标快照，投影到调用方提供的公共布局，应用 Q32 增益调度器，并将结果线性累加到调用方拥有的缓冲区。它不会改变配置校验、分配原始创作对象身份，也不会为创作或渲染器语义解决 `SemanticBindingState`；raw warp-3 字段会作为不透明数据保留，不参与投影计算。普通域和激活路径的支持范围仍是实验性实现边界。[E-AC-3 JOC 概览](eac3-joc-overview.md)说明了这条路径与重建 ADM 导出的关系。
 
@@ -104,7 +104,7 @@ Base 和 ReconstructionBasis 声部累加到最终语义扬声器平面后，共
 
 #### Base 全频带场景组合检查
 
-解码后的非 LFE Base/全频带声道已知可以作为 JOC 重建输入。但这与独立的 Base 声部是否会保留到最终 JOC 交付场景，是两回事。实验性桥接层可以同时累加 Base 坐标和 ReconstructionBasis 行，但在 `T(t)` 仍未解决时，这种编解码器坐标组合不能证明最终场景方程成立。尤其是，解码后的 Base C 出现较强能量，并不能证明应该再次导出 Base C；原始创作床层也不能用来解释或授权这次导出。Base 加对象必须先通过明确的重复计数校验，才能改变 ADM 场景组合。
+解码后的非 LFE Base/全频带声道已知可以作为 JOC 重建输入。但这与独立的 Base 声部是否会保留到最终 JOC 交付场景，是两回事。实验性桥接层可以同时累加 Base 坐标和 ReconstructionBasis 行，但在声明范围之外时，这种编解码器坐标组合不能证明最终场景方程成立。尤其是，解码后的 Base C 出现较强能量，并不能证明应该再次导出 Base C；原始创作床层也不能用来解释或授权这次导出。Base 加对象必须先通过明确的重复计数校验，才能改变 ADM 场景组合。
 
 ### 显式空间渲染器
 

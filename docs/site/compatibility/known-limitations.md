@@ -21,7 +21,7 @@ bit-identical Reference Player output, or proprietary renderer fidelity.
   authored-object identity recovery; all other profiles remain `Unresolved`.
 - The ordinary-domain `JocSpatialBridge` renders decoded Base/RB contributions
   with OAMD-derived control, but it does not resolve authored-object identity
-  or the codec-domain operator `T(t)`.
+  or the codec-domain operator `T(t)` outside its declared legacy Flat7 point-presentation scope.
 - For the exact admitted common profile (one leading Base LFE, no Bed or ISF,
   and 15 dynamic JOC objects), physical 2.0 output uses the E-AC-3
   compatibility presentation and does not add a second reconstructed-object

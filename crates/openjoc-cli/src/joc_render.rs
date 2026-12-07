@@ -13,20 +13,22 @@ use openjoc_eac3::{
 };
 use openjoc_emdf::JocValidationProfile;
 use openjoc_joc::{
-    AlignedReconstructionOutput, ReconstructionBasis, ReconstructionOutputTimeline,
-    ReconstructionTimelineError,
+    AlignedReconstructionOutput, FLAT7_CARRIER_DELAY_SAMPLES, FLAT7_QMF_LATENCY_SAMPLES,
+    ReconstructionBasis, ReconstructionOutputTimeline, ReconstructionTimelineError,
 };
 use openjoc_render::{
     BinauralRenderer, BinauralSourceBlock, CartesianPosition, FINAL_LINKED_GAIN_BLOCK_SAMPLES,
-    FinalLinkedGain, FinalLinkedGainError, HrirBank, HrirEntry, HrirEntryId,
-    PartitionedBinauralRenderer, SourceId, StaticBinauralSource, UniformPartitionedConfig,
+    FinalLinkedGain, FinalLinkedGainError, Flat7PointEvent, Flat7PointRenderer, HrirBank,
+    HrirEntry, HrirEntryId, PartitionedBinauralRenderer, SampleDelay, SourceId,
+    StaticBinauralSource, UniformPartitionedConfig,
 };
 use openjoc_scene::{
     BaseFullBandCoordinate, BridgeControlAssembler, BridgeControlAssemblyError, BridgeControlFrame,
     BridgeError, DecodedPayloadFrame, JocSpatialBridge, JocSpatialFrameBridge,
-    SPEAKER_LAYOUT_PRESET_NAMES, SemanticChannelLayout, SpatialBridgeError,
-    SpatialContributionMode, SpatialCoordinateUpdate, SpatialRouteVector, SpatialTopologySnapshot,
-    SpeakerLayout, SpeakerLayoutPreset, SpeakerLayoutPresetError,
+    JocSpatialOperatorState, Position, SPEAKER_LAYOUT_PRESET_NAMES, SemanticChannelLayout,
+    SpatialBridgeError, SpatialContributionMode, SpatialCoordinateUpdate, SpatialRouteVector,
+    SpatialTopologySnapshot, SpeakerLabel, SpeakerLayout, SpeakerLayoutPreset,
+    SpeakerLayoutPresetError, metadata_updates_for_frame,
 };
 #[cfg(test)]
 use openjoc_scene::{SPEAKER_LAYOUT_5_1_CHANNELS, SpatialLayout};
@@ -116,6 +118,7 @@ pub enum JocRenderError {
     Spatial(SpatialBridgeError),
     Sofa(SofaError),
     Binaural(openjoc_render::RenderError),
+    Flat7Point(openjoc_render::Flat7RenderError),
     FinalLinkedGain(FinalLinkedGainError),
     BinauralHrirCoverage {
         layout: String,
@@ -211,6 +214,9 @@ impl fmt::Display for JocRenderError {
             Self::Spatial(error) => write!(formatter, "JOC spatial bridge error: {error}"),
             Self::Sofa(error) => write!(formatter, "JOC binaural SOFA error: {error}"),
             Self::Binaural(error) => write!(formatter, "JOC binaural render error: {error}"),
+            Self::Flat7Point(error) => {
+                write!(formatter, "JOC Flat7 point presentation error: {error}")
+            }
             Self::FinalLinkedGain(error) => {
                 write!(formatter, "JOC final linked gain error: {error}")
             }
@@ -335,6 +341,12 @@ impl From<openjoc_render::RenderError> for JocRenderError {
 impl From<FinalLinkedGainError> for JocRenderError {
     fn from(error: FinalLinkedGainError) -> Self {
         Self::FinalLinkedGain(error)
+    }
+}
+
+impl From<openjoc_render::Flat7RenderError> for JocRenderError {
+    fn from(error: openjoc_render::Flat7RenderError) -> Self {
+        Self::Flat7Point(error)
     }
 }
 
@@ -760,6 +772,125 @@ struct PendingRenderFrame {
     compatibility_pcm: Option<DecodedAccessUnitPcm>,
 }
 
+/// Renderer-internal channel order to the adapted layout.
+///
+/// The point renderer accumulates FL, FR, FC, LFE, Ls, Rs, Lb, Rb
+/// (see `openjoc_render::FLAT7_POINT_CHANNEL_IDENTITIES`). The selected
+/// layout decides where its side and rear rows sit, and upper-layer speakers
+/// stay silent because the point presentation has no upper-layer component.
+struct Flat7PointPlan {
+    order: Vec<Option<usize>>,
+    rows: openjoc_render::Flat7PointRows,
+}
+
+fn flat7_point_plan(layout: &SpeakerLayout) -> Option<Flat7PointPlan> {
+    let channels = layout.spatial().channels();
+    let mut order = Vec::with_capacity(channels.len());
+    let mut owned = [false; openjoc_render::FLAT7_POINT_CHANNEL_IDENTITIES.len()];
+    for channel in channels {
+        if let Some(index) = openjoc_render::flat7_point_channel_index(&channel.identity) {
+            if std::mem::replace(&mut owned[index], true) {
+                return None;
+            }
+            order.push(Some(index));
+        } else if openjoc_render::flat7_point_leaves_silent(&channel.identity) {
+            order.push(None);
+        } else {
+            return None;
+        }
+    }
+    for required in [0, 1, 2, 3, 4, 5] {
+        if !owned[required] {
+            return None;
+        }
+    }
+    let rows = match (owned[6], owned[7]) {
+        (true, true) => openjoc_render::Flat7PointRows::FullBed,
+        (false, false) => openjoc_render::Flat7PointRows::WithoutRearRow,
+        _ => return None,
+    };
+    Some(Flat7PointPlan { order, rows })
+}
+
+/// Causal state of the Flat7 point presentation.
+///
+/// The legacy carriers reach the renderer one carrier displacement late, and
+/// the base LFE one full filterbank round trip late, so both delay lines stay
+/// inside the renderer rather than in the reconstruction timeline.
+#[derive(Debug)]
+struct Flat7PointRender {
+    renderer: Flat7PointRenderer,
+    lfe_delay: SampleDelay,
+    row_delays: Vec<SampleDelay>,
+    rows: openjoc_render::Flat7PointRows,
+}
+
+impl Flat7PointRender {
+    fn new(row_count: usize, rows: openjoc_render::Flat7PointRows) -> Self {
+        Self {
+            renderer: match rows {
+                openjoc_render::Flat7PointRows::FullBed => Flat7PointRenderer::new(),
+                openjoc_render::Flat7PointRows::WithoutRearRow => {
+                    Flat7PointRenderer::without_rear_row()
+                }
+            },
+            lfe_delay: SampleDelay::new(FLAT7_QMF_LATENCY_SAMPLES),
+            row_delays: (0..row_count)
+                .map(|_| SampleDelay::new(FLAT7_CARRIER_DELAY_SAMPLES))
+                .collect(),
+            rows,
+        }
+    }
+
+    fn reset(&mut self) {
+        let row_count = self.row_delays.len();
+        let rows = self.rows;
+        *self = Self::new(row_count, rows);
+    }
+}
+
+/// Decodes the scoped Flat7 point presentation for one access unit.
+///
+/// Returns `None` when the access unit does not carry the single point update
+/// per lane that the presentation is defined for.
+fn flat7_point_event(frame: &DecodedPayloadFrame) -> Option<Flat7PointEvent> {
+    let updates =
+        metadata_updates_for_frame(&frame.oamd, frame.sample_range.start_sample, None).ok()?;
+    let [first, rest @ ..] = updates.as_slice() else {
+        return None;
+    };
+    if rest.len() != 15 || first.position != Position::Speaker(SpeakerLabel::RcLfe) {
+        return None;
+    }
+    let mut positions = [CartesianPosition::new(0.0, 0.0, 0.0); 15];
+    for (index, update) in updates.iter().enumerate() {
+        if update.object_id as usize != index
+            || update.start_sample != first.start_sample
+            || update.ramp_duration != 1536
+            || !update.active
+            || update.gain_db != Some(0.0)
+            || update.channel_lock
+            || update.divergence != 0.0
+            || update.trim_disabled
+            || update.size.width != 0.0
+            || update.size.depth != 0.0
+            || update.size.height != 0.0
+        {
+            return None;
+        }
+        if index != 0 {
+            let Position::Room(position) = update.position else {
+                return None;
+            };
+            positions[index - 1] = CartesianPosition::new(position.x, position.y, position.z);
+        }
+    }
+    Some(Flat7PointEvent {
+        start_sample: usize::try_from(first.start_sample).ok()?,
+        positions,
+    })
+}
+
 #[derive(Debug)]
 pub struct JocSpeakerRenderer {
     frame_bridge: JocSpatialFrameBridge,
@@ -782,6 +913,7 @@ pub struct JocSpeakerRenderer {
     stage_timing_enabled: bool,
     final_linked_gain: Option<FinalLinkedGain>,
     linked_gain_enabled: bool,
+    flat7_point: Option<Flat7PointRender>,
 }
 
 impl JocSpeakerRenderer {
@@ -878,6 +1010,7 @@ impl JocSpeakerRenderer {
             stage_timing_enabled: false,
             final_linked_gain: None,
             linked_gain_enabled,
+            flat7_point: None,
         })
     }
 
@@ -965,6 +1098,7 @@ impl JocSpeakerRenderer {
             stage_timing_enabled: false,
             final_linked_gain: None,
             linked_gain_enabled,
+            flat7_point: None,
         }
     }
 
@@ -1084,6 +1218,24 @@ impl JocSpeakerRenderer {
             self.expected_frame = frame_index;
             self.expected_sample = frame.sample_range.start_sample;
         }
+        self.timeline.set_flat7_qmf(frame.uses_flat7_qmf())?;
+        if self.flat7_point_applies(frame) {
+            let event = flat7_point_event(frame);
+            if let Some(event) = event {
+                let block = self.render_flat7_point_frame(frame, base, &event)?;
+                self.next_input_frame = self
+                    .next_input_frame
+                    .checked_add(1)
+                    .ok_or(JocRenderError::FrameSampleCount)?;
+                rendered.push(block);
+                return Ok(rendered);
+            }
+            if self.flat7_point.is_some() {
+                return Err(JocRenderError::InvalidControl(
+                    "the Flat7 point presentation lost its per-lane point update".to_owned(),
+                ));
+            }
+        }
         let aligned = self.timeline.push_frame(
             frame.frame_index,
             frame.sample_rate,
@@ -1110,6 +1262,81 @@ impl JocSpeakerRenderer {
             .ok_or(JocRenderError::FrameSampleCount)?;
         rendered.extend(self.render_aligned_outputs(aligned)?);
         Ok(rendered)
+    }
+
+    /// The Flat7 point presentation owns decoding-to-7.1 for the observed
+    /// legacy carrier stream. Other layouts, explicit sidecar controls, and
+    /// the stereo compatibility path keep the general spatial bridge.
+    fn flat7_point_applies(&self, frame: &DecodedPayloadFrame) -> bool {
+        frame.uses_flat7_qmf()
+            && !frame.uses_i0_compatibility_stereo()
+            && self.assembler.is_some()
+            && flat7_point_plan(&self.layout).is_some()
+    }
+
+    /// Renders one causal Flat7 access unit without the reconstruction
+    /// timeline: the point presentation owns its own carrier and LFE delays,
+    /// so the AU leaves the renderer exactly as long as it arrived.
+    fn render_flat7_point_frame(
+        &mut self,
+        frame: &DecodedPayloadFrame,
+        base: &DecodedAccessUnitPcm,
+        event: &Flat7PointEvent,
+    ) -> Result<RenderedBlock, JocRenderError> {
+        let rows = &frame.decoded.reconstruction_basis.rows;
+        let calibrated_base = base.with_dialnorm_applied();
+        let lfe = calibrated_base.lfe.as_deref().ok_or_else(|| {
+            JocRenderError::InvalidControl(
+                "the Flat7 point presentation requires an internal base LFE plane".to_owned(),
+            )
+        })?;
+        let mut calibrated_rows = rows.clone();
+        for row in &mut calibrated_rows {
+            base.apply_dialnorm_to_samples(row);
+        }
+        let sample_count = lfe.len();
+        if calibrated_rows.iter().any(|row| row.len() != sample_count)
+            || self
+                .flat7_point
+                .as_ref()
+                .is_some_and(|state| state.row_delays.len() != calibrated_rows.len())
+        {
+            return Err(JocRenderError::FrameSampleCount);
+        }
+        let event = event;
+        let plan = flat7_point_plan(&self.layout).ok_or_else(|| {
+            JocRenderError::InvalidControl(
+                "the Flat7 point presentation does not own this speaker layout".to_owned(),
+            )
+        })?;
+        let state = self
+            .flat7_point
+            .get_or_insert_with(|| Flat7PointRender::new(calibrated_rows.len(), plan.rows));
+        let mut input = Vec::with_capacity(sample_count);
+        for index in 0..sample_count {
+            let mut lanes = [0.0_f32; 16];
+            lanes[0] = state.lfe_delay.process_sample(lfe[index]) as f32;
+            for (row_index, delay) in state.row_delays.iter_mut().enumerate() {
+                lanes[row_index + 1] =
+                    delay.process_sample(calibrated_rows[row_index][index]) as f32;
+            }
+            input.push(lanes);
+        }
+        let output = state.renderer.render_access_unit(&input, Some(event))?;
+
+        let mut channels = vec![Vec::with_capacity(sample_count); plan.order.len()];
+        for point in output {
+            for (channel, source) in channels.iter_mut().zip(plan.order.iter().copied()) {
+                match source {
+                    Some(index) => channel.push(f64::from(point[index])),
+                    None => channel.push(0.0),
+                }
+            }
+        }
+        Ok(RenderedBlock {
+            sample_rate: frame.sample_rate,
+            channels,
+        })
     }
 
     fn render_aligned_frame(
@@ -1519,6 +1746,18 @@ impl JocSpeakerRenderer {
         &mut self,
         reconstruction_tail: &ReconstructionBasis,
     ) -> Result<Vec<RenderedBlock>, JocRenderError> {
+        if self.flat7_point.is_some() {
+            // The point presentation is fully causal and already emitted every
+            // programmed sample; neither the timeline nor the linked gain holds
+            // a tail that belongs in the output.
+            if !self.pending_frames.is_empty() {
+                return Err(JocRenderError::InvalidControl(
+                    "reconstruction timeline left pending frames".to_owned(),
+                ));
+            }
+            self.finish()?;
+            return Ok(Vec::new());
+        }
         let aligned = self.timeline.finish(reconstruction_tail)?;
         let mut rendered = self.render_aligned_outputs(aligned)?;
         if !self.pending_frames.is_empty() {
@@ -1569,6 +1808,9 @@ impl JocSpeakerRenderer {
         self.stage_timings = RenderStageTiming::default();
         if let Some(linked_gain) = self.final_linked_gain.as_mut() {
             linked_gain.reset();
+        }
+        if let Some(flat7) = self.flat7_point.as_mut() {
+            flat7.reset();
         }
     }
 
@@ -1636,8 +1878,10 @@ impl JocSpeakerRenderer {
             requested_profile: requested_profile.as_str().to_owned(),
             selected_profile: selected.as_str().to_owned(),
             compatibility_deviations: deviations,
-            qmf_latency_samples: ReconstructionOutputTimeline::qmf_latency_samples(),
-            total_latency_samples: ReconstructionOutputTimeline::qmf_latency_samples()
+            qmf_latency_samples: self.timeline.active_qmf_latency_samples(),
+            total_latency_samples: self
+                .timeline
+                .active_qmf_latency_samples()
                 .saturating_add(FINAL_LINKED_GAIN_BLOCK_SAMPLES),
             output: output.to_owned(),
             sample_rate: summary.sample_rate,
@@ -1679,6 +1923,14 @@ pub struct RenderSummaryPresentation {
     pub output_container: String,
     pub output_format: String,
     pub extra: Vec<String>,
+}
+
+/// Stable diagnostic spelling for the declared spatial-operator scope.
+pub fn format_spatial_operator_state(state: JocSpatialOperatorState) -> String {
+    match state.scope() {
+        Some(scope) => format!("resolved ({})", scope.as_str()),
+        None => "unresolved".to_owned(),
+    }
 }
 
 pub fn format_render_summary(presentation: &RenderSummaryPresentation) -> String {
@@ -2406,8 +2658,11 @@ impl JocBinauralRenderer {
             requested_profile: requested_profile.as_str().to_owned(),
             selected_profile: selected_profile.as_str().to_owned(),
             compatibility_deviations: "reported by the selected JOC profile".to_owned(),
-            qmf_latency_samples: ReconstructionOutputTimeline::qmf_latency_samples(),
-            total_latency_samples: ReconstructionOutputTimeline::qmf_latency_samples()
+            qmf_latency_samples: self.speaker.timeline.active_qmf_latency_samples(),
+            total_latency_samples: self
+                .speaker
+                .timeline
+                .active_qmf_latency_samples()
                 .saturating_add(algorithmic_latency),
             output: output.to_owned(),
             sample_rate: summary.sample_rate,

@@ -3155,7 +3155,7 @@ fn render_joc_with_embedded_session(
             requested_profile: arguments.validation_profile.as_str().to_owned(),
             selected_profile: selected_profile.as_str().to_owned(),
             compatibility_deviations: "not exposed by OpenJocSession".to_owned(),
-            qmf_latency_samples: openjoc_api::QMF_LATENCY_SAMPLES,
+            qmf_latency_samples: session.qmf_latency_samples(),
             total_latency_samples: session.latency_samples(),
             output: arguments.output.clone(),
             sample_rate: timing.sample_rate,
@@ -3167,6 +3167,10 @@ fn render_joc_with_embedded_session(
             output_format: joc_render::sample_format_name(arguments.output_format).to_owned(),
             extra: vec![
                 "render session: OpenJocSession".to_owned(),
+                format!(
+                    "spatial operator: {}",
+                    joc_render::format_spatial_operator_state(session.spatial_operator_state())
+                ),
                 format!("effective config SHA-256: {config_fingerprint}"),
             ],
         };
@@ -4873,6 +4877,7 @@ const fn classify_joc_render_error(error: &joc_render::JocRenderError) -> CliErr
         | joc_render::JocRenderError::Timeline(_)
         | joc_render::JocRenderError::Binaural(_)
         | joc_render::JocRenderError::FinalLinkedGain(_)
+        | joc_render::JocRenderError::Flat7Point(_)
         | joc_render::JocRenderError::BinauralSampleRateMismatch { .. }
         | joc_render::JocRenderError::NonFinitePcm => CliErrorCategory::DecodeFailure,
     }

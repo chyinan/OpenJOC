@@ -1,0 +1,467 @@
+//! Causal PCM and OAMD adaptation for the Flat7 point renderer.
+
+use crate::OpenJocError;
+use openjoc_eac3::ChannelLocation;
+use openjoc_joc::FLAT7_QMF_LATENCY_SAMPLES;
+use openjoc_render::{
+    CartesianPosition, FLAT7_POINT_CHANNEL_IDENTITIES, Flat7PointEvent, Flat7PointRenderer,
+    Flat7PointRows, SampleDelay, flat7_point_channel_index, flat7_point_leaves_silent,
+};
+#[cfg(test)]
+use openjoc_scene::SpeakerLayoutPreset;
+use openjoc_scene::{
+    DecodedPayloadFrame, MetadataUpdate, Position, SpeakerLabel, SpeakerLayout,
+    metadata_updates_for_frame,
+};
+
+#[derive(Debug)]
+pub(super) struct Flat7Speaker {
+    renderer: Flat7PointRenderer,
+    lfe: SampleDelay,
+    bed: Vec<SampleDelay>,
+    row_delays: Vec<SampleDelay>,
+}
+
+impl Default for Flat7Speaker {
+    fn default() -> Self {
+        Self::new(Flat7PointRows::FullBed, FLAT7_QMF_LATENCY_SAMPLES)
+    }
+}
+
+impl Flat7Speaker {
+    /// Creates the presentation for the given speaker row set and latency.
+    ///
+    /// `latency` is the frame's own filterbank latency: the base LFE and the
+    /// base bed wait for it, while the reconstruction rows already carry the
+    /// QMF round trip and only need the remaining carrier displacement.
+    pub(super) fn new(rows: Flat7PointRows, latency: usize) -> Self {
+        Self {
+            renderer: match rows {
+                Flat7PointRows::FullBed => Flat7PointRenderer::new(),
+                Flat7PointRows::WithoutRearRow => Flat7PointRenderer::without_rear_row(),
+            },
+            lfe: SampleDelay::new(latency),
+            bed: (0..FLAT7_POINT_CHANNEL_IDENTITIES.len())
+                .map(|_| SampleDelay::new(latency))
+                .collect(),
+            // The reconstruction rows already arrive aligned with each other;
+            // only the base LFE waits for the filterbank latency.
+            row_delays: (0..15).map(|_| SampleDelay::new(0)).collect(),
+        }
+    }
+}
+
+/// Decodes the scoped Flat7 point presentation for one access unit.
+///
+/// Returns `None` when the access unit does not carry the single point update
+/// per lane that the presentation is defined for.
+pub(super) fn point_event(frame: &DecodedPayloadFrame) -> Option<Flat7PointEvent> {
+    let updates =
+        metadata_updates_for_frame(&frame.oamd, frame.sample_range.start_sample, None).ok()?;
+    let (start_sample, positions) = point_positions(&updates)?;
+    Some(Flat7PointEvent {
+        start_sample,
+        positions,
+    })
+}
+
+/// The admitted metadata form: one update per lane sharing one ramp, no
+/// divergence, size, channel lock, or gain trim.
+fn point_positions(updates: &[MetadataUpdate]) -> Option<(usize, [CartesianPosition; 15])> {
+    let [first, rest @ ..] = updates else {
+        return None;
+    };
+    if rest.len() != 15 || first.position != Position::Speaker(SpeakerLabel::RcLfe) {
+        return None;
+    }
+    let mut positions = [CartesianPosition::new(0.0, 0.0, 0.0); 15];
+    for (i, update) in updates.iter().enumerate() {
+        if update.object_id as usize != i
+            || update.start_sample != first.start_sample
+            || update.ramp_duration != 1536
+            || !update.active
+            || update.gain_db != Some(0.0)
+            || update.channel_lock
+            || update.divergence != 0.0
+            || update.trim_disabled
+            || update.size.width != 0.0
+            || update.size.depth != 0.0
+            || update.size.height != 0.0
+        {
+            return None;
+        }
+        if i != 0 {
+            let Position::Room(position) = update.position else {
+                return None;
+            };
+            positions[i - 1] = CartesianPosition::new(position.x, position.y, position.z);
+        }
+    }
+    Some((usize::try_from(first.start_sample).ok()?, positions))
+}
+
+impl Flat7Speaker {
+    /// Renders one causal access unit in
+    /// [`openjoc_render::FLAT7_POINT_CHANNEL_IDENTITIES`] order.
+    pub(super) fn render(
+        &mut self,
+        rows: &[Vec<f64>],
+        lfe: &[f64],
+        bed_source: &[Vec<f64>],
+        locations: &[ChannelLocation],
+        event: &Flat7PointEvent,
+    ) -> Result<Vec<Vec<f64>>, OpenJocError> {
+        if rows.len() != 15 || lfe.len() != 1536 || rows.iter().any(|row| row.len() != lfe.len()) {
+            return Err(OpenJocError::Render(
+                "invalid Flat7 causal speaker frame".into(),
+            ));
+        }
+        if bed_source.len() != locations.len() || bed_source.iter().any(|ch| ch.len() != lfe.len())
+        {
+            return Err(OpenJocError::Render(
+                "invalid base bed for the Flat7 point presentation".into(),
+            ));
+        }
+        // The rows already carry the QMF round trip, so only the remaining
+        // carrier displacement is added here; the base LFE and the base bed
+        // need the whole filterbank latency.
+        let Self {
+            renderer,
+            lfe: lfe_delay,
+            bed: bed_delays,
+            row_delays,
+            ..
+        } = self;
+        let bed_index: Vec<Option<usize>> = locations
+            .iter()
+            .map(|location| bed_channel(*location))
+            .collect();
+        let mut bed = vec![[0.0_f32; FLAT7_POINT_CHANNEL_IDENTITIES.len()]; lfe.len()];
+        for (channel, index) in bed_source.iter().zip(&bed_index) {
+            let Some(index) = *index else { continue };
+            let delay = &mut bed_delays[index];
+            for (frame, sample) in bed.iter_mut().zip(channel.iter()) {
+                frame[index] = delay.process_sample(*sample) as f32;
+            }
+        }
+        let input: Vec<_> = lfe
+            .iter()
+            .enumerate()
+            .map(|(i, &sample)| {
+                let mut lanes = [0.0; 16];
+                lanes[0] = lfe_delay.process_sample(sample) as f32;
+                for (lane, (row, delay)) in lanes[1..]
+                    .iter_mut()
+                    .zip(rows.iter().zip(row_delays.iter_mut()))
+                {
+                    *lane = delay.process_sample(row[i]) as f32;
+                }
+                lanes
+            })
+            .collect();
+        let output = renderer
+            .render_access_unit_with_bed(&input, Some(&bed), Some(event))
+            .map_err(|error| OpenJocError::Render(error.to_string()))?;
+        let mut channels =
+            vec![Vec::with_capacity(output.len()); FLAT7_POINT_CHANNEL_IDENTITIES.len()];
+        for frame in output {
+            for (channel, sample) in channels.iter_mut().zip(frame) {
+                channel.push(f64::from(sample));
+            }
+        }
+        Ok(channels)
+    }
+}
+
+/// Maps a base channel identity onto the renderer bed channel.
+fn bed_channel(location: ChannelLocation) -> Option<usize> {
+    match location {
+        ChannelLocation::Left => flat7_point_channel_index("FL"),
+        ChannelLocation::Right => flat7_point_channel_index("FR"),
+        ChannelLocation::Centre => flat7_point_channel_index("FC"),
+        ChannelLocation::LeftSurround => flat7_point_channel_index("Ls"),
+        ChannelLocation::RightSurround => flat7_point_channel_index("Rs"),
+        ChannelLocation::LeftBack => flat7_point_channel_index("Lb"),
+        ChannelLocation::RightBack => flat7_point_channel_index("Rb"),
+        ChannelLocation::Lfe(_)
+        | ChannelLocation::TopFrontLeft
+        | ChannelLocation::TopFrontRight
+        | ChannelLocation::Other(_) => None,
+    }
+}
+
+/// Speaker-row plan for one layout.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PointLayout {
+    /// Output channel to renderer channel, with `None` for silent extras.
+    pub order: Vec<Option<usize>>,
+    /// Speaker rows the presentation renders into.
+    pub rows: Flat7PointRows,
+}
+
+/// Plans the point presentation for `layout`.
+///
+/// OpenJOC renders objects for every layout it can address: layouts that keep
+/// the rear pair get the full three-row presentation, and layouts that only
+/// carry a side pair fold rear positions into it. Layouts without a side pair,
+/// or with identities the presentation does not own, are refused.
+pub(super) fn point_layout(layout: &SpeakerLayout) -> Option<PointLayout> {
+    let channels = layout.spatial().channels();
+    let mut order = Vec::with_capacity(channels.len());
+    let mut owned = [false; FLAT7_POINT_CHANNEL_IDENTITIES.len()];
+    for channel in channels {
+        if let Some(index) = flat7_point_channel_index(&channel.identity) {
+            if std::mem::replace(&mut owned[index], true) {
+                return None;
+            }
+            order.push(Some(index));
+        } else if flat7_point_leaves_silent(&channel.identity) {
+            order.push(None);
+        } else {
+            return None;
+        }
+    }
+    // The front pair, centre, LFE, and the side pair are required; the rear
+    // pair decides whether the presentation keeps three rows.
+    for required in [0, 1, 2, 3, 4, 5] {
+        if !owned[required] {
+            return None;
+        }
+    }
+    let rows = if owned[6] && owned[7] {
+        Flat7PointRows::FullBed
+    } else if !owned[6] && !owned[7] {
+        Flat7PointRows::WithoutRearRow
+    } else {
+        return None;
+    };
+    Some(PointLayout { order, rows })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openjoc_scene::{Extent3, MetadataUpdate, ZoneConstraint};
+
+    fn layout(name: &str) -> SpeakerLayout {
+        SpeakerLayout::from_preset(SpeakerLayoutPreset::for_name(name).unwrap())
+    }
+
+    fn update(object_id: u32, position: Position, start_sample: u64) -> MetadataUpdate {
+        MetadataUpdate {
+            object_id,
+            start_sample,
+            ramp_duration: 1536,
+            active: true,
+            position,
+            size: Extent3 {
+                width: 0.0,
+                depth: 0.0,
+                height: 0.0,
+            },
+            priority: 0.0,
+            gain_db: Some(0.0),
+            channel_lock: false,
+            zones: [ZoneConstraint::Include; 6],
+            divergence: 0.0,
+            trim_disabled: false,
+        }
+    }
+
+    fn admitted_updates() -> Vec<MetadataUpdate> {
+        let mut updates = vec![update(0, Position::Speaker(SpeakerLabel::RcLfe), 0)];
+        for lane in 1..16u32 {
+            updates.push(update(
+                lane,
+                Position::Room(openjoc_scene::Position3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                }),
+                0,
+            ));
+        }
+        updates
+    }
+
+    #[test]
+    fn the_admitted_metadata_form_is_one_point_update_per_lane() {
+        let (start, positions) = point_positions(&admitted_updates()).expect("admitted form");
+        assert_eq!(start, 0);
+        assert_eq!(positions.len(), 15);
+    }
+
+    #[test]
+    fn metadata_outside_the_point_form_is_rejected() {
+        let rejected: Vec<(&str, Box<dyn Fn(&mut Vec<MetadataUpdate>)>)> = vec![
+            (
+                "missing lane",
+                Box::new(|u| {
+                    u.pop();
+                }),
+            ),
+            (
+                "no LFE anchor",
+                Box::new(|u| {
+                    u[0] = update(
+                        0,
+                        Position::Room(openjoc_scene::Position3 {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 0.0,
+                        }),
+                        0,
+                    );
+                }),
+            ),
+            (
+                "ramp is not 1536",
+                Box::new(|u| {
+                    u[3].ramp_duration = 2048;
+                }),
+            ),
+            (
+                "trimmed gain",
+                Box::new(|u| {
+                    u[4].gain_db = Some(-3.0);
+                }),
+            ),
+            (
+                "divergence",
+                Box::new(|u| {
+                    u[5].divergence = 0.5;
+                }),
+            ),
+            (
+                "channel lock",
+                Box::new(|u| {
+                    u[6].channel_lock = true;
+                }),
+            ),
+            (
+                "object size",
+                Box::new(|u| {
+                    u[7].size.width = 0.1;
+                }),
+            ),
+            (
+                "object order",
+                Box::new(|u| {
+                    u[8].object_id = 42;
+                }),
+            ),
+            (
+                "staggered start",
+                Box::new(|u| {
+                    u[9].start_sample = 1536;
+                }),
+            ),
+            (
+                "inactive lane",
+                Box::new(|u| {
+                    u[10].active = false;
+                }),
+            ),
+        ];
+        for (name, mutate) in rejected {
+            let mut updates = admitted_updates();
+            mutate(&mut updates);
+            assert!(
+                point_positions(&updates).is_none(),
+                "{name} must not be admitted as the point presentation"
+            );
+        }
+    }
+
+    #[test]
+    fn point_heights_are_admitted_without_an_upper_layer() {
+        let mut updates = admitted_updates();
+        updates[7].position = Position::Room(openjoc_scene::Position3 {
+            x: 0.0,
+            y: 0.5,
+            z: 1.0,
+        });
+        let (_, positions) = point_positions(&updates).expect("heights are admitted");
+        assert_eq!(positions[6].z, 1.0);
+    }
+
+    #[test]
+    fn the_point_presentation_keeps_three_rows_when_the_rear_pair_exists() {
+        assert_eq!(
+            point_layout(&layout("7.1")).unwrap(),
+            PointLayout {
+                order: vec![
+                    Some(0),
+                    Some(1),
+                    Some(2),
+                    Some(3),
+                    Some(6),
+                    Some(7),
+                    Some(4),
+                    Some(5)
+                ],
+                rows: Flat7PointRows::FullBed,
+            }
+        );
+        assert_eq!(
+            point_layout(&layout("7.1.4")).unwrap().order,
+            vec![
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(6),
+                Some(7),
+                Some(4),
+                Some(5),
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+        for name in ["7.1.2", "7.1.6", "9.1", "9.1.2", "9.1.4", "9.1.6"] {
+            let plan = point_layout(&layout(name)).expect("superset layout is admitted");
+            assert_eq!(plan.rows, Flat7PointRows::FullBed, "{name}");
+            assert_eq!(
+                plan.order.iter().filter(|slot| slot.is_some()).count(),
+                8,
+                "{name} must map exactly the eight bed identities"
+            );
+            assert!(
+                plan.order[8..].iter().all(Option::is_none),
+                "{name} extras must stay silent"
+            );
+        }
+    }
+
+    #[test]
+    fn reduced_beds_fold_the_rear_row_into_the_side_pair() {
+        // OpenJOC keeps object rendering for reduced beds; the rear row folds
+        // into the side pair instead of a core passthrough.
+        for (name, channels) in [("5.1", 6), ("5.1.2", 8), ("5.1.4", 10)] {
+            let plan = point_layout(&layout(name)).expect("reduced bed is admitted");
+            assert_eq!(plan.rows, Flat7PointRows::WithoutRearRow, "{name}");
+            assert_eq!(plan.order.len(), channels, "{name}");
+            assert_eq!(
+                &plan.order[..6],
+                &[Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)],
+                "{name} keeps the front row and side pair"
+            );
+            assert!(
+                plan.order[6..].iter().all(Option::is_none),
+                "{name} leftovers stay silent"
+            );
+        }
+    }
+
+    #[test]
+    fn layouts_without_a_side_pair_are_refused() {
+        for name in ["2.0", "22.2"] {
+            assert!(
+                point_layout(&layout(name)).is_none(),
+                "{name} is outside the point presentation"
+            );
+        }
+    }
+}

@@ -784,6 +784,7 @@ pub(crate) fn preflight_adm_reader<R: Read>(
 ) -> Result<AdmStreamPreflight, DecodeEac3Error> {
     let mut access_units = RawEac3AccessUnitReader::new(reader, max_frame_bytes);
     let mut audio_decoder = JocAccessUnitPcmDecoder::new();
+    audio_decoder.enable_legacy_flat7_dither();
     let mut count = 0_u64;
     let mut duration_samples = 0_u64;
     let mut sample_rate = None;
@@ -1075,6 +1076,7 @@ where
     let mut decoder =
         PayloadDecoder::streaming_with_oamd_profile(config, OamdParseProfile::EtsiStrict);
     let mut audio_decoder = JocAccessUnitPcmDecoder::new();
+    audio_decoder.enable_legacy_flat7_dither();
     let mut access_units = RawEac3AccessUnitReader::new(reader, max_frame_bytes);
     let mut unit_index = 0_usize;
 
@@ -1183,6 +1185,7 @@ where
 {
     let mut units = RawEac3AccessUnitReader::new(stream, openjoc_eac3::MAX_SYNCFRAME_BYTES);
     let mut audio_decoder = JocAccessUnitPcmDecoder::new();
+    audio_decoder.enable_legacy_flat7_dither();
     audio_decoder.set_dialnorm_mode(dialnorm_mode);
     let oamd_profile = match validation_profile {
         JocValidationProfile::EtsiStrict => OamdParseProfile::EtsiStrict,

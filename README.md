@@ -87,7 +87,7 @@ The [Windows LAV / PotPlayer guide](docs/site/using/windows-lav-potplayer.md) do
 
 ## Important boundaries
 
-The JOC speaker/binaural bridge remains experimental and profile-bounded; its codec-domain operator `T(t)` is unresolved. Reconstructed ADM is an interoperability-oriented representation of the decoded JOC object scene. It is not recovery of the original authored Atmos master. OpenJOC does not recover original authoring identity, source-stem PCM, unquantized automation, Dolby authoring provenance, or a lossless JOC-to-ADM round trip.
+The JOC speaker/binaural bridge remains experimental and profile-bounded. Its codec-domain operator `T(t)` is resolved only inside a declared scope: the legacy AC-3 / E-AC-3 Flat7 carrier-pair point presentation, where reconstruction and rendering reproduce the conformance fixture set exactly on the bed channels. Outside that scope — other object counts, ramp durations, object size or divergence, non-legacy JOC streams, binaural virtualization, and every authored-object identity claim — the operator remains unresolved. Reconstructed ADM is an interoperability-oriented representation of the decoded JOC object scene. It is not recovery of the original authored Atmos master. OpenJOC does not recover original authoring identity, source-stem PCM, unquantized automation, Dolby authoring provenance, or a lossless JOC-to-ADM round trip.
 
 The [decoded Objects vs authored Objects](docs/site/concepts/decoded-vs-authored-objects.md) page explains the identity boundary. The [renderer-equivalence limitation](docs/site/compatibility/renderer-equivalence.md) explains why a generic ADM renderer is not guaranteed to localize exactly like native JOC playback.
 

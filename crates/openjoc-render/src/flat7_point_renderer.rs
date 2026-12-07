@@ -1,0 +1,466 @@
+use std::{collections::VecDeque, f32::consts::FRAC_PI_4, fmt};
+
+use crate::{CartesianPosition, FINAL_LINKED_GAIN_BLOCK_SAMPLES, FinalLinkedGain};
+
+const LANES: usize = 16;
+const OUTPUTS: usize = 8;
+const BLOCK_SAMPLES: usize = FINAL_LINKED_GAIN_BLOCK_SAMPLES;
+const RAMP_BLOCKS: usize = 48;
+const ACCESS_UNIT_SAMPLES: usize = BLOCK_SAMPLES * RAMP_BLOCKS;
+const METADATA_OFFSET: usize = 1473;
+const Q15_DENOMINATOR: f32 = 32_768.0;
+const ROOM_MAX: f32 = 32_767.0 / Q15_DENOMINATOR;
+const ROW_Y: [f32; 3] = [0.0, 0.5, ROOM_MAX];
+const FRONT_X: [f32; 3] = [0.0, 0.5, ROOM_MAX];
+const PAIR_X: [f32; 2] = [0.0, ROOM_MAX];
+const ROW_CHANNELS: [&[usize]; 3] = [&[0, 2, 1], &[4, 5], &[6, 7]];
+
+/// Speaker rows the presentation renders into.
+///
+/// The full bed keeps the authored side and rear rows apart. A reduced bed
+/// folds the rear row into the side pair at unity gain, which is OpenJOC's own
+/// object-rendering choice for layouts without rear speakers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Flat7PointRows {
+    /// Front, side, and rear rows.
+    FullBed,
+    /// Front and side rows; every rear position folds into the side pair.
+    WithoutRearRow,
+}
+
+/// Renderer-owned speaker identity of each point-renderer output channel.
+///
+/// The presentation accumulates side and rear rows in the flat-field order
+/// the legacy carriers are carried in, independent of any container order.
+pub const FLAT7_POINT_CHANNEL_IDENTITIES: [&str; OUTPUTS] =
+    ["FL", "FR", "FC", "LFE", "Ls", "Rs", "Lb", "Rb"];
+
+/// Identities the point presentation leaves silent.
+///
+/// The legacy point presentation contributes only to the eight bed speakers,
+/// so a layout that adds wide or upper-layer speakers still receives an
+/// exactly silent remainder. The reference renderer behaves the same way:
+/// larger layouts reproduce the bed unchanged with zeroed extras.
+pub const FLAT7_POINT_SILENT_IDENTITIES: [&str; 12] = [
+    "Lw", "Rw", "TFL", "TFR", "TBL", "TBR", "Ltf", "Rtf", "Ltm", "Rtm", "Ltr", "Rtr",
+];
+
+/// Returns the point-renderer channel that carries `identity`.
+#[must_use]
+pub fn flat7_point_channel_index(identity: &str) -> Option<usize> {
+    FLAT7_POINT_CHANNEL_IDENTITIES
+        .iter()
+        .position(|candidate| *candidate == identity)
+}
+
+/// Returns whether the point presentation leaves `identity` silent.
+#[must_use]
+pub fn flat7_point_leaves_silent(identity: &str) -> bool {
+    FLAT7_POINT_SILENT_IDENTITIES
+        .iter()
+        .any(|candidate| *candidate == identity)
+}
+
+/// A metadata event for lanes 1 through 15 of the Flat7 point renderer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flat7PointEvent {
+    /// Absolute zero-based sample at which the event belongs to the input AU.
+    pub start_sample: usize,
+    /// Room positions in ascending lane order.
+    pub positions: [CartesianPosition; LANES - 1],
+}
+
+/// A malformed access unit or point event.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Flat7RenderError {
+    /// Every input AU must contain exactly 1536 sample frames.
+    InputLength { actual: usize },
+    /// Every input PCM sample must be finite.
+    NonFiniteSample { sample: usize, lane: usize },
+    /// A room position has a non-finite coordinate.
+    NonFinitePosition { lane: usize },
+    /// The absolute event position is outside the input AU.
+    EventOutsideAccessUnit { sample: usize, start: usize },
+    /// Two metadata events map to the same renderer block.
+    EventCollision { block: usize },
+    /// Sample or block address arithmetic overflowed.
+    SampleIndexOverflow,
+}
+
+impl fmt::Display for Flat7RenderError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::InputLength { actual } => {
+                write!(
+                    formatter,
+                    "expected {ACCESS_UNIT_SAMPLES} input frames, got {actual}"
+                )
+            }
+            Self::NonFiniteSample { sample, lane } => {
+                write!(
+                    formatter,
+                    "non-finite input at sample {sample}, lane {lane}"
+                )
+            }
+            Self::NonFinitePosition { lane } => {
+                write!(formatter, "non-finite position for lane {lane}")
+            }
+            Self::EventOutsideAccessUnit { sample, start } => {
+                write!(
+                    formatter,
+                    "point event at {sample} lies outside the AU starting at {start}"
+                )
+            }
+            Self::EventCollision { block } => {
+                write!(formatter, "point events collide at render block {block}")
+            }
+            Self::SampleIndexOverflow => formatter.write_str("sample index overflow"),
+        }
+    }
+}
+
+impl std::error::Error for Flat7RenderError {}
+
+type Targets = [[f32; OUTPUTS]; LANES];
+
+#[derive(Clone, Debug)]
+struct PendingEvent {
+    block: usize,
+    targets: Targets,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Ramp {
+    current: f32,
+    target: f32,
+    delta: f32,
+    remaining: usize,
+}
+
+/// Stateful 48-kHz 7.1 renderer for the scoped Flat7 point presentation.
+#[derive(Clone, Debug)]
+pub struct Flat7PointRenderer {
+    next_sample: usize,
+    pending: VecDeque<PendingEvent>,
+    ramps: [[Ramp; OUTPUTS]; LANES],
+    limiter: FinalLinkedGain,
+    rows: Flat7PointRows,
+}
+
+impl Default for Flat7PointRenderer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Flat7PointRenderer {
+    /// Starts a fresh stream with zero render and limiter history.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_rows(Flat7PointRows::FullBed)
+    }
+
+    /// Starts a fresh stream that folds the rear row into the side pair.
+    ///
+    /// Reduced beds keep OpenJOC's own object rendering instead of taking a
+    /// core passthrough: a rear position lands on the side pair at the same
+    /// gain the full bed gives the rear row.
+    #[must_use]
+    pub fn without_rear_row() -> Self {
+        Self::with_rows(Flat7PointRows::WithoutRearRow)
+    }
+
+    fn with_rows(rows: Flat7PointRows) -> Self {
+        Self {
+            next_sample: 0,
+            pending: VecDeque::new(),
+            ramps: [[Ramp::default(); OUTPUTS]; LANES],
+            limiter: FinalLinkedGain::new(48_000, BLOCK_SAMPLES, &[true; OUTPUTS])
+                .expect("the 48 kHz, 32-sample linked gain row is supported"),
+            rows,
+        }
+    }
+
+    /// Returns the speaker rows this renderer targets.
+    #[must_use]
+    pub fn rows(&self) -> Flat7PointRows {
+        self.rows
+    }
+
+    /// Renders 1536 causal PCM frames to FL, FR, FC, LFE, Ls, Rs, Lrs, Rrs.
+    ///
+    /// Lane 0 is delayed, gain-prepared LFE. Lanes 1 through 15 are
+    /// gain-prepared point lanes. An attached event uses the input AU's
+    /// absolute sample index and is applied after the presentation offset.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for malformed PCM or an invalid event, leaving
+    /// pending events, ramps and the limiter unchanged.
+    pub fn render_access_unit(
+        &mut self,
+        pcm: &[[f32; LANES]],
+        event: Option<&Flat7PointEvent>,
+    ) -> Result<Vec<[f32; OUTPUTS]>, Flat7RenderError> {
+        self.render_access_unit_with_bed(pcm, None, event)
+    }
+
+    /// Renders one access unit with an optional base-bed contribution.
+    ///
+    /// `bed` carries the already delayed base full-band channels in renderer
+    /// channel order; it is summed with the point accumulation before the
+    /// linked limiter, which is where the reference renderer mixes the bed too.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for malformed PCM or an invalid event, leaving
+    /// pending events, ramps and the limiter unchanged.
+    pub fn render_access_unit_with_bed(
+        &mut self,
+        pcm: &[[f32; LANES]],
+        bed: Option<&[[f32; OUTPUTS]]>,
+        event: Option<&Flat7PointEvent>,
+    ) -> Result<Vec<[f32; OUTPUTS]>, Flat7RenderError> {
+        if pcm.len() != ACCESS_UNIT_SAMPLES {
+            return Err(Flat7RenderError::InputLength { actual: pcm.len() });
+        }
+        if bed.is_some_and(|bed| bed.len() != ACCESS_UNIT_SAMPLES) {
+            return Err(Flat7RenderError::InputLength {
+                actual: bed.map_or(0, <[[f32; OUTPUTS]]>::len),
+            });
+        }
+        for (sample, frame) in pcm.iter().enumerate() {
+            if let Some(lane) = frame.iter().position(|value| !value.is_finite()) {
+                return Err(Flat7RenderError::NonFiniteSample { sample, lane });
+            }
+        }
+        let next_sample = self
+            .next_sample
+            .checked_add(ACCESS_UNIT_SAMPLES)
+            .ok_or(Flat7RenderError::SampleIndexOverflow)?;
+        if let Some(event) = event {
+            if !(self.next_sample..next_sample).contains(&event.start_sample) {
+                return Err(Flat7RenderError::EventOutsideAccessUnit {
+                    sample: event.start_sample,
+                    start: self.next_sample,
+                });
+            }
+            let block = event
+                .start_sample
+                .checked_add(METADATA_OFFSET - BLOCK_SAMPLES / 2)
+                .ok_or(Flat7RenderError::SampleIndexOverflow)?
+                .div_ceil(BLOCK_SAMPLES);
+            if self
+                .pending
+                .back()
+                .is_some_and(|prior| prior.block == block)
+            {
+                return Err(Flat7RenderError::EventCollision { block });
+            }
+            let targets = point_targets(event, self.rows)?;
+            self.pending.push_back(PendingEvent { block, targets });
+        }
+
+        let mut output = Vec::with_capacity(ACCESS_UNIT_SAMPLES);
+        let first_block = self.next_sample / BLOCK_SAMPLES;
+        for (block_index, input) in pcm.chunks_exact(BLOCK_SAMPLES).enumerate() {
+            let event = if self
+                .pending
+                .front()
+                .is_some_and(|event| event.block == first_block + block_index)
+            {
+                self.pending.pop_front()
+            } else {
+                None
+            };
+            if let Some(event) = &event {
+                for (ramps, targets) in self.ramps.iter_mut().zip(event.targets) {
+                    for (ramp, target) in ramps.iter_mut().zip(targets) {
+                        ramp.target = target;
+                    }
+                }
+            }
+            let mut bus = [[0.0; OUTPUTS]; BLOCK_SAMPLES];
+            for (lane, ramps) in self.ramps.iter_mut().enumerate() {
+                render_lane(input, &mut bus, lane, ramps, event.is_some());
+            }
+            if let Some(bed) = bed {
+                let offset = block_index * BLOCK_SAMPLES;
+                for (frame, bed_frame) in bus.iter_mut().zip(&bed[offset..offset + BLOCK_SAMPLES]) {
+                    for (sample, bed_sample) in frame.iter_mut().zip(bed_frame) {
+                        *sample += *bed_sample;
+                    }
+                }
+            }
+            debug_assert!(bed.is_none() || bed.is_some_and(|bed| bed.len() == ACCESS_UNIT_SAMPLES));
+            self.limiter.process_flat7_block(&mut bus);
+            output.extend(bus);
+        }
+        self.next_sample = next_sample;
+        Ok(output)
+    }
+}
+
+fn render_lane(
+    input: &[[f32; LANES]],
+    bus: &mut [[f32; OUTPUTS]; BLOCK_SAMPLES],
+    lane: usize,
+    ramps: &mut [Ramp; OUTPUTS],
+    update: bool,
+) {
+    for (channel, ramp) in ramps.iter_mut().enumerate() {
+        if ramp.current.abs() < 1.0e-6 && ramp.target.abs() < 1.0e-6 {
+            continue;
+        }
+        let difference = ramp.target - ramp.current;
+        if difference.abs() < 1.0e-4 {
+            ramp.current = ramp.target;
+            ramp.remaining = 0;
+        } else if update {
+            ramp.delta = difference * (1.0 / RAMP_BLOCKS as f32);
+            ramp.remaining = RAMP_BLOCKS;
+        }
+        if ramp.remaining == 0 {
+            for (destination, source) in bus.iter_mut().zip(input) {
+                destination[channel] += source[lane] * ramp.target;
+            }
+            ramp.current = ramp.target;
+        } else {
+            for (sample, (destination, source)) in bus.iter_mut().zip(input).enumerate() {
+                let weight = ramp.current + sample as f32 / BLOCK_SAMPLES as f32 * ramp.delta;
+                destination[channel] += source[lane] * weight;
+            }
+            ramp.current += ramp.delta;
+            ramp.remaining -= 1;
+        }
+    }
+}
+
+fn point_targets(
+    event: &Flat7PointEvent,
+    rows: Flat7PointRows,
+) -> Result<Targets, Flat7RenderError> {
+    let mut targets = [[0.0; OUTPUTS]; LANES];
+    targets[0][3] = 1.0;
+    for (index, position) in event.positions.iter().enumerate() {
+        let lane = index + 1;
+        if !position.x.is_finite() || !position.y.is_finite() || !position.z.is_finite() {
+            return Err(Flat7RenderError::NonFinitePosition { lane });
+        }
+        let quantize = |value: f64, lower: f64| {
+            let units = (value * f64::from(Q15_DENOMINATOR) + 0.5).floor();
+            units.clamp(lower, 32_767.0) as f32 / Q15_DENOMINATOR
+        };
+        let x = quantize(position.x, -32_768.0);
+        let original_y = quantize(position.y, -32_768.0);
+        let z = quantize(position.z, 0.0);
+        let y = (1.0 - z) * original_y + z * original_y;
+        let point_gain = reference_point_gain(y, z);
+        // A reduced bed has no rear row, so a rear position folds into the
+        // side pair at the gain the full bed gives the rear row.
+        let y = if rows == Flat7PointRows::WithoutRearRow {
+            y.min(ROW_Y[1])
+        } else {
+            y
+        };
+        for (row, yg) in equal_power_span(y, &ROW_Y).into_iter().flatten() {
+            let knots = if row == 0 { &FRONT_X[..] } else { &PAIR_X[..] };
+            for (column, xg) in equal_power_span(x, knots).into_iter().flatten() {
+                targets[lane][ROW_CHANNELS[row][column]] = xg * yg * point_gain;
+            }
+        }
+    }
+    Ok(targets)
+}
+
+fn equal_power_span(position: f32, knots: &[f32]) -> [Option<(usize, f32)>; 2] {
+    if position <= knots[0] {
+        return [Some((0, 1.0)), None];
+    }
+    if position > knots[knots.len() - 1] {
+        return [Some((knots.len() - 1, 1.0)), None];
+    }
+    let high = knots[1..].partition_point(|&knot| knot < position) + 1;
+    let low = high - 1;
+    let fraction = (position - knots[low]) / (knots[high] - knots[low]);
+    let flip = fraction > 0.5;
+    let position = if flip { 1.0 - fraction } else { fraction };
+    let angle = position * FRAC_PI_4 * 0.5 * 4.0;
+    let (sine, cosine) = (angle.sin(), angle.cos());
+    if flip {
+        [Some((low, sine)), Some((high, cosine))]
+    } else {
+        [Some((low, cosine)), Some((high, sine))]
+    }
+}
+
+fn reference_point_gain(y: f32, z: f32) -> f32 {
+    let low = (y / 0.6).clamp(0.0, 1.0);
+    let high = if z >= 1.0 {
+        1.0
+    } else if z <= 0.2 {
+        0.0
+    } else {
+        (z - 0.2) / 0.8
+    };
+    let strength = (low + high).clamp(0.0, 1.0);
+    let power = (strength * -1.5) * 0.166_096_4_f32;
+    let integer = power.floor();
+    let x = power - integer;
+    let square = x * x;
+    let result = ((x * (22_488.0 / Q15_DENOMINATOR) + 1.0)
+        + (square * (8_350.0 / Q15_DENOMINATOR)))
+        + (x * square) * (1_930.0 / Q15_DENOMINATOR);
+    result * if integer < 0.0 { 0.5 } else { 1.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn energy(output: &[[f32; OUTPUTS]], channel: usize) -> f64 {
+        output
+            .iter()
+            .map(|frame| f64::from(frame[channel]).abs())
+            .sum()
+    }
+
+    #[test]
+    fn channel_identities_name_the_side_and_rear_rows() {
+        assert_eq!(
+            FLAT7_POINT_CHANNEL_IDENTITIES,
+            ["FL", "FR", "FC", "LFE", "Ls", "Rs", "Lb", "Rb"]
+        );
+        assert_eq!(flat7_point_channel_index("Ls"), Some(4));
+        assert_eq!(flat7_point_channel_index("Rb"), Some(7));
+        assert_eq!(flat7_point_channel_index("TFL"), None);
+    }
+
+    #[test]
+    fn rear_left_point_routes_to_the_rear_left_row_and_keeps_the_access_unit_length() {
+        let mut renderer = Flat7PointRenderer::new();
+        let mut pcm = vec![[0.0_f32; LANES]; ACCESS_UNIT_SAMPLES];
+        for frame in &mut pcm {
+            frame[1] = 1.0;
+        }
+        let mut positions = [CartesianPosition::new(0.5, 0.0, 0.0); LANES - 1];
+        positions[0] = CartesianPosition::new(0.0, 1.0, 0.0);
+        let event = Flat7PointEvent {
+            start_sample: 0,
+            positions,
+        };
+        let output = renderer
+            .render_access_unit(&pcm, Some(&event))
+            .expect("the synthetic access unit is well formed");
+        assert_eq!(output.len(), ACCESS_UNIT_SAMPLES);
+        assert!(energy(&output, 6) > 0.0, "rear-left energy belongs to Lb");
+        for silent in [4, 5, 7] {
+            assert_eq!(
+                energy(&output, silent),
+                0.0,
+                "channel {silent} must stay silent for a hard rear-left point"
+            );
+        }
+        assert_eq!(energy(&output, 3), 0.0, "the silent LFE lane stays silent");
+    }
+}

@@ -1,10 +1,14 @@
 // pattern: Functional Core
 
-//! Direct f64 complex QMF reference transform from ETSI TS 103 420 clause 7.
+//! Complex QMF analysis and synthesis from ETSI TS 103 420 clause 7.
 
 use num_complex::Complex64;
 use std::f64::consts::PI;
 use std::sync::OnceLock;
+
+mod radix_four;
+
+pub use radix_four::SinglePrecisionQmf64;
 
 /// Number of complex QMF subbands mandated by clause 7.4.
 pub const QMF_BANDS: usize = 64;

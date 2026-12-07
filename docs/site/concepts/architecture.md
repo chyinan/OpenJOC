@@ -62,7 +62,7 @@ input/container ownership and access-unit delivery
                   ├── OAMD ──► metadata objects and timed state
                   └── JOC  ──► reconstruction-basis rows
                                       ├──► codec-domain JOC bridge
-                                      │       (T(t) remains unresolved)
+                                      │       (T(t) resolved in the legacy Flat7 scope only)
                                       │
                                       └──► exact clean binding gate
                                                │
@@ -209,15 +209,18 @@ the current OAMD payload and structural programme dimensions; and
 interval. The bridge is streaming and retains no duration-proportional PCM.
 
 The semantic operation is modelled as `o(t) = T(t)c(t)` followed by the
-independent renderer operator. `T(t)` is not known: `JocSpatialOperatorState`
-therefore remains `Unresolved`, and `require_resolved_operator()` is a hard
-gate. There is no automatic conversion from decoded components to
-`ExplicitSpatialScene`. The scoped decoded-object binding resolves only the
-carrier-local association between decoded JOC row `j` and decoded OAMD dynamic
-ordinal `j` for reconstructed ADM; it does not resolve `T(t)`, a
-speaker-rendering operator, or an authored source identity. There is no fixed
-RB-row/authored-object mapping and no implicit matrix or permutation. The
-readiness census remains a repository artifact and is available as
+independent renderer operator. `T(t)` is known only inside the declared
+`flat7_legacy_carrier_point_presentation` scope, where it reproduces the
+conformance fixture set exactly; `JocSpatialOperatorState::current()` therefore
+stays `Unresolved` and `require_resolved_operator()` is a hard gate until a
+renderer admits a stream into that scope. There is no automatic conversion from
+decoded components to `ExplicitSpatialScene`. The scoped decoded-object binding
+resolves only the carrier-local association between decoded JOC row `j` and
+decoded OAMD dynamic ordinal `j` for reconstructed ADM; it does not resolve the
+operator outside the declared scope, a speaker-rendering operator, or an
+authored source identity. There is no fixed RB-row/authored-object mapping and
+no implicit matrix or permutation. The readiness census remains a repository
+artifact and is available as
 [`docs/joc_reconstruction_readiness.json`](https://github.com/chyinan/OpenJOC/blob/master/docs/joc_reconstruction_readiness.json).
 
 The explicitly activated `JocSpatialBridge` is a downstream spatial function
@@ -245,8 +248,8 @@ Decoded non-LFE Base/full-band channels are known JOC reconstruction inputs.
 That fact is separate from whether an independent Base contribution survives
 into the final JOC delivery scene. The experimental bridge may accumulate Base
 coordinates and ReconstructionBasis rows together, but that codec-basis
-composition is not proof of the final-scene equation while `T(t)` remains
-unresolved. In particular, strong energy in decoded Base C is not evidence that
+composition is not proof of the final-scene equation outside the resolved
+scope. In particular, strong energy in decoded Base C is not evidence that
 Base C should be exported a second time, and the original authored Bed is not
 used to explain or authorize that export. Base-plus-Objects must pass an
 explicit double-counting proof before ADM scene composition changes.
@@ -303,7 +306,7 @@ interpolation, and explicit rejection of antipodal ambiguity. Callers supply
 intermediate keyframes for longer routes; no path inference is performed.
 `LayoutRenderer3d::render_trajectory_block` evaluates absolute sample indices
 and preserves static output equivalence, endpoint/keyframe continuity, and
-byte-identical block-partition invariance. It preflights every sample before
+stable block-partition invariance. It preflights every sample before
 clearing caller-owned planar `f64` outputs and performs no per-sample heap
 allocation. Distance, Doppler, listener orientation, room effects, LFE,
 HRTF/binaural rendering, JOC, ObjectScene, and authored-object bridges remain

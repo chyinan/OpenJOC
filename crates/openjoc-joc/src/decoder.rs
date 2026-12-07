@@ -1,9 +1,11 @@
 // pattern: Functional Core
 
+use crate::flat7_reconstruction::Flat7Reconstruction;
 use crate::{
     InterpolatedMatrix, JocBandCount, JocFrame, JocParseError, JocPayloadData, ReconstructionError,
-    decode_full_coefficients, decode_sparse_coefficients, dequantize, interpolate_matrix,
-    joc_clip_gain, parse_joc_payload, reconstruct_basis_qmf,
+    decode_full_coefficients, decode_sparse_coefficients, dequantize, joc_clip_gain,
+    parse_joc_payload, reconstruct_basis_qmf,
+    reconstruction::{MATRIX_TIMESLOTS, MatrixTiming, interpolate_matrix_with_timing},
 };
 use num_complex::Complex64;
 use openjoc_qmf::{QMF_ROUNDTRIP_LATENCY_SAMPLES, ReferenceQmf64F64};
@@ -178,8 +180,11 @@ pub struct JocDecoderState {
     previous_sequence: Option<u16>,
     channel_count: Option<u8>,
     previous_matrices: Vec<Vec<[f64; QMF_SUBBANDS]>>,
+    previous_matrix_available: Vec<bool>,
+    single_precision_matrix_timing: bool,
     synthesis_states: Vec<ReferenceQmf64F64>,
     analysis_states: Vec<ReferenceQmf64F64>,
+    flat7_reconstruction: Option<Flat7Reconstruction>,
     reconstruction_tail_flushed: bool,
     reconstruction_timing_enabled: bool,
     last_reconstruction_timing: ReconstructionStageTiming,
@@ -192,9 +197,31 @@ impl JocDecoderState {
         Self::default()
     }
 
+    /// Creates a decoder with single-precision matrix timing for 24-slot access units.
+    ///
+    /// Each row starts from its first current matrix until it has a stored
+    /// matrix from a previous access unit. Other access unit lengths retain
+    /// the default interpolation behavior.
+    #[must_use]
+    pub fn with_single_precision_matrix_timing() -> Self {
+        Self {
+            single_precision_matrix_timing: true,
+            ..Self::default()
+        }
+    }
+
+    /// Selects the blend arithmetic for subsequent access units without
+    /// changing the previous matrix or reconstruction history.
+    pub fn set_single_precision_matrix_timing(&mut self, enabled: bool) {
+        self.single_precision_matrix_timing = enabled;
+    }
+
     /// Clears sequence and matrix history for an external discontinuity.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            single_precision_matrix_timing: self.single_precision_matrix_timing,
+            ..Self::default()
+        };
     }
 
     /// Flushes the complete causal QMF reconstruction tail after the final
@@ -204,6 +231,10 @@ impl JocDecoderState {
     pub fn flush_reconstruction(&mut self) -> ReconstructionBasis {
         if self.reconstruction_tail_flushed {
             return ReconstructionBasis::default();
+        }
+        if let Some(flat7) = &mut self.flat7_reconstruction {
+            self.reconstruction_tail_flushed = true;
+            return flat7.flush(&self.previous_matrices);
         }
         let blocks = QMF_ROUNDTRIP_LATENCY_SAMPLES.div_ceil(QMF_SUBBANDS);
         let mut rows = vec![Vec::with_capacity(blocks * QMF_SUBBANDS); self.synthesis_states.len()];
@@ -289,7 +320,7 @@ impl JocDecoderState {
         let parse_start = self.timing_start();
         let frame = parse_joc_payload(payload)?;
         self.record_timing(|timing| &mut timing.payload_parsing, parse_start);
-        let decoded = self.decode_frame_inner(&frame, inputs)?;
+        let decoded = self.decode_frame_inner(&frame, inputs, None)?;
         Ok((frame, decoded))
     }
 
@@ -306,6 +337,26 @@ impl JocDecoderState {
         frame: &JocFrame,
         downmix_pcm: &[Vec<f64>],
     ) -> Result<DecodedJocFrame, JocDecodeError> {
+        self.decode_pcm_frame_inner(frame, downmix_pcm, false)
+    }
+
+    /// Uses the single-precision causal Flat7 reconstruction for a 24-slot
+    /// seven-carrier PCM frame. Other reconstruction shapes retain the
+    /// conformance filterbank.
+    pub fn decode_flat7_pcm_frame(
+        &mut self,
+        frame: &JocFrame,
+        downmix_pcm: &[Vec<f64>],
+    ) -> Result<DecodedJocFrame, JocDecodeError> {
+        self.decode_pcm_frame_inner(frame, downmix_pcm, true)
+    }
+
+    fn decode_pcm_frame_inner(
+        &mut self,
+        frame: &JocFrame,
+        downmix_pcm: &[Vec<f64>],
+        flat7_qmf: bool,
+    ) -> Result<DecodedJocFrame, JocDecodeError> {
         self.begin_reconstruction_timing();
         let expected_channels = usize::from(frame.header.channel_count);
         if downmix_pcm.len() != expected_channels {
@@ -320,6 +371,27 @@ impl JocDecoderState {
         }
         if samples % QMF_SUBBANDS != 0 {
             return Err(JocDecodeError::InputSampleCountNotQmfAligned { samples });
+        }
+
+        if flat7_qmf
+            && frame.header.downmix_index == 1
+            && expected_channels == 7
+            && samples == MATRIX_TIMESLOTS * QMF_SUBBANDS
+        {
+            let buffer_start = self.timing_start();
+            let mut flat7 = if self.requires_state_reset(frame) {
+                None
+            } else {
+                self.flat7_reconstruction.clone()
+            }
+            .unwrap_or_else(|| Flat7Reconstruction::new(expected_channels, frame.objects.len()));
+            self.record_timing(|timing| &mut timing.buffer_initialization, buffer_start);
+            let analysis_start = self.timing_start();
+            let inputs = flat7.analyze(downmix_pcm);
+            self.record_timing(|timing| &mut timing.qmf_analysis, analysis_start);
+            let decoded = self.decode_frame_inner(frame, &inputs, Some(flat7))?;
+            self.analysis_states.clear();
+            return Ok(decoded);
         }
 
         let reset =
@@ -347,7 +419,7 @@ impl JocDecoderState {
             })
             .collect::<Vec<_>>();
         self.record_timing(|timing| &mut timing.qmf_analysis, analysis_start);
-        let decoded = self.decode_frame_inner(frame, &inputs)?;
+        let decoded = self.decode_frame_inner(frame, &inputs, None)?;
         self.analysis_states = analysis_states;
         Ok(decoded)
     }
@@ -364,13 +436,14 @@ impl JocDecoderState {
         inputs: &[Vec<[Complex64; QMF_SUBBANDS]>],
     ) -> Result<DecodedJocFrame, JocDecodeError> {
         self.begin_reconstruction_timing();
-        self.decode_frame_inner(frame, inputs)
+        self.decode_frame_inner(frame, inputs, None)
     }
 
     fn decode_frame_inner(
         &mut self,
         frame: &JocFrame,
         inputs: &[Vec<[Complex64; QMF_SUBBANDS]>],
+        mut flat7: Option<Flat7Reconstruction>,
     ) -> Result<DecodedJocFrame, JocDecodeError> {
         if usize::from(frame.header.object_count) != frame.objects.len() {
             return Err(JocDecodeError::HeaderObjectCount {
@@ -390,18 +463,26 @@ impl JocDecoderState {
             return Err(JocDecodeError::InputTimeslotMismatch);
         }
 
-        let state_reset = self.requires_state_reset(frame);
+        let state_reset = self.requires_state_reset(frame)
+            || (self.previous_sequence.is_some()
+                && self.flat7_reconstruction.is_some() != flat7.is_some());
         let buffer_start = self.timing_start();
-        let mut previous = if state_reset
-            || self.previous_matrices.len() != frame.objects.len()
-            || self
+        let history_available = !state_reset
+            && self.previous_matrices.len() == frame.objects.len()
+            && self
                 .previous_matrices
                 .iter()
-                .any(|object| object.len() != expected_channels)
-        {
-            vec![vec![[0.0; QMF_SUBBANDS]; expected_channels]; frame.objects.len()]
+                .all(|object| object.len() == expected_channels);
+        let (mut previous, mut previous_matrix_available) = if history_available {
+            (
+                self.previous_matrices.clone(),
+                self.previous_matrix_available.clone(),
+            )
         } else {
-            self.previous_matrices.clone()
+            (
+                vec![vec![[0.0; QMF_SUBBANDS]; expected_channels]; frame.objects.len()],
+                vec![false; frame.objects.len()],
+            )
         };
         self.record_timing(|timing| &mut timing.buffer_initialization, buffer_start);
 
@@ -483,13 +564,21 @@ impl JocDecoderState {
                 .map(|point| point.offset_timeslot)
                 .collect::<Vec<_>>();
             let interpolation_start = self.timing_start();
-            let interpolation = interpolate_matrix(
+            let timing = if self.single_precision_matrix_timing && timeslots == MATRIX_TIMESLOTS {
+                MatrixTiming::SinglePrecision {
+                    previous_available: previous_matrix_available[object_index],
+                }
+            } else {
+                MatrixTiming::Conformance
+            };
+            let interpolation = interpolate_matrix_with_timing(
                 &dequantized,
                 &previous[object_index],
                 slope,
                 &offsets,
                 band_count,
                 timeslots,
+                timing,
             )?;
             self.record_timing(|timing| &mut timing.interpolation, interpolation_start);
             let InterpolatedMatrix {
@@ -497,6 +586,7 @@ impl JocDecoderState {
                 next_previous: carry_forward_coefficients,
             } = interpolation;
             previous[object_index] = carry_forward_coefficients;
+            previous_matrix_available[object_index] = true;
             object_matrices.push(transpose_interpolated(&matrix, expected_channels));
             stages.push(Some(ReconstructionRowStages {
                 quantized,
@@ -504,42 +594,62 @@ impl JocDecoderState {
                 interpolated: matrix,
             }));
         }
-        let matrix_start = self.timing_start();
-        let mut reconstruction_qmf = reconstruct_basis_qmf(inputs, &object_matrices)?;
-        scale_reconstruction_qmf(
-            &mut reconstruction_qmf,
-            joc_clip_gain(frame.clip_gain_x_bits, frame.clip_gain_y_bits),
-        );
-        self.record_timing(|timing| &mut timing.matrix_reconstruction, matrix_start);
-        let buffer_start = self.timing_start();
-        let mut synthesis_states =
-            if state_reset || self.synthesis_states.len() != frame.objects.len() {
-                vec![ReferenceQmf64F64::new(); frame.objects.len()]
+        let (reconstruction_qmf, reconstruction_basis, synthesis_states) =
+            if let Some(flat7) = &mut flat7 {
+                let start = self.timing_start();
+                let (qmf, basis) = flat7.reconstruct(
+                    inputs,
+                    &object_matrices,
+                    joc_clip_gain(frame.clip_gain_x_bits, frame.clip_gain_y_bits),
+                );
+                self.record_timing(|timing| &mut timing.matrix_reconstruction, start);
+                (qmf, basis, Vec::new())
             } else {
-                self.synthesis_states.clone()
+                let matrix_start = self.timing_start();
+                let mut reconstruction_qmf = reconstruct_basis_qmf(inputs, &object_matrices)?;
+                scale_reconstruction_qmf(
+                    &mut reconstruction_qmf,
+                    joc_clip_gain(frame.clip_gain_x_bits, frame.clip_gain_y_bits),
+                );
+                self.record_timing(|timing| &mut timing.matrix_reconstruction, matrix_start);
+                let buffer_start = self.timing_start();
+                let mut synthesis_states =
+                    if state_reset || self.synthesis_states.len() != frame.objects.len() {
+                        vec![ReferenceQmf64F64::new(); frame.objects.len()]
+                    } else {
+                        self.synthesis_states.clone()
+                    };
+                self.record_timing(|timing| &mut timing.buffer_initialization, buffer_start);
+                let mut reconstruction_rows = Vec::with_capacity(reconstruction_qmf.len());
+                for (timeslots, synthesis) in reconstruction_qmf.iter().zip(&mut synthesis_states) {
+                    let mut pcm = Vec::with_capacity(timeslots.len() * QMF_SUBBANDS);
+                    let synthesis_start = self.timing_start();
+                    for timeslot in timeslots {
+                        pcm.extend_from_slice(&synthesis.synthesize(timeslot));
+                    }
+                    self.record_timing(|timing| &mut timing.qmf_synthesis, synthesis_start);
+                    let output_start = self.timing_start();
+                    reconstruction_rows.push(pcm);
+                    self.record_timing(|timing| &mut timing.output_assembly, output_start);
+                }
+                (
+                    reconstruction_qmf,
+                    ReconstructionBasis {
+                        rows: reconstruction_rows,
+                    },
+                    synthesis_states,
+                )
             };
-        self.record_timing(|timing| &mut timing.buffer_initialization, buffer_start);
-        let mut reconstruction_rows = Vec::with_capacity(reconstruction_qmf.len());
-        for (timeslots, synthesis) in reconstruction_qmf.iter().zip(&mut synthesis_states) {
-            let mut pcm = Vec::with_capacity(timeslots.len() * QMF_SUBBANDS);
-            let synthesis_start = self.timing_start();
-            for timeslot in timeslots {
-                pcm.extend_from_slice(&synthesis.synthesize(timeslot));
-            }
-            self.record_timing(|timing| &mut timing.qmf_synthesis, synthesis_start);
-            let output_start = self.timing_start();
-            reconstruction_rows.push(pcm);
-            self.record_timing(|timing| &mut timing.output_assembly, output_start);
-        }
         self.previous_sequence = Some(frame.sequence_count);
         self.channel_count = Some(frame.header.channel_count);
         self.previous_matrices = previous;
+        self.previous_matrix_available = previous_matrix_available;
         self.synthesis_states = synthesis_states;
+        self.flat7_reconstruction = flat7;
+        self.reconstruction_tail_flushed = false;
         Ok(DecodedJocFrame {
             reconstruction_qmf,
-            reconstruction_basis: ReconstructionBasis {
-                rows: reconstruction_rows,
-            },
+            reconstruction_basis,
             stages,
             state_reset,
         })

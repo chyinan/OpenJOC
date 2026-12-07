@@ -7,6 +7,7 @@ use std::fmt;
 
 mod clip_gain;
 mod decoder;
+mod flat7_reconstruction;
 mod parsed_proof;
 mod parser;
 pub use parsed_proof::ParsedJocProof;
@@ -199,6 +200,10 @@ pub use decoder::{
     DecodedJocFrame, JocDecodeError, JocDecoderState, ReconstructionBasis, ReconstructionBasisRow,
     ReconstructionBasisRowIndex, ReconstructionRowStages, ReconstructionStageTiming,
 };
+pub use flat7_reconstruction::{
+    FLAT7_CARRIER_DELAY_SAMPLES, FLAT7_QMF_LATENCY_SAMPLES, quadrature_bands,
+};
+pub use openjoc_qmf::QMF_ROUNDTRIP_LATENCY_SAMPLES;
 pub use timeline::{
     AlignedReconstructionOutput, ReconstructionOutputTimeline, ReconstructionTimelineError,
     ReconstructionTimelineMetadata,

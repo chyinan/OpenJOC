@@ -1,5 +1,58 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Resolve the codec-domain JOC operator `T(t)` inside a declared scope. A
+  legacy AC-3 / E-AC-3 Flat7 carrier pair now renders through the single
+  precision QMF reconstruction plus the point presentation (carrier delay,
+  Q15 point gains, linked limiter, causal latency), and reproduces the
+  conformance fixture set exactly: 11,796,480 reconstructed row samples over
+  512 access units, the full 786,432-frame bed render, and stable
+  RF64 output after the reference TPDF dither. Height-capable layouts
+  (7.1.2 / 7.1.4 / 7.1.6) reuse the same bed and leave the upper layer
+  silent, matching the conformance fixture set on 10, 12, and 14 channels.
+- Add `JocSpatialOperatorScope` and the `JocSpatialOperatorState::Resolved`
+  variant. A scope is a hard claim: the previous release could not report a
+  resolved operator at all, and every session still defaults to
+  `Unresolved` until a renderer admits it into a scope.
+- Report the admitted scope in the render summary as
+  `spatial operator: resolved (<scope>)` or `unresolved`.
+- Add `fixtures/layouts/`, which carries the side-first bed order used by
+  the conformance fixture set for `--layout-file` (7.1, 7.1.2, 7.1.4, 7.1.6, 9.1,
+  9.1.4).
+- Admit every layout that owns the eight bed identities. Heights and wides
+  stay exactly silent, which is what the conformance fixture set produces: 7.1.2,
+  7.1.4, 7.1.6, 9.1, and 9.1.4 renders match the captured fixtures on 10, 12, 14, 10, and
+  14 channels.
+- Render reduced beds with the same point engine instead of the experimental
+  bridge. A layout without a rear pair folds the rear row into the side pair
+  at unity gain, which matches the conformance fixture set for 5.1.4 exactly
+  (10 channels, 7,864,320 samples over the full fixture) and removes the
+  bridge's +2.4x level error. `2.0` stays on the bridge.
+- Admit the point presentation by metadata form and speaker layout instead
+  of by profile index. Any JOC stream that carries one point update per lane
+  is rendered by the same engine, with the base delay taken from that frame's
+  own filterbank timing. A `5.X + Phase Signaling` (idx3) stream now renders
+  at the exact input length with a sample-exact LFE and front channels that match
+  the reference within 1%; its surround reconstruction is still ~0.45
+  correlated with the reference, which is a reconstruction-layer gap and not a
+  renderer one.
+- Keep object rendering for `5.1` even though the fixture set emits the
+  5.1 core there: OpenJOC is a decoder that renders objects, so the core
+  passthrough is deliberately not adopted. `5.1.2` also keeps the unity fold
+  rather than the reference's layout-specific gain, so the fold rule stays
+  identical across reduced beds.
+
+### Changed
+
+- The Flat7 point presentation maps its channels by speaker identity, so a
+  Microsoft-ordered 7.1 bed and a side-first bed both receive their own
+  side and rear rows. A stream that enters the point presentation and then
+  stops matching the admitted metadata form fails closed instead of silently
+  switching back to the general bridge.
+
 ## [0.21.1] — 2026-12-06
 
 ### Added

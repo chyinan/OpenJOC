@@ -19,9 +19,11 @@ raw EC-3 / seekable ordinary ISO BMFF
 ```
 
 The bridge is an admitted ordinary-domain projection with experimental
-maturity. It does not resolve authored-object identity or the codec-domain
-operator `T(t)`. `ReconstructionBasis` rows remain decoder coordinates, not
-verified object stems.
+maturity. It does not resolve authored-object identity; the codec-domain
+operator `T(t)` is resolved only inside the declared legacy Flat7 point
+presentation scope, and stays unresolved everywhere else.
+`ReconstructionBasis` rows remain decoder coordinates, not verified object
+stems.
 
 ## Input memory and preflight
 

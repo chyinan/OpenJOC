@@ -46,3 +46,6 @@
 /OPENJOC_*_RESULT*.md
 /*_AUDIT.md
 /*.obj
+
+# Local analysis scratch (alignment harnesses, parity probes)
+.dsh-artifacts/

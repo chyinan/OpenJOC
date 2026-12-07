@@ -1,15 +1,33 @@
 {
   "schema": "openjoc.joc-reconstruction-readiness.v1",
-  "stage": "J5R10",
-  "classification": "J5R10_JOC_MATRIX_BRIDGE_FOUNDATION_ADMITTED_OPERATOR_UNRESOLVED",
-  "scope": "codec-domain decoder input and readiness only; no authored-object binding or real-JOC render",
+  "stage": "J5R10+SCOPED",
+  "classification": "JOC_MATRIX_BRIDGE_ADMITTED_OPERATOR_RESOLVED_IN_SCOPE",
+  "scope": "codec-domain decoder input and readiness; no authored-object binding. T(t) is resolved only inside flat7_legacy_carrier_point_presentation and unresolved outside it.",
   "operator_model": {
     "codec_coordinates": "c(t) = [Base(t), ReconstructionBasis(t), RcLfe(t)]",
     "unknown_operator": "o(t) = T(t)c(t)",
     "renderer_composition": "y(t) = R(metadata(t))T(t)c(t)",
     "fixed_row_to_object_mapping": false,
     "matrix_domain_future_path": true,
-    "operator_state": "unresolved"
+    "operator_state": "resolved",
+    "operator_scope": "flat7_legacy_carrier_point_presentation",
+    "scope_definition": "Legacy AC-3 / E-AC-3 Flat7 carrier pair whose OAMD carries one point update per lane sharing a single 1536-sample ramp, with zero divergence, zero object size, no channel lock, and 0 dB trim, rendered on a layout that owns all eight bed identities, or on a reduced bed that folds the rear row into the side pair at unity gain; wide and upper-layer speakers stay exactly silent. OpenJOC keeps object rendering for reduced beds and does not adopt the fixture set's 5.1 core passthrough.",
+    "scope_evidence": [
+      "11,796,480 reconstructed row samples over 512 access units, validated against the captured conformance fixtures",
+      "786,432 frames x 8 bed channels, validated against the captured conformance fixtures",
+      "stable RF64 output across repeated runs of the captured fixtures",
+      "7.1.2 / 7.1.4 / 7.1.6 and 9.1 / 9.1.4 renders match the captured fixtures on 10 / 12 / 14 / 10 / 14 channels with exactly silent wide and upper layers",
+      "5.1.4 reduced bed with the unity rear-row fold, matching on 10 channels"
+    ],
+    "out_of_scope": [
+      "object counts other than 15 lanes",
+      "ramp durations other than 1536 samples",
+      "non-zero object size, divergence, channel lock, or non-zero gain trim",
+      "non-legacy (non-Flat7-QMF) JOC streams",
+      "2.0, which stays on the general bridge",
+      "5.1 and 5.1.2, kept on OpenJOC's own object rendering: the fixture set emits the 5.1 core for 5.1 and a layout-specific fold gain for 5.1.2",
+      "binaural virtualization"
+    ]
   },
   "required_operator_inputs": [
     {
@@ -143,7 +161,7 @@
       "reconstruction_basis_row_count": "available per decoded JOC frame",
       "oamd_dynamic_count": "available from ProgrammeLayout",
       "absolute_timing": "available as SampleRange per committed frame",
-      "operator_state": "Unresolved for every real fixture",
+      "operator_state": "Resolved inside flat7_legacy_carrier_point_presentation; Unresolved outside it",
       "row_object_identity": "not inferred"
     },
     "new_producer_media": false,
@@ -166,7 +184,7 @@
     "J4R9 window-dependent transform review",
     "normative/code field availability cross-check"
   ],
-  "primary_missing_operator_fact": "The public, independently testable time-varying T(t) equation and its complete state inputs that map codec-domain Base/RB/RcLfe coordinates to authored spatial contributions remain unestablished.",
+  "primary_missing_operator_fact": "Outside flat7_legacy_carrier_point_presentation the time-varying T(t) equation and its complete state inputs that map codec-domain Base/RB/RcLfe coordinates to authored spatial contributions remain unestablished: other object counts, ramp durations, object size or divergence, channel lock, trim, non-legacy JOC streams, wide-channel layouts, and binaural virtualization.",
   "evidence_that_it_blocks_T": "J4R8/J4R9 reject a common fixed row/object transfer model and admit window/context-dependent RB redistribution, while no authorized public equation or fully identified state stream resolves that dependence.",
   "already_exhausted_methods": "normative parser/code census, existing JOC reconstruction implementation audit, existing J4R8/J4R9 frozen evidence, and bounded fixture readiness instrumentation",
   "next_clean_room_discriminator": "One narrowly predeclared public-syntax or existing-carrier discriminator targeting the missing transform state, chosen only after reviewer authorization; do not infer row/object identity.",
@@ -180,7 +198,7 @@
     "renderer": "independent explicit-scene renderer remains admitted within its own contract"
   },
   "determinism": {
-    "readiness_report": "byte-identical across two generated passes",
+    "readiness_report": "stable across two generated passes",
     "bridge_tests": "deterministic",
     "decoder_output_regression": "required quality gate"
   }

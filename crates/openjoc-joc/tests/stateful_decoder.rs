@@ -2,8 +2,8 @@
 
 use num_complex::Complex64;
 use openjoc_joc::{
-    HuffmanCodeword, JocDataPoint, JocDecodeError, JocDecoderState, JocFrame, JocHeader,
-    JocObjectFrame, JocPayloadData, QuantMode, ReconstructionStageTiming, Slope,
+    DecodedJocFrame, HuffmanCodeword, JocDataPoint, JocDecodeError, JocDecoderState, JocFrame,
+    JocHeader, JocObjectFrame, JocPayloadData, QuantMode, ReconstructionStageTiming, Slope,
     all_huffman_tables, joc_clip_gain,
 };
 use openjoc_qmf::ReferenceQmf64F64;
@@ -189,6 +189,122 @@ fn inputs() -> Vec<Vec<[Complex64; 64]>> {
     (1..=5)
         .map(|value| vec![[Complex64::new(f64::from(value), 0.0); 64]])
         .collect()
+}
+
+fn timed_object(slope: Slope, anchors: &[(u16, Option<u8>)]) -> JocObjectFrame {
+    let mut object = full_object(0);
+    object.slope = Some(slope);
+    object.data_points = anchors
+        .iter()
+        .map(|&(symbol, offset)| {
+            let mut point = full_object(symbol).data_points.remove(0);
+            point.offset_timeslot = offset;
+            point
+        })
+        .collect();
+    object
+}
+
+fn matrix_slot_bits(frame: &DecodedJocFrame, time: usize) -> u32 {
+    (frame.stages[0]
+        .as_ref()
+        .expect("matrix stages")
+        .interpolated[time][0][0] as f32)
+        .to_bits()
+}
+
+#[test]
+fn single_precision_steep_uses_parsed_thresholds_and_tracks_valid_zero_history() {
+    let mut state = JocDecoderState::with_single_precision_matrix_timing();
+    let input = vec![vec![[Complex64::ZERO; 64]; 24]; 5];
+    state
+        .decode_frame(&frame(1, absent_object()), &input)
+        .expect("initial absent row");
+    let steep = timed_object(Slope::Steep, &[(5, Some(4)), (9, Some(8))]);
+    let cold = state
+        .decode_frame(&frame(2, steep.clone()), &input)
+        .expect("cold steep row");
+    assert_eq!(
+        [0, 3, 6, 7].map(|t| matrix_slot_bits(&cold, t)),
+        [0x3f80_2000, 0x3f80_2000, 0x3f80_2000, 0x3fe6_a000]
+    );
+
+    state
+        .decode_frame(&frame(3, full_object(0)), &input)
+        .expect("valid zero bank");
+    state
+        .decode_frame(&frame(4, absent_object()), &input)
+        .expect("absent row retains zero bank");
+    let steady = state
+        .decode_frame(&frame(5, steep.clone()), &input)
+        .expect("steady steep row");
+    assert_eq!(
+        [2, 3, 6, 7].map(|t| matrix_slot_bits(&steady, t)),
+        [0, 0x3f80_2000, 0x3f80_2000, 0x3fe6_a000]
+    );
+
+    let spliced = state
+        .decode_frame(&frame(9, steep.clone()), &input)
+        .expect("sequence splice");
+    assert!(spliced.state_reset);
+    assert_eq!(matrix_slot_bits(&spliced, 0), 0x3f80_2000);
+    state.reset();
+    let restarted = state
+        .decode_frame(&frame(1, steep), &input)
+        .expect("explicit reset");
+    assert_eq!(matrix_slot_bits(&restarted, 0), 0x3f80_2000);
+}
+
+#[test]
+fn single_precision_smooth_rounds_both_products_and_starts_second_segment_after_midpoint() {
+    let mut state = JocDecoderState::with_single_precision_matrix_timing();
+    let input = vec![vec![[Complex64::ZERO; 64]; 24]; 5];
+    let cold = state
+        .decode_frame(&frame(1, full_object(5)), &input)
+        .expect("cold smooth row");
+    assert_eq!(
+        [0, 23].map(|t| matrix_slot_bits(&cold, t)),
+        [0x3f80_2000; 2]
+    );
+    let single = state
+        .decode_frame(&frame(2, full_object(9)), &input)
+        .expect("steady smooth row");
+    assert_eq!(
+        [6, 7, 23].map(|t| matrix_slot_bits(&single, t)),
+        [0x3f9e_0556, 0x3fa2_4aaa, 0x3fe6_a000]
+    );
+
+    let dual = timed_object(Slope::Smooth, &[(3, None), (17, None)]);
+    let two = state
+        .decode_frame(&frame(3, dual), &input)
+        .expect("dual smooth row");
+    assert_eq!(
+        [0, 11, 12, 13, 23].map(|t| matrix_slot_bits(&two, t)),
+        [
+            0x3fd9_d000,
+            0x3f19_c000,
+            0x3f19_c000,
+            0x3f55_8aab,
+            0x404a_dd56
+        ]
+    );
+    let after_dual = state
+        .decode_frame(&frame(4, full_object(17)), &input)
+        .expect("second anchor carries");
+    assert_eq!(matrix_slot_bits(&after_dual, 0), 0x4059_cfff);
+}
+
+#[test]
+fn single_precision_timing_preserves_conformance_for_short_inputs() {
+    let frame = frame(1, full_object(5));
+    let input = synthetic_inputs(5);
+    let scope = JocDecoderState::with_single_precision_matrix_timing()
+        .decode_frame(&frame, &input)
+        .expect("short opted-in frame");
+    let standard = JocDecoderState::new()
+        .decode_frame(&frame, &input)
+        .expect("short conformance frame");
+    assert_eq!(scope, standard);
 }
 
 #[test]

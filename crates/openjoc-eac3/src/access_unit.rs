@@ -2,6 +2,7 @@
 
 //! TS 103 420 E-AC-3 access-unit audio assembly.
 
+use crate::paired_dither::PairedDitherBank;
 use crate::{
     AccessUnitIndex, AudioPcmSynthesizer, BitstreamInformation, DecodedAudioPcm, DialnormMode,
     DialnormSegment, DialnormState, DownmixMetadata, DynamicRangeControl, Eac3DecodeStageTiming,
@@ -494,6 +495,8 @@ pub struct JocAccessUnitPcmDecoder {
     dependent_synthesizers: [Option<AudioPcmSynthesizer>; GENERAL_MAX_DEPENDENT_SUBSTREAMS],
     independent_configuration: Option<SubstreamPcmConfiguration>,
     dependent_configurations: [Option<SubstreamPcmConfiguration>; GENERAL_MAX_DEPENDENT_SUBSTREAMS],
+    legacy_flat7_dither: bool,
+    paired_dither: Option<[PairedDitherBank; 2]>,
     dialnorm_mode: DialnormMode,
     dialnorm_state: DialnormState,
     stage_timing_enabled: bool,
@@ -666,8 +669,17 @@ impl JocAccessUnitPcmDecoder {
     /// Clears all substream TDAC history.
     pub fn reset(&mut self) {
         let stage_timing_enabled = self.stage_timing_enabled;
+        let legacy_flat7_dither = self.legacy_flat7_dither;
         *self = Self::default();
         self.stage_timing_enabled = stage_timing_enabled;
+        self.legacy_flat7_dither = legacy_flat7_dither;
+    }
+
+    /// Enables persistent dither for the observed 48 kHz legacy AC-3 / E-AC-3 Flat7 pair.
+    ///
+    /// Other layouts continue to use the caller's dither sequence.
+    pub fn enable_legacy_flat7_dither(&mut self) {
+        self.legacy_flat7_dither = true;
     }
 
     /// Selects the internal dialnorm branch for conformance tests.
@@ -781,6 +793,13 @@ impl JocAccessUnitPcmDecoder {
         if let (Some(timing), Some(start)) = (stage_timing.as_mut(), allocation_start) {
             timing.allocation_and_copy += start.elapsed();
         }
+        let mut paired_dither = if self.legacy_flat7_dither
+            && is_legacy_flat7_pair(stream, first, structure.dependents)
+        {
+            Some(self.paired_dither.unwrap_or_default())
+        } else {
+            None
+        };
         let dependent_count = structure.dependents.len();
         for index in dependent_count..GENERAL_MAX_DEPENDENT_SUBSTREAMS {
             if let Some(synthesizer) = dependent_synthesizers[index].as_mut() {
@@ -809,6 +828,7 @@ impl JocAccessUnitPcmDecoder {
                 previous_independent_configuration,
                 policy,
                 dependent_drc.as_ref(),
+                paired_dither.as_mut().map(|banks| &mut banks[0]),
                 stage_timing.as_mut(),
             )?;
             if group_independent_configuration
@@ -840,6 +860,7 @@ impl JocAccessUnitPcmDecoder {
                     dependent_configurations[dependent_id],
                     policy,
                     dependent_drc.as_ref(),
+                    paired_dither.as_mut().map(|banks| &mut banks[1]),
                     stage_timing.as_mut(),
                 )?;
                 if group_dependent_configurations[dependent_id]
@@ -893,6 +914,7 @@ impl JocAccessUnitPcmDecoder {
         }
 
         let commit_start = stage_timing.is_some().then(Instant::now);
+        self.paired_dither = paired_dither;
         self.independent = independent_synth;
         self.dependent_synthesizers = dependent_synthesizers;
         self.dependent_configurations = dependent_configurations;
@@ -969,6 +991,31 @@ fn append_decoded_pcm(
     Ok(())
 }
 
+fn is_legacy_flat7_pair(
+    stream: &[u8],
+    independent: SyncframeIndexEntry,
+    dependents: &[SyncframeIndexEntry],
+) -> bool {
+    let [dependent] = dependents else {
+        return false;
+    };
+    if independent.header.stream_type != StreamType::LegacyIndependent
+        || independent.header.bitstream_id != 6
+        || dependent.header.bitstream_id != 16
+        || independent.header.sample_rate != 48_000
+        || independent.header.audio_blocks != 6
+        || dependent.header.audio_blocks != 6
+    {
+        return false;
+    }
+    let info = |entry: SyncframeIndexEntry| {
+        let end = entry.offset.checked_add(entry.header.frame_size)?;
+        parse_bsi(stream.get(entry.offset..end)?).ok()
+    };
+    info(independent).is_some_and(|bsi| bsi.audio_coding_mode == 7 && bsi.lfe_on)
+        && info(*dependent).is_some_and(|bsi| bsi.channel_map == Some(0x1a00) && !bsi.lfe_on)
+}
+
 fn decode_frame(
     stream: &[u8],
     entry: SyncframeIndexEntry,
@@ -977,6 +1024,7 @@ fn decode_frame(
     previous_configuration: Option<SubstreamPcmConfiguration>,
     policy: InternalBasePolicy,
     drc_override: Option<&DynamicRangeOverride>,
+    mut paired_dither: Option<&mut PairedDitherBank>,
     mut timing: Option<&mut Eac3DecodeStageTiming>,
 ) -> Result<
     (
@@ -1006,6 +1054,9 @@ fn decode_frame(
     let configuration = SubstreamPcmConfiguration::from(&info);
     if previous_configuration.is_some_and(|previous| previous != configuration) {
         synthesizer.reset();
+        if let Some(bank) = paired_dither.as_deref_mut() {
+            *bank = PairedDitherBank::default();
+        }
     }
     let pcm = decode_audio_frame_pcm_with_policy_override_and_timing(
         bytes,
@@ -1013,6 +1064,7 @@ fn decode_frame(
         synthesizer,
         policy,
         drc_override,
+        paired_dither,
         timing,
     )?;
     Ok((info, pcm, configuration))

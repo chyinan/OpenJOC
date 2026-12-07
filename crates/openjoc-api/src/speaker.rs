@@ -1,9 +1,10 @@
 use super::{
     BridgeControlAssembler, DecodedAccessUnitPcm, DecodedJocAccessUnitPcm, DecodedPayloadFrame,
     DownmixPolicy, FINAL_LINKED_GAIN_BLOCK_SAMPLES, FinalLinkedGain, FinalLinkedGainError,
-    JocSpatialBridge, JocSpatialFrameBridge, OpenJocError, PendingRenderFrame, ReconstructionBasis,
-    ReconstructionOutputTimeline, RenderedBlock, SemanticChannelLayout, SpeakerLayout,
-    SpeakerRenderer, VecDeque, add_stereo_base_downmix, base_coordinate,
+    JocSpatialBridge, JocSpatialFrameBridge, JocSpatialOperatorScope, JocSpatialOperatorState,
+    OpenJocError, PendingRenderFrame, ReconstructionBasis, ReconstructionOutputTimeline,
+    RenderedBlock, SemanticChannelLayout, SpeakerLayout, SpeakerRenderer, VecDeque,
+    add_stereo_base_downmix, base_coordinate, flat7_speaker,
 };
 
 impl SpeakerRenderer {
@@ -34,8 +35,27 @@ impl SpeakerRenderer {
             final_linked_gain: None,
             linked_gain_enabled,
             common_profile_stereo_enabled,
+            flat7_point: None,
             #[cfg(not(target_arch = "wasm32"))]
             render_timing: super::render_timing::SpeakerTimingState::default(),
+        }
+    }
+
+    pub(super) fn qmf_latency_samples(&self) -> usize {
+        self.timeline.active_qmf_latency_samples()
+    }
+
+    /// Returns the admitted spatial-operator scope for this stream.
+    ///
+    /// Only a stream that actually rendered through the Flat7 point
+    /// presentation claims the resolved scope; everything else stays
+    /// unresolved.
+    pub(super) fn spatial_operator_state(&self) -> JocSpatialOperatorState {
+        match self.flat7_point {
+            Some(_) => JocSpatialOperatorState::resolved(
+                JocSpatialOperatorScope::Flat7LegacyCarrierPointPresentation,
+            ),
+            None => JocSpatialOperatorState::current(),
         }
     }
 
@@ -82,6 +102,24 @@ impl SpeakerRenderer {
             .copied()
             .map(base_coordinate)
             .collect::<Result<Vec<_>, _>>()?;
+        self.timeline.set_flat7_qmf(frame.uses_flat7_qmf())?;
+        if self.flat7_point_applies(frame) {
+            // A stream that already committed to the point presentation must
+            // keep it; a stream that does not carry point metadata is rendered
+            // by the general bridge exactly as before.
+            let event = flat7_speaker::point_event(frame);
+            if let Some(event) = event {
+                let block = self.render_flat7_point_block(frame, base, &event)?;
+                self.next_input_frame = self.next_input_frame.saturating_add(1);
+                rendered.push(block);
+                return Ok(rendered);
+            }
+            if self.flat7_point.is_some() {
+                return Err(OpenJocError::Render(
+                    "the Flat7 point presentation lost its per-lane point update".to_owned(),
+                ));
+            }
+        }
         let aligned = self.timeline.push_frame(
             frame.frame_index,
             frame.sample_rate,
@@ -116,6 +154,61 @@ impl SpeakerRenderer {
         }
         rendered.extend(self.render_aligned_outputs(aligned)?);
         Ok(rendered)
+    }
+
+    /// The Flat7 point presentation owns decoding-to-7.1 for the observed
+    /// legacy carrier stream; every other layout keeps the general bridge.
+    fn flat7_point_applies(&self, _frame: &DecodedPayloadFrame) -> bool {
+        // Admitted by the metadata form and the layout, not by a profile
+        // index: any JOC stream carrying one point update per lane is rendered
+        // here, with the delays taken from that frame's own timing.
+        flat7_speaker::point_layout(&self.layout).is_some()
+    }
+
+    /// Renders one causal Flat7 access unit without the reconstruction
+    /// timeline: the presentation owns its carrier and LFE delays, so the AU
+    /// leaves the renderer exactly as long as it arrived.
+    fn render_flat7_point_block(
+        &mut self,
+        frame: &DecodedPayloadFrame,
+        base: &DecodedAccessUnitPcm,
+        event: &openjoc_render::Flat7PointEvent,
+    ) -> Result<RenderedBlock, OpenJocError> {
+        let plan = flat7_speaker::point_layout(&self.layout).ok_or_else(|| {
+            OpenJocError::Render(
+                "the Flat7 point presentation does not own this speaker layout".to_owned(),
+            )
+        })?;
+        let calibrated_base = base.with_dialnorm_applied();
+        let lfe = calibrated_base.lfe.as_deref().ok_or_else(|| {
+            OpenJocError::Render(
+                "the Flat7 point presentation requires an internal base LFE plane".to_owned(),
+            )
+        })?;
+        let mut rows = frame.decoded.reconstruction_basis.rows.clone();
+        for row in &mut rows {
+            base.apply_dialnorm_to_samples(row);
+        }
+        let latency = self.timeline.active_qmf_latency_samples();
+        let state = self
+            .flat7_point
+            .get_or_insert_with(|| flat7_speaker::Flat7Speaker::new(plan.rows, latency));
+        // The base plane of this presentation is the carrier input, not a bed
+        // to re-add: the reconstruction rows already carry the whole object
+        // presentation, and summing the carriers back in double-counts it.
+        let rendered = state.render(&rows, lfe, &[], &[], &event)?;
+        let empty = vec![0.0; lfe.len()];
+        let channels = plan
+            .order
+            .into_iter()
+            .map(|source| source.map_or_else(|| empty.clone(), |index| rendered[index].clone()))
+            .collect();
+        Ok(RenderedBlock {
+            sample_rate: frame.sample_rate,
+            logical_start_sample: frame.sample_range.start_sample,
+            sample_count: lfe.len(),
+            channels,
+        })
     }
 
     fn render_aligned_outputs(
@@ -407,6 +500,17 @@ impl SpeakerRenderer {
         &mut self,
         tail: &ReconstructionBasis,
     ) -> Result<Vec<RenderedBlock>, OpenJocError> {
+        if self.flat7_point.is_some() {
+            // The point presentation is fully causal: every programmed sample
+            // has already been emitted, so neither the timeline nor the linked
+            // gain holds a tail that belongs in the output.
+            if !self.pending_frames.is_empty() {
+                return Err(OpenJocError::Render(
+                    "reconstruction timeline left pending frames".to_owned(),
+                ));
+            }
+            return Ok(Vec::new());
+        }
         let aligned = self.timeline.finish(tail)?;
         let mut rendered = self.render_aligned_outputs(aligned)?;
         if !self.pending_frames.is_empty() {
@@ -444,5 +548,6 @@ impl SpeakerRenderer {
         if let Some(linked_gain) = self.final_linked_gain.as_mut() {
             linked_gain.reset();
         }
+        self.flat7_point = None;
     }
 }

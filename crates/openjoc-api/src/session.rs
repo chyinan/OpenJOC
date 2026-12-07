@@ -1,14 +1,14 @@
 use super::{
     AppliedBinauralUpdate, BinauralState, BinauralUpdateAcceptance, BinauralUpdateApplyFailure,
     DEFAULT_DYNAMIC_BINAURAL_TRANSITION_SAMPLES, Duration, FINAL_LINKED_GAIN_LATENCY_SAMPLES,
-    JocAccessUnitPcmDecoder, JocFrameInput, JocMetadataFrame, JocValidationProfile,
-    LegacyCoreConfiguration, ListenerOrientationPreparer, MAX_DEFERRED_PULL_AU_SAMPLES,
-    MAX_DYNAMIC_BINAURAL_BLOCK_SAMPLES, MAX_DYNAMIC_HRIR_TAPS,
+    JocAccessUnitPcmDecoder, JocFrameInput, JocMetadataFrame, JocSpatialOperatorState,
+    JocValidationProfile, LegacyCoreConfiguration, ListenerOrientationPreparer,
+    MAX_DEFERRED_PULL_AU_SAMPLES, MAX_DYNAMIC_BINAURAL_BLOCK_SAMPLES, MAX_DYNAMIC_HRIR_TAPS,
     MAX_LISTENER_ORIENTATION_PULL_SAMPLES, OAMD_PAYLOAD_ID, OamdParseProfile, OpenJocConfig,
     OpenJocDiagnostics, OpenJocError, OpenJocOutputInfo, OpenJocPacket, OpenJocPcmFrame,
     OpenJocSession, OpenJocStageTiming, OpenJocStatus, PCM_SAMPLE_FORMAT, ParsedJocProof,
-    ParsedOamdProof, PreparedBinauralUpdate, QMF_LATENCY_SAMPLES, RenderMode, RenderedBlock,
-    SofaLoadLimits, SpeakerRenderer, StreamType, ValidationProfile, VecDeque,
+    ParsedOamdProof, PreparedBinauralUpdate, RenderMode, RenderedBlock, SofaLoadLimits,
+    SpeakerRenderer, StreamType, ValidationProfile, VecDeque,
     classify_binding_codec_profile_for_frame, clock_now_ms, dither_values, elapsed_since_ms,
     extract_joc_access_unit_for_profile, group_access_units, index_syncframes, joc_profile_name,
     new_payload_decoder, parse_bsi, parse_joc_access_unit, sha256_hex, validate_complexity_index,
@@ -209,6 +209,7 @@ impl OpenJocSession {
             })
             .transpose()?;
         let mut audio_decoder = JocAccessUnitPcmDecoder::new();
+        audio_decoder.enable_legacy_flat7_dither();
         audio_decoder.set_dialnorm_mode(config.dialnorm);
         Ok(Self {
             payload_decoder: new_payload_decoder(&config),
@@ -260,17 +261,33 @@ impl OpenJocSession {
         }
     }
 
+    /// Returns the active QMF reconstruction latency in samples.
+    #[must_use]
+    pub fn qmf_latency_samples(&self) -> usize {
+        self.speaker.qmf_latency_samples()
+    }
+
+    /// Returns the declared scope of the codec-domain spatial operator.
+    ///
+    /// A speaker session that rendered through the Flat7 point presentation
+    /// reports that scope; every other session reports the operator as
+    /// unresolved.
+    #[must_use]
+    pub fn spatial_operator_state(&self) -> JocSpatialOperatorState {
+        self.speaker.spatial_operator_state()
+    }
+
     /// Returns the known decoder, reconstruction, and added HRIR conversion delay.
     #[must_use]
     pub fn latency_samples(&self) -> usize {
         if self.config.render_mode == RenderMode::Binaural {
-            QMF_LATENCY_SAMPLES
+            self.speaker.qmf_latency_samples()
                 + self
                     .binaural
                     .as_ref()
                     .map_or(0, |state| state.lfe_delay.delay_samples())
         } else {
-            QMF_LATENCY_SAMPLES + FINAL_LINKED_GAIN_LATENCY_SAMPLES
+            self.speaker.qmf_latency_samples() + FINAL_LINKED_GAIN_LATENCY_SAMPLES
         }
     }
 

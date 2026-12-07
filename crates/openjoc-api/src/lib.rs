@@ -39,8 +39,9 @@ use openjoc_render::{
 };
 use openjoc_scene::{
     BaseFullBandCoordinate, BindingCodecProfile, BridgeControlAssembler, DecodedPayloadFrame,
-    JocFrameInput, JocSpatialBridge, JocSpatialFrameBridge, PayloadDecoder, PayloadDecoderConfig,
-    SemanticChannelLayout, SpeakerLayout, SpeakerLayoutPreset,
+    JocFrameInput, JocSpatialBridge, JocSpatialFrameBridge, JocSpatialOperatorScope,
+    JocSpatialOperatorState, PayloadDecoder, PayloadDecoderConfig, SemanticChannelLayout,
+    SpeakerLayout, SpeakerLayoutPreset,
 };
 use openjoc_sofa::{
     BUILTIN_GENERIC_HRTF_SAMPLE_RATE_HZ, load_builtin_hrir_f32, load_builtin_hrir_f32_from_asset,
@@ -63,6 +64,7 @@ pub use decode_timing::OpenJocDecodeStageTiming;
 pub use openjoc_eac3::Eac3DecodeStageTiming;
 #[cfg(not(target_arch = "wasm32"))]
 pub use openjoc_joc::ReconstructionStageTiming;
+mod flat7_speaker;
 pub mod listener_orientation;
 #[cfg(not(target_arch = "wasm32"))]
 mod render_timing;
@@ -1135,6 +1137,7 @@ struct SpeakerRenderer {
     final_linked_gain: Option<FinalLinkedGain>,
     linked_gain_enabled: bool,
     common_profile_stereo_enabled: bool,
+    flat7_point: Option<flat7_speaker::Flat7Speaker>,
     #[cfg(not(target_arch = "wasm32"))]
     render_timing: render_timing::SpeakerTimingState,
 }

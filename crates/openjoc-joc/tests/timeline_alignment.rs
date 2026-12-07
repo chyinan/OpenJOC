@@ -316,3 +316,50 @@ fn r2_timeline_preserves_two_row_ordinals_across_frames_and_tail() {
         assert_eq!(actual, expected, "reconstruction row {row_index}");
     }
 }
+
+#[test]
+fn flat7_alignment_drains_at_the_active_latency() {
+    use openjoc_joc::{FLAT7_QMF_LATENCY_SAMPLES, ReconstructionTimelineError};
+
+    let mut timeline = ReconstructionOutputTimeline::new();
+    timeline.set_flat7_qmf(true).unwrap();
+    let input = vec![1.0; QMF_BANDS];
+    let causal = ReconstructionBasis {
+        rows: vec![vec![0.0; QMF_BANDS]],
+    };
+    assert!(
+        timeline
+            .push_frame(
+                0,
+                48_000,
+                0,
+                QMF_BANDS as u64,
+                std::slice::from_ref(&input),
+                &causal,
+                None,
+                false,
+            )
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        timeline.set_flat7_qmf(false),
+        Err(ReconstructionTimelineError::QmfTimingChanged)
+    ));
+
+    let mut tail = vec![0.0; FLAT7_QMF_LATENCY_SAMPLES];
+    tail[FLAT7_QMF_LATENCY_SAMPLES - QMF_BANDS..].copy_from_slice(&input);
+    let output = timeline
+        .finish(&ReconstructionBasis { rows: vec![tail] })
+        .unwrap();
+    assert_eq!(output.len(), 1);
+    assert_eq!(
+        output[0].timeline.qmf_latency_samples,
+        FLAT7_QMF_LATENCY_SAMPLES
+    );
+    assert_eq!(output[0].reconstruction_basis.rows, vec![input]);
+
+    timeline.reset();
+    timeline.set_flat7_qmf(false).unwrap();
+    assert_eq!(timeline.active_qmf_latency_samples(), QMF_LATENCY);
+}

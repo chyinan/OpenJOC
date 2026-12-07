@@ -109,6 +109,15 @@ impl<'a> BitReader<'a> {
         })
     }
 
+    /// Returns the number of unread bits left in this reader window.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BitError`] when the window length cannot be represented.
+    pub fn remaining_bits(&self) -> Result<usize, BitError> {
+        self.checked_remaining()
+    }
+
     fn checked_remaining(&self) -> Result<usize, BitError> {
         let bit_len = self.bit_len.ok_or(BitError::LengthOverflow)?;
         bit_len

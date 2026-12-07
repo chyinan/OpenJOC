@@ -12,7 +12,7 @@ OpenJOC 是一个独立的实验性互操作项目。不声明得到 Dolby 的�
 ## 解码器与语义边界
 
 - `ObjectScene` 会把 `ReconstructionBasis` 行与原始创作对象区分开来。只有符合精确支持条件的 decoded-JOC/OAMD 配置组合，才会报告 `SemanticBindingState::ResolvedWithinCarrier`；这表示解码数据与 OAMD 运动信息可以在该 JOC 数据内部对应起来，并不表示原始创作对象身份已经恢复。其他配置均保持 `Unresolved`。
-- 普通域的 `JocSpatialBridge` 会使用 OAMD 中的控制信息来渲染解码后的 Base/RB 声部，但不会恢复原始创作对象身份，也不实现编解码器域中的算子 `T(t)`。
+- 普通域的 `JocSpatialBridge` 会使用 OAMD 中的控制信息来渲染解码后的 Base/RB 声部，但不会恢复原始创作对象身份，编解码器域算子 `T(t)` 只在声明的 legacy Flat7 点声源呈现范围内解析，范围外不实现。
 - 对于精确支持的 common profile（一个前置 Base LFE、无 Bed/ISF、15 个动态 JOC 对象），物理 2.0 输出使用 E-AC-3 compatibility presentation，不再叠加第二份 reconstructed-object Stereo。现有 Lo/Ro 或 Lt/Rt 矩阵、规范要求的 `1 / max_sum` 溢出保护、元数据控制的 LFE、dialnorm、DRC 与 FinalLinkedGain 顺序均保持不变；该 ownership 结论不会推广到其他 profile。
 - `ETSI_STRICT` 会拒绝已发布配置范围之外的语法，包括已观察到的 OAMD warp `raw=3`。`OBSERVED_VENDOR_COMPAT` 是明确限定范围的部分兼容策略：它只保留无法解释的扩展数据，不为这些数据臆造厂商语义。在测试范围内，一种精确的、包含 15 个对象的 raw3 兼容形式可以进入解码对象场景路径，因为该路径不需要额外的 raw3 专用变换。
 - 对公开语法的编码工具支持只覆盖有限的数值和状态范围。项目不声称对所有制作工具、媒体格式、编码工具组合，以及各种异常输入组合，都能保持完整的保真度。

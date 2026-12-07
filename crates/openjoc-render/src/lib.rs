@@ -31,6 +31,7 @@ use std::{
 mod direct_fir;
 mod dynamic_binaural;
 mod final_linked_gain;
+mod flat7_point_renderer;
 mod partitioned;
 mod prepared_binaural;
 mod sample_delay;
@@ -46,6 +47,11 @@ pub use dynamic_binaural::{
 pub use final_linked_gain::{
     FINAL_LINKED_GAIN_BLOCK_SAMPLES, FinalLinkedGain, FinalLinkedGainAvailability,
     FinalLinkedGainError, final_linked_gain_availability,
+};
+pub use flat7_point_renderer::{
+    FLAT7_POINT_CHANNEL_IDENTITIES, FLAT7_POINT_SILENT_IDENTITIES, Flat7PointEvent,
+    Flat7PointRenderer, Flat7PointRows, Flat7RenderError, flat7_point_channel_index,
+    flat7_point_leaves_silent,
 };
 pub use partitioned::{
     PartitionedBinauralRenderer, UniformPartitionedConfig, UniformPartitionedConvolver,

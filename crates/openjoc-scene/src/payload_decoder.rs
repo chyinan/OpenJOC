@@ -52,7 +52,26 @@ pub struct DecodedPayloadFrame {
     pub decoded_joc_binding: Option<DecodedJocBindingProfile>,
 }
 
+fn flat7_qmf_frame(joc: &JocFrame, sample_rate: u32, samples: u64) -> bool {
+    joc.header.downmix_index == 1
+        && joc.header.channel_count == 7
+        && sample_rate == 48_000
+        && samples == 1536
+}
+
 impl DecodedPayloadFrame {
+    /// Whether this access unit has the Flat7 single-precision filterbank timing.
+    #[must_use]
+    pub fn uses_flat7_qmf(&self) -> bool {
+        flat7_qmf_frame(
+            &self.joc,
+            self.sample_rate,
+            self.sample_range
+                .end_sample
+                .saturating_sub(self.sample_range.start_sample),
+        )
+    }
+
     /// Physical stereo uses the independently decoded compatibility mix for the
     /// established leading-LFE plus fifteen-dynamic-object presentation.
     /// Smaller admitted populations still participate in object reconstruction.
@@ -296,7 +315,21 @@ impl PayloadDecoder {
         layout.validate_reconstruction_basis(usize::from(joc.header.object_count))?;
 
         let mut next_joc = self.joc.clone();
-        let decoded = next_joc.decode_pcm_frame(&joc, input.downmix_pcm)?;
+        let flat7 = flat7_qmf_frame(
+            &joc,
+            input.sample_rate,
+            input.downmix_pcm.first().map_or(0, Vec::len) as u64,
+        );
+        next_joc.set_single_precision_matrix_timing(
+            flat7
+                || (self.oamd_profile == OamdParseProfile::ObservedVendorCompat
+                    && matches!(joc.header.downmix_index, 1 | 3)),
+        );
+        let decoded = if flat7 {
+            next_joc.decode_flat7_pcm_frame(&joc, input.downmix_pcm)?
+        } else {
+            next_joc.decode_pcm_frame(&joc, input.downmix_pcm)?
+        };
         let binding_facts = DecodedJocBindingFacts::from_programme_layout_with_profile(
             binding_profile,
             usize::from(joc.header.object_count),

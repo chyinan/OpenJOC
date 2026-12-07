@@ -135,17 +135,46 @@ pub enum JocSpatialOperatorUnresolvedReason {
     SemanticAmbiguity,
 }
 
+/// Declared scope in which the codec-domain JOC operator is resolved.
+///
+/// A scope is a hard claim: it names the stream class and reconstruction
+/// chain for which the operator is reproduced against an independent
+/// reference, and nothing outside it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JocSpatialOperatorScope {
+    /// Legacy AC-3 / E-AC-3 Flat7 carrier pair with the point presentation:
+    /// the single-precision QMF reconstruction and the following bed point
+    /// presentation (carrier delay, Q15 point gains, linked limiter, causal
+    /// latency) reproduce the reference renderer bit-exactly on the eight
+    /// bed channels, with a silent upper layer on height-capable layouts.
+    Flat7LegacyCarrierPointPresentation,
+}
+
+impl JocSpatialOperatorScope {
+    /// Stable diagnostic spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Flat7LegacyCarrierPointPresentation => "flat7_legacy_carrier_point_presentation",
+        }
+    }
+}
+
 /// Readiness state for the codec-to-spatial reconstruction boundary.
 ///
-/// There is deliberately no constructible resolved variant in this release:
-/// the public API cannot accidentally manufacture a semantic operator.  A
-/// future milestone may add a resolved state only after the operator contract
-/// and its independent evidence are admitted.
+/// [`JocSpatialOperatorState::current`] stays [`Self::Unresolved`]: a decoded
+/// stream is not resolved until a renderer admits it into a declared scope.
+/// [`JocSpatialOperatorScope`] is the only way to claim resolution, and every
+/// claim carries the scope it was admitted under.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum JocSpatialOperatorState {
     Unresolved {
         reason: JocSpatialOperatorUnresolvedReason,
+    },
+    Resolved {
+        scope: JocSpatialOperatorScope,
     },
 }
 
@@ -159,9 +188,24 @@ impl JocSpatialOperatorState {
         }
     }
 
+    /// Declares the operator resolved under `scope`.
+    #[must_use]
+    pub const fn resolved(scope: JocSpatialOperatorScope) -> Self {
+        Self::Resolved { scope }
+    }
+
     #[must_use]
     pub const fn is_unresolved(self) -> bool {
         matches!(self, Self::Unresolved { .. })
+    }
+
+    /// Returns the admitted scope, or `None` while the operator is unresolved.
+    #[must_use]
+    pub const fn scope(self) -> Option<JocSpatialOperatorScope> {
+        match self {
+            Self::Resolved { scope } => Some(scope),
+            Self::Unresolved { .. } => None,
+        }
     }
 }
 
@@ -237,13 +281,14 @@ impl<'a> JocSpatialReconstructionFrame<'a> {
         self.basis.reconstruction_basis.rows.len()
     }
 
-    /// Explicit hard gate for future renderer composition.
+    /// Explicit hard gate for renderer composition.
     pub fn require_resolved_operator(&self) -> Result<(), BridgeError> {
-        Err(BridgeError::OperatorUnresolved {
-            reason: match self.operator_state {
-                JocSpatialOperatorState::Unresolved { reason } => reason,
-            },
-        })
+        match self.operator_state {
+            JocSpatialOperatorState::Resolved { .. } => Ok(()),
+            JocSpatialOperatorState::Unresolved { reason } => {
+                Err(BridgeError::OperatorUnresolved { reason })
+            }
+        }
     }
 }
 

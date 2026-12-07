@@ -2,6 +2,7 @@
 
 //! Bounded Enhanced AC-3 audio-block syntax traversal.
 
+use crate::paired_dither::PairedDitherBank;
 use openjoc_bitio::{BitRead, BitReader};
 use std::time::Instant;
 
@@ -1264,10 +1265,20 @@ pub fn decode_first_audio_block_with_policy(
     dither_values: &[f64],
     policy: InternalBasePolicy,
 ) -> Result<DecodedAudioBlock, Eac3Error> {
-    decode_audio_blocks_until(bytes, dither_values, 1, policy, None, None, None, None)?
-        .into_iter()
-        .next()
-        .ok_or(Eac3Error::FrameSizeOverflow)
+    decode_audio_blocks_until(
+        bytes,
+        dither_values,
+        1,
+        policy,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )?
+    .into_iter()
+    .next()
+    .ok_or(Eac3Error::FrameSizeOverflow)
 }
 
 /// Decodes every audio block in one E-AC-3 syncframe.
@@ -1303,6 +1314,7 @@ pub fn decode_audio_blocks_with_policy(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -1326,6 +1338,7 @@ pub fn decode_audio_blocks_with_diagnostic_trace(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -1345,6 +1358,7 @@ pub fn decode_audio_blocks_with_parsed_frame(
         policy,
         None,
         Some(frame.clone()),
+        None,
         None,
         None,
     )
@@ -1387,8 +1401,14 @@ pub(crate) fn decode_audio_frame_pcm_with_policy_override_and_timing(
     synthesizer: &mut AudioPcmSynthesizer,
     policy: InternalBasePolicy,
     drc_override: Option<&DynamicRangeOverride>,
+    paired_dither: Option<&mut PairedDitherBank>,
     mut timing: Option<&mut Eac3DecodeStageTiming>,
 ) -> Result<DecodedAudioPcm, Eac3Error> {
+    let single_precision = paired_dither.is_some()
+        && matches!(
+            policy.dynamic_range_control(),
+            DynamicRangeControl::Disabled
+        );
     let blocks = decode_audio_blocks_until(
         bytes,
         dither_values,
@@ -1398,7 +1418,12 @@ pub(crate) fn decode_audio_frame_pcm_with_policy_override_and_timing(
         None,
         timing.as_deref_mut(),
         drc_override,
+        paired_dither,
     )?;
+    if synthesizer.single_precision != single_precision {
+        synthesizer.reset();
+        synthesizer.single_precision = single_precision;
+    }
     synthesizer.synthesize_internal(&blocks, None, timing)
 }
 
@@ -1410,6 +1435,7 @@ pub(crate) fn decode_audio_frame_pcm_with_policy_override_and_timing(
 #[derive(Clone, Debug, Default)]
 pub struct AudioPcmSynthesizer {
     channel_delays: Vec<Vec<f64>>,
+    single_precision: bool,
     lfe_delay: Vec<f64>,
     lfe_present: Option<bool>,
     previous_block_switch: Vec<bool>,
@@ -1619,6 +1645,20 @@ impl AudioPcmSynthesizer {
                         output: overlap.output,
                         carry_out: overlap.carry_out,
                     });
+                } else if self.single_precision {
+                    let pcm = Eac3DecodeStageTiming::measure(
+                        timing.as_deref_mut(),
+                        |timing| &mut timing.inverse_transform,
+                        || {
+                            Ok::<_, Eac3Error>(crate::single_precision_transform::synthesize(
+                                &coefficients,
+                                &mut channel_delays[channel],
+                                block.prefix.block_switch[channel],
+                                false,
+                            ))
+                        },
+                    )?;
+                    channels[channel].extend_from_slice(&pcm);
                 } else {
                     let windowed = Eac3DecodeStageTiming::measure(
                         timing.as_deref_mut(),
@@ -1678,6 +1718,20 @@ impl AudioPcmSynthesizer {
                         output: overlap.output,
                         carry_out: overlap.carry_out,
                     });
+                } else if self.single_precision {
+                    let pcm = Eac3DecodeStageTiming::measure(
+                        timing.as_deref_mut(),
+                        |timing| &mut timing.inverse_transform,
+                        || {
+                            Ok::<_, Eac3Error>(crate::single_precision_transform::synthesize(
+                                &coefficients,
+                                &mut lfe_delay,
+                                false,
+                                true,
+                            ))
+                        },
+                    )?;
+                    lfe_output.extend_from_slice(&pcm);
                 } else {
                     let windowed = Eac3DecodeStageTiming::measure(
                         timing.as_deref_mut(),
@@ -1751,6 +1805,7 @@ fn decode_audio_blocks_until(
     preparsed_frame: Option<AudioFrameInformation>,
     mut timing: Option<&mut Eac3DecodeStageTiming>,
     drc_override: Option<&DynamicRangeOverride>,
+    mut paired_dither: Option<&mut PairedDitherBank>,
 ) -> Result<Vec<DecodedAudioBlock>, Eac3Error> {
     let mut frame = match preparsed_frame {
         Some(frame) => frame,
@@ -1860,6 +1915,7 @@ fn decode_audio_blocks_until(
             fscod,
             dither_values,
             &mut dither_index,
+            paired_dither.as_deref_mut(),
             zero_bap,
             frame_bits,
             block_start_offset_bits,
@@ -1950,6 +2006,7 @@ fn decode_audio_blocks_until(
             &mut grouping,
             trace_sink.as_deref_mut(),
             timing.as_deref_mut(),
+            paired_dither.is_some(),
         )?;
         let tools_start = timing.is_some().then(Instant::now);
         let lfe_mantissas = lfe_mantissas
@@ -2244,6 +2301,15 @@ fn decode_aht_values(
     Ok((values, metadata))
 }
 
+fn round_symmetric_mantissas(values: &mut [f64], baps: &[u8], exponents: &[u8]) {
+    for ((value, &bap), &exponent) in values.iter_mut().zip(baps).zip(exponents) {
+        if (1..=5).contains(&bap) {
+            let scale = 32768.0 * 2.0_f64.powi(i32::from(exponent));
+            *value = (*value * scale).round() / scale;
+        }
+    }
+}
+
 fn decode_element_mantissas(
     bits: &mut BitReader<'_>,
     baps: &[u8],
@@ -2518,6 +2584,7 @@ fn decode_channel_mantissas(
     fscod: u8,
     dither_values: &[f64],
     dither_index: &mut usize,
+    mut paired_dither: Option<&mut PairedDitherBank>,
     zero_bap: bool,
     frame_bits: usize,
     block_start_offset_bits: usize,
@@ -2658,17 +2725,28 @@ fn decode_channel_mantissas(
                 grouping_state: *grouping,
             };
             let mut element_trace = trace_sink.as_ref().map(|_| MantissaDecodeTrace::default());
-            let mantissas = Eac3DecodeStageTiming::measure(
+            let mut mantissas = Eac3DecodeStageTiming::measure(
                 timing.as_deref_mut(),
                 |timing| &mut timing.mantissa_unpack_and_dequantization,
                 || {
+                    let mut generated = Vec::new();
+                    let mut generated_index = 0;
+                    let (values, index) = if let Some(bank) = paired_dither.as_deref_mut()
+                        && dither
+                    {
+                        generated.resize(baps.iter().filter(|&&bap| bap == 0).count(), 0.0);
+                        bank.fill(block_index, channel, &mut generated);
+                        (generated.as_slice(), &mut generated_index)
+                    } else {
+                        (dither_values, &mut *dither_index)
+                    };
                     decode_element_mantissas(
                         bits,
                         &baps,
                         &exponents,
                         dither,
-                        dither_values,
-                        dither_index,
+                        values,
+                        index,
                         grouping,
                         element_trace.as_mut(),
                     )
@@ -2695,6 +2773,9 @@ fn decode_channel_mantissas(
                     })
                 },
             )?;
+            if paired_dither.is_some() {
+                round_symmetric_mantissas(&mut mantissas, &baps, &exponents);
+            }
             if let (Some(sink), Some(decode)) = (trace_sink.as_deref_mut(), element_trace) {
                 sink.push(MantissaElementTrace {
                     element: MantissaElement::Channel,
@@ -2887,6 +2968,7 @@ fn decode_lfe_mantissas(
     grouping: &mut MantissaGroupingState,
     trace_sink: Option<&mut Vec<MantissaElementTrace>>,
     mut timing: Option<&mut Eac3DecodeStageTiming>,
+    round_to_q15: bool,
 ) -> Result<
     (
         Option<Vec<u8>>,
@@ -2976,7 +3058,7 @@ fn decode_lfe_mantissas(
             grouping_state: *grouping,
         };
         let mut element_trace = trace_sink.as_ref().map(|_| MantissaDecodeTrace::default());
-        let mantissas = Eac3DecodeStageTiming::measure(
+        let mut mantissas = Eac3DecodeStageTiming::measure(
             timing,
             |timing| &mut timing.mantissa_unpack_and_dequantization,
             || {
@@ -3006,6 +3088,9 @@ fn decode_lfe_mantissas(
                 })
             },
         )?;
+        if round_to_q15 {
+            round_symmetric_mantissas(&mut mantissas, &baps, &exponents);
+        }
         if let (Some(sink), Some(decode)) = (trace_sink, element_trace) {
             sink.push(MantissaElementTrace {
                 element: MantissaElement::Lfe,

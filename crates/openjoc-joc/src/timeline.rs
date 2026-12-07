@@ -1,3 +1,4 @@
+use crate::FLAT7_QMF_LATENCY_SAMPLES;
 use crate::ReconstructionBasis;
 use openjoc_qmf::QMF_ROUNDTRIP_LATENCY_SAMPLES;
 use std::{collections::VecDeque, fmt};
@@ -30,6 +31,7 @@ pub struct AlignedReconstructionOutput {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReconstructionTimelineError {
     Finished,
+    QmfTimingChanged,
     InvalidSampleRange {
         start_sample: u64,
         end_sample: u64,
@@ -94,6 +96,9 @@ impl fmt::Display for ReconstructionTimelineError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Finished => formatter.write_str("reconstruction timeline is already finished"),
+            Self::QmfTimingChanged => {
+                formatter.write_str("reconstruction latency changed within a timeline epoch")
+            }
             Self::InvalidSampleRange {
                 start_sample,
                 end_sample,
@@ -194,6 +199,7 @@ struct PendingFrame {
 /// more than the fixed latency plus the current pending frame material.
 #[derive(Clone, Debug, Default)]
 pub struct ReconstructionOutputTimeline {
+    flat7_qmf: bool,
     sample_rate: Option<u32>,
     next_input_frame: u64,
     next_input_sample: u64,
@@ -221,6 +227,29 @@ impl ReconstructionOutputTimeline {
     #[must_use]
     pub const fn qmf_latency_samples() -> usize {
         QMF_ROUNDTRIP_LATENCY_SAMPLES
+    }
+
+    /// Selects the causal timing before the first frame of a reconstruction epoch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the timing would change while an epoch is active.
+    pub fn set_flat7_qmf(&mut self, enabled: bool) -> Result<(), ReconstructionTimelineError> {
+        if self.sample_rate.is_some() && self.flat7_qmf != enabled {
+            return Err(ReconstructionTimelineError::QmfTimingChanged);
+        }
+        self.flat7_qmf = enabled;
+        Ok(())
+    }
+
+    /// Returns the active filterbank latency, including the Flat7 carrier delay.
+    #[must_use]
+    pub const fn active_qmf_latency_samples(&self) -> usize {
+        if self.flat7_qmf {
+            FLAT7_QMF_LATENCY_SAMPLES
+        } else {
+            QMF_ROUNDTRIP_LATENCY_SAMPLES
+        }
     }
 
     /// Returns the current discontinuity epoch.
@@ -387,7 +416,7 @@ impl ReconstructionOutputTimeline {
         if self.finished {
             return Err(ReconstructionTimelineError::Finished);
         }
-        let expected_tail = Self::qmf_latency_samples();
+        let expected_tail = self.active_qmf_latency_samples();
         for (row_index, row) in reconstruction_tail.rows.iter().enumerate() {
             if row.len() != expected_tail {
                 return Err(ReconstructionTimelineError::TailLengthMismatch {
@@ -470,7 +499,7 @@ impl ReconstructionOutputTimeline {
     }
 
     fn drain_ready(&mut self) -> Vec<AlignedReconstructionOutput> {
-        let latency = u64::try_from(Self::qmf_latency_samples()).unwrap_or(u64::MAX);
+        let latency = u64::try_from(self.active_qmf_latency_samples()).unwrap_or(u64::MAX);
         let Some(reconstruction_start) = self.reconstruction_start_sample else {
             return Vec::new();
         };
@@ -515,7 +544,7 @@ impl ReconstructionOutputTimeline {
                     sample_rate: pending.sample_rate,
                     logical_start_sample: pending.start_sample,
                     logical_end_sample: pending.end_sample,
-                    qmf_latency_samples: Self::qmf_latency_samples(),
+                    qmf_latency_samples: self.active_qmf_latency_samples(),
                     reset_epoch: self.reset_epoch,
                     topology_epoch: self.topology_epoch,
                     pre_roll_valid: true,
