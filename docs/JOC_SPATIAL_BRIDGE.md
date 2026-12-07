@@ -193,10 +193,12 @@ and a second, later passage scores the same without retuning, so the weighting
 is not tied to one passage. The surround channels stay at 0.69-0.78 because the
 fixture's quadrature path carries a frequency-dependent phase that a single
 -90 degree rotation does not reproduce. After global alignment the residual
-lag is exactly zero on every channel, so the gap is dispersion rather than
-delay; closing it needs a per-subband phase rather than a scalar rotation.
-That is open work, and the default panning therefore remains the bed-plane
-placement.
+lag is exactly zero on every channel, so the gap is not a delay; a pure
+90 degree quadrature fits the fixtures better (mean R2 0.91) than a
+first-order allpass (0.53), so the remaining error sits in the calibration
+between the fitted weighting and the renderer rather than in the physics.
+That calibration is open work, and the default panning therefore remains the
+bed-plane placement.
 ### Rendering policy for reduced beds
 
 OpenJOC is a decoder, and it renders objects for every layout it can address.
