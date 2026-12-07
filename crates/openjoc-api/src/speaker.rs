@@ -220,6 +220,17 @@ impl SpeakerRenderer {
                     right[index] += row.right() * channel[index];
                 }
             }
+            // A 2.0 presentation has no LFE channel, so the metadata-selected
+            // LFE coefficient folds it into both planes instead of dropping it.
+            if let (Some(coefficient), Some(lfe_plane)) =
+                (matrix.lfe_coefficient(), calibrated_base.lfe.as_deref())
+            {
+                for index in 0..samples.min(lfe_plane.len()) {
+                    let value = coefficient * lfe_plane[index];
+                    left[index] += value;
+                    right[index] += value;
+                }
+            }
             Some((
                 vec![left, right],
                 vec![
