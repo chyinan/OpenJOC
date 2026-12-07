@@ -50,8 +50,8 @@ pub use final_linked_gain::{
 };
 pub use flat7_point_renderer::{
     FLAT7_POINT_CHANNEL_IDENTITIES, FLAT7_POINT_SILENT_IDENTITIES, Flat7PointEvent,
-    Flat7PointRenderer, Flat7PointRows, Flat7RenderError, flat7_point_channel_index,
-    flat7_point_leaves_silent,
+    Flat7PointPanning, Flat7PointRenderer, Flat7PointRows, Flat7RenderError,
+    flat7_point_channel_index, flat7_point_leaves_silent,
 };
 pub use partitioned::{
     PartitionedBinauralRenderer, UniformPartitionedConfig, UniformPartitionedConvolver,

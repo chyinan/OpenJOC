@@ -28,6 +28,84 @@ pub enum Flat7PointRows {
     WithoutRearRow,
 }
 
+/// PHASE_MATRIX_DIRECT
+///
+/// Row index is the reconstruction row, channel index is the renderer
+/// bed channel. Fitted from captured conformance fixtures.
+const PHASE_MATRIX_DIRECT: [[f32; LANES - 1]; OUTPUTS] = [
+    [
+        0.523798, -0.012431, -0.005684, -0.022641, 0.018723, -0.002750, 0.111269, -0.082069,
+        0.000550, 0.163109, -0.022318, 0.026379, -0.024459, 0.033285, 0.022588,
+    ],
+    [
+        0.010811, -0.012272, 0.007816, 0.491288, 0.022459, -0.009682, -0.019185, -0.059640,
+        -0.001586, 0.076978, 0.096827, 0.041672, -0.008308, 0.016786, 0.033010,
+    ],
+    [
+        0.023571, -0.020162, -0.001891, -0.022626, 0.030987, -0.010531, 0.060505, -0.063016,
+        0.499065, 0.041976, -0.042110, 0.052727, -0.026517, 0.036918, 0.037571,
+    ],
+    [
+        -0.071984, 0.039878, -0.034357, 0.067606, 0.023304, 0.043616, -0.009461, 0.046145,
+        -0.009827, 0.043729, -0.207364, 0.007557, 0.069871, 0.011369, 0.016842,
+    ],
+    [
+        0.143710, 0.035943, -0.013307, -0.140000, 0.073835, 0.004359, -0.066798, -0.243481,
+        0.019423, 0.214805, -0.155935, 0.082423, 0.048484, 0.084626, 0.091888,
+    ],
+    [
+        -0.134335, 0.000050, 0.006599, 0.140854, 0.096965, -0.028704, -0.181105, -0.267658,
+        0.015711, 0.195940, 0.086480, 0.123030, 0.016764, 0.069267, 0.117816,
+    ],
+    [
+        -0.024851, -0.018388, -0.020602, 0.025505, -0.009040, -0.029953, 0.238751, 0.015673,
+        -0.017994, 0.077686, -0.058524, 0.002003, -0.034128, 0.001440, -0.005181,
+    ],
+    [
+        0.017389, -0.003146, -0.022883, -0.013250, 0.002915, 0.014099, -0.024956, 0.109259,
+        -0.016353, -0.089235, 0.174979, 0.008131, -0.003209, -0.010167, -0.024956,
+    ],
+];
+
+/// PHASE_MATRIX_QUADRATURE
+///
+/// Row index is the reconstruction row, channel index is the renderer
+/// bed channel. Fitted from captured conformance fixtures.
+const PHASE_MATRIX_QUADRATURE: [[f32; LANES - 1]; OUTPUTS] = [
+    [
+        0.004699, 0.001957, 0.020672, -0.004185, 0.033532, -0.009940, -0.049987, -0.025079,
+        -0.001209, 0.107738, -0.038789, 0.022665, -0.003450, 0.074669, 0.027428,
+    ],
+    [
+        0.000660, 0.006277, -0.007917, -0.000146, 0.023991, 0.004610, -0.004562, 0.069080,
+        -0.001956, -0.056481, 0.116104, 0.040970, -0.003483, 0.022745, 0.025177,
+    ],
+    [
+        -0.001967, -0.005942, -0.003226, 0.002974, 0.027883, -0.005700, -0.019665, -0.029168,
+        -0.002278, -0.053931, -0.012051, 0.031084, -0.011952, 0.049578, 0.024509,
+    ],
+    [
+        -0.003597, 0.065444, -0.026908, 0.021151, 0.007302, -0.058352, 0.134248, 0.041571,
+        -0.011369, 0.104630, 0.043555, 0.005896, 0.077236, -0.011301, 0.013075,
+    ],
+    [
+        0.006478, 0.241360, 0.217463, 0.003140, 0.144208, -0.005107, 0.320204, 0.096996, -0.004207,
+        0.007484, -0.034528, 0.132477, 0.243336, 0.210458, 0.130387,
+    ],
+    [
+        -0.021205, 0.104610, 0.035925, 0.024202, 0.221733, 0.241554, -0.035559, 0.494790, 0.000605,
+        -0.065962, 0.116859, 0.204999, 0.107727, 0.183954, 0.190478,
+    ],
+    [
+        0.034989, 0.119768, 0.353246, -0.037670, 0.013570, -0.028144, 0.339138, -0.300116,
+        -0.003623, -0.228862, -0.028912, 0.023150, 0.118240, 0.037720, 0.023683,
+    ],
+    [
+        -0.037200, 0.022050, -0.019576, 0.037022, 0.101981, 0.310359, -0.152047, 0.206181,
+        -0.003707, -0.057081, -0.050655, 0.063018, 0.027991, 0.081301, 0.099016,
+    ],
+];
+
 /// Renderer-owned speaker identity of each point-renderer output channel.
 ///
 /// The presentation accumulates side and rear rows in the flat-field order
@@ -121,6 +199,19 @@ impl fmt::Display for Flat7RenderError {
 
 impl std::error::Error for Flat7RenderError {}
 
+/// How the presentation maps reconstruction rows onto output speakers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Flat7PointPanning {
+    /// Equal-power placement from the object positions; the path the
+    /// bed-plane fixtures are validated on.
+    #[default]
+    BedPlane,
+    /// Fixed complex weighting observed for phase-signaled 5.X streams: the
+    /// front rows take the direct table from the in-phase plane and the
+    /// surround rows take the quadrature table from the quadrature plane.
+    ObservedPhaseMatrix,
+}
+
 type Targets = [[f32; OUTPUTS]; LANES];
 
 #[derive(Clone, Debug)]
@@ -145,6 +236,7 @@ pub struct Flat7PointRenderer {
     ramps: [[Ramp; OUTPUTS]; LANES],
     limiter: FinalLinkedGain,
     rows: Flat7PointRows,
+    panning: Flat7PointPanning,
 }
 
 impl Default for Flat7PointRenderer {
@@ -178,6 +270,7 @@ impl Flat7PointRenderer {
             limiter: FinalLinkedGain::new(48_000, BLOCK_SAMPLES, &[true; OUTPUTS])
                 .expect("the 48 kHz, 32-sample linked gain row is supported"),
             rows,
+            panning: Flat7PointPanning::BedPlane,
         }
     }
 
@@ -185,6 +278,17 @@ impl Flat7PointRenderer {
     #[must_use]
     pub fn rows(&self) -> Flat7PointRows {
         self.rows
+    }
+
+    /// Selects how rows are mapped onto the output speakers.
+    pub fn set_panning(&mut self, panning: Flat7PointPanning) {
+        self.panning = panning;
+    }
+
+    /// Returns the active panning profile.
+    #[must_use]
+    pub fn panning(&self) -> Flat7PointPanning {
+        self.panning
     }
 
     /// Renders 1536 causal PCM frames to FL, FR, FC, LFE, Ls, Rs, Lrs, Rrs.
@@ -282,7 +386,7 @@ impl Flat7PointRenderer {
             {
                 return Err(Flat7RenderError::EventCollision { block });
             }
-            let targets = point_targets(event, self.rows)?;
+            let targets = point_targets(event, self.rows, self.panning)?;
             self.pending.push_back(PendingEvent { block, targets });
         }
 
@@ -382,9 +486,22 @@ fn render_lane(
 fn point_targets(
     event: &Flat7PointEvent,
     rows: Flat7PointRows,
+    panning: Flat7PointPanning,
 ) -> Result<Targets, Flat7RenderError> {
     let mut targets = [[0.0; OUTPUTS]; LANES];
     targets[0][3] = 1.0;
+    if panning == Flat7PointPanning::ObservedPhaseMatrix {
+        for lane in 0..LANES - 1 {
+            for channel in 0..OUTPUTS {
+                targets[lane + 1][channel] = if channel < 4 {
+                    PHASE_MATRIX_DIRECT[channel][lane]
+                } else {
+                    PHASE_MATRIX_QUADRATURE[channel][lane]
+                };
+            }
+        }
+        return Ok(targets);
+    }
     for (index, position) in event.positions.iter().enumerate() {
         let lane = index + 1;
         if !position.x.is_finite() || !position.y.is_finite() || !position.z.is_finite() {

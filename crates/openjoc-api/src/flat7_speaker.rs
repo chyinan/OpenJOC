@@ -4,8 +4,9 @@ use crate::OpenJocError;
 use openjoc_eac3::ChannelLocation;
 use openjoc_joc::FLAT7_QMF_LATENCY_SAMPLES;
 use openjoc_render::{
-    CartesianPosition, FLAT7_POINT_CHANNEL_IDENTITIES, Flat7PointEvent, Flat7PointRenderer,
-    Flat7PointRows, SampleDelay, flat7_point_channel_index, flat7_point_leaves_silent,
+    CartesianPosition, FLAT7_POINT_CHANNEL_IDENTITIES, Flat7PointEvent, Flat7PointPanning,
+    Flat7PointRenderer, Flat7PointRows, SampleDelay, flat7_point_channel_index,
+    flat7_point_leaves_silent,
 };
 #[cfg(test)]
 use openjoc_scene::SpeakerLayoutPreset;
@@ -180,6 +181,9 @@ impl Flat7Speaker {
                 })
                 .collect::<Vec<_>>()
         });
+        // The fitted phase matrix over-drives the linked limiter, so the
+        // presentation stays on the bed-plane panning until that interaction is
+        // resolved; the profile and its tables are kept for that work.
         let output = renderer
             .render_access_unit_split(&input, quadrature.as_deref(), Some(&bed), Some(event))
             .map_err(|error| OpenJocError::Render(error.to_string()))?;
