@@ -196,7 +196,14 @@ impl SpeakerRenderer {
         // The base plane of this presentation is the carrier input, not a bed
         // to re-add: the reconstruction rows already carry the whole object
         // presentation, and summing the carriers back in double-counts it.
-        let rendered = state.render(&rows, lfe, &[], &[], &event)?;
+        let rendered = state.render(
+            &rows,
+            &frame.decoded.quadrature_basis.rows,
+            lfe,
+            &[],
+            &[],
+            &event,
+        )?;
         let empty = vec![0.0; lfe.len()];
         let channels = plan
             .order

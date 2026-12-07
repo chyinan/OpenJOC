@@ -106,6 +106,7 @@ impl Flat7Speaker {
     pub(super) fn render(
         &mut self,
         rows: &[Vec<f64>],
+        quadrature_rows: &[Vec<f64>],
         lfe: &[f64],
         bed_source: &[Vec<f64>],
         locations: &[ChannelLocation],
@@ -114,6 +115,14 @@ impl Flat7Speaker {
         if rows.len() != 15 || lfe.len() != 1536 || rows.iter().any(|row| row.len() != lfe.len()) {
             return Err(OpenJocError::Render(
                 "invalid Flat7 causal speaker frame".into(),
+            ));
+        }
+        if !quadrature_rows.is_empty()
+            && (quadrature_rows.len() != rows.len()
+                || quadrature_rows.iter().any(|row| row.len() != lfe.len()))
+        {
+            return Err(OpenJocError::Render(
+                "invalid quadrature rows for the Flat7 point presentation".into(),
             ));
         }
         if bed_source.len() != locations.len() || bed_source.iter().any(|ch| ch.len() != lfe.len())
@@ -159,8 +168,20 @@ impl Flat7Speaker {
                 lanes
             })
             .collect();
+        let quadrature = (!quadrature_rows.is_empty()).then(|| {
+            lfe.iter()
+                .enumerate()
+                .map(|(i, _)| {
+                    let mut lanes = [0.0; 16];
+                    for (lane, row) in lanes[1..].iter_mut().zip(quadrature_rows) {
+                        *lane = row[i] as f32;
+                    }
+                    lanes
+                })
+                .collect::<Vec<_>>()
+        });
         let output = renderer
-            .render_access_unit_with_bed(&input, Some(&bed), Some(event))
+            .render_access_unit_split(&input, quadrature.as_deref(), Some(&bed), Some(event))
             .map_err(|error| OpenJocError::Render(error.to_string()))?;
         let mut channels =
             vec![Vec::with_capacity(output.len()); FLAT7_POINT_CHANNEL_IDENTITIES.len()];

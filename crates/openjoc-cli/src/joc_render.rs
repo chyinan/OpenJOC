@@ -3382,6 +3382,7 @@ mod tests {
                 reconstruction_basis: ReconstructionBasis {
                     rows: vec![vec![6.0; samples]],
                 },
+                quadrature_basis: ReconstructionBasis::default(),
                 stages: Vec::new(),
                 state_reset: frame_index == 0,
             },
@@ -3471,6 +3472,7 @@ mod tests {
                 reconstruction_basis: ReconstructionBasis {
                     rows: vec![vec![500.0; samples]; usize::from(objects)],
                 },
+                quadrature_basis: ReconstructionBasis::default(),
                 stages: Vec::new(),
                 state_reset: true,
             },

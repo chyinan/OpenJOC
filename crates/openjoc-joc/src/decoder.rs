@@ -66,6 +66,11 @@ pub struct DecodedJocFrame {
     pub reconstruction_qmf: Vec<Vec<[Complex64; QMF_SUBBANDS]>>,
     /// PCM rows emitted by the JOC reconstruction basis.
     pub reconstruction_basis: ReconstructionBasis,
+    /// Quadrature rows for phase-signaled presentations.
+    ///
+    /// Empty unless the stream signals a phase presentation, in which case the
+    /// rows carry the 90-degree rotated reconstruction of the same objects.
+    pub quadrature_basis: ReconstructionBasis,
     pub stages: Vec<Option<ReconstructionRowStages>>,
     pub state_reset: bool,
 }
@@ -594,7 +599,7 @@ impl JocDecoderState {
                 interpolated: matrix,
             }));
         }
-        let (reconstruction_qmf, reconstruction_basis, synthesis_states) =
+        let (reconstruction_qmf, reconstruction_basis, synthesis_states, quadrature_basis) =
             if let Some(flat7) = &mut flat7 {
                 let start = self.timing_start();
                 let (qmf, basis) = flat7.reconstruct(
@@ -603,7 +608,7 @@ impl JocDecoderState {
                     joc_clip_gain(frame.clip_gain_x_bits, frame.clip_gain_y_bits),
                 );
                 self.record_timing(|timing| &mut timing.matrix_reconstruction, start);
-                (qmf, basis, Vec::new())
+                (qmf, basis, Vec::new(), ReconstructionBasis::default())
             } else {
                 let matrix_start = self.timing_start();
                 let mut reconstruction_qmf = reconstruct_basis_qmf(inputs, &object_matrices)?;
@@ -632,12 +637,37 @@ impl JocDecoderState {
                     reconstruction_rows.push(pcm);
                     self.record_timing(|timing| &mut timing.output_assembly, output_start);
                 }
+                // A phase-signaled presentation renders its surround rows from
+                // the quadrature component of the same objects, so synthesize
+                // that row set alongside the in-phase one.
+                let quadrature_rows = if frame.header.downmix_index == 3 {
+                    let buffer_start = self.timing_start();
+                    let mut quadrature_states = vec![ReferenceQmf64F64::new(); frame.objects.len()];
+                    self.record_timing(|timing| &mut timing.buffer_initialization, buffer_start);
+                    let mut rows = Vec::with_capacity(reconstruction_qmf.len());
+                    for (timeslots, synthesis) in
+                        reconstruction_qmf.iter().zip(&mut quadrature_states)
+                    {
+                        let mut pcm = Vec::with_capacity(timeslots.len() * QMF_SUBBANDS);
+                        let synthesis_start = self.timing_start();
+                        for timeslot in timeslots {
+                            let rotated = crate::flat7_reconstruction::quadrature_bands(timeslot);
+                            pcm.extend_from_slice(&synthesis.synthesize(&rotated));
+                        }
+                        self.record_timing(|timing| &mut timing.qmf_synthesis, synthesis_start);
+                        rows.push(pcm);
+                    }
+                    ReconstructionBasis { rows }
+                } else {
+                    ReconstructionBasis::default()
+                };
                 (
                     reconstruction_qmf,
                     ReconstructionBasis {
                         rows: reconstruction_rows,
                     },
                     synthesis_states,
+                    quadrature_rows,
                 )
             };
         self.previous_sequence = Some(frame.sequence_count);
@@ -650,6 +680,7 @@ impl JocDecoderState {
         Ok(DecodedJocFrame {
             reconstruction_qmf,
             reconstruction_basis,
+            quadrature_basis,
             stages,
             state_reset,
         })
