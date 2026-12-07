@@ -197,8 +197,13 @@ lag is exactly zero on every channel, so the gap is not a delay; a pure
 90 degree quadrature fits the fixtures better (mean R2 0.91) than a
 first-order allpass (0.53), so the remaining error sits in the calibration
 between the fitted weighting and the renderer rather than in the physics.
-That calibration is open work, and the default panning therefore remains the
-bed-plane placement.
+With both planes calibrated the fixture levels are matched on every channel
+(front 0.9956-0.9977, LFE 1.0000, surround 0.70-0.80) and the surround
+correlation stays at 0.85 to 0.90. Closing that last part needs the weighting
+fitted against the renderer's own quadrature rows rather than against an
+ideal Hilbert transform, which means dumping `diagnostics/quadrature_rows/`
+next to the existing reconstruction rows and repeating the fit; that is open
+work, and the default panning therefore remains the bed-plane placement.
 ### Rendering policy for reduced beds
 
 OpenJOC is a decoder, and it renders objects for every layout it can address.
