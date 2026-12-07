@@ -200,7 +200,7 @@ impl Flat7Speaker {
             };
             renderer.set_panning_scales(
                 read("OPENJOC_POINT_SCALE_FRONT", 2.0),
-                read("OPENJOC_POINT_SCALE_SURROUND", 2.4),
+                read("OPENJOC_POINT_SCALE_SURROUND", 2.25),
             );
         }
         let output = renderer
