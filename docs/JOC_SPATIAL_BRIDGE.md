@@ -192,8 +192,11 @@ fixtures the front channels and the LFE plane are reproduced to 0.995-1.000,
 and a second, later passage scores the same without retuning, so the weighting
 is not tied to one passage. The surround channels stay at 0.69-0.78 because the
 fixture's quadrature path carries a frequency-dependent phase that a single
--90 degree rotation does not reproduce; that dispersion is open work, and the
-default panning therefore remains the bed-plane placement.
+-90 degree rotation does not reproduce. After global alignment the residual
+lag is exactly zero on every channel, so the gap is dispersion rather than
+delay; closing it needs a per-subband phase rather than a scalar rotation.
+That is open work, and the default panning therefore remains the bed-plane
+placement.
 ### Rendering policy for reduced beds
 
 OpenJOC is a decoder, and it renders objects for every layout it can address.
