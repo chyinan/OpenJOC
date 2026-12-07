@@ -184,9 +184,13 @@ impl Flat7Speaker {
         });
         // Experimental switch: render with the fitted phase matrix so its
         // weighting can be calibrated against the conformance fixtures.
-        if quadrature.is_some()
-            && std::env::var_os("OPENJOC_POINT_PANNING").is_some_and(|value| value == "phase")
-        {
+        // A phase-signaled stream carries a quadrature plane, and the fitted
+        // weighting reproduces it far better than bed-plane placement, so the
+        // phase profile is the default for those streams. Setting
+        // OPENJOC_POINT_PANNING=bed restores the placement path.
+        let phase_requested =
+            std::env::var_os("OPENJOC_POINT_PANNING").is_none_or(|value| value != "bed");
+        if quadrature.is_some() && phase_requested {
             renderer.set_panning(Flat7PointPanning::ObservedPhaseMatrix);
             let read = |name: &str, fallback: f32| {
                 std::env::var(name)

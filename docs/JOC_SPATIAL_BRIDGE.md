@@ -185,9 +185,12 @@ quadrature component of the same objects. The decoder synthesizes that row set
 by rotating the reconstruction subbands by -j, and the point renderer
 accumulates a direct and a quadrature weight on every output channel.
 
-The weighting is fitted from the conformance fixtures and selectable with
-`OPENJOC_POINT_PANNING=phase`; `OPENJOC_POINT_SCALE_FRONT` and
-`OPENJOC_POINT_SCALE_SURROUND` override the calibrated 2.0 and 1.25. On the
+The weighting is fitted from the conformance fixtures and is the default for a
+stream that carries a quadrature plane, because it reproduces those streams far
+better than bed-plane placement (surround 0.72 to 0.83 against -0.70 to 0.38).
+`OPENJOC_POINT_PANNING=bed` restores the placement path, and
+`OPENJOC_POINT_SCALE_FRONT` and `OPENJOC_POINT_SCALE_SURROUND` override the
+calibrated 2.0 and 2.4. On the
 fixtures the front channels and the LFE plane are reproduced to 0.995-1.000,
 and a second, later passage scores the same without retuning, so the weighting
 is not tied to one passage. The surround channels stay at 0.69-0.78 because the
