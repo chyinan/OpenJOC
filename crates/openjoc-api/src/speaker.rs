@@ -189,6 +189,12 @@ impl SpeakerRenderer {
         for row in &mut rows {
             base.apply_dialnorm_to_samples(row);
         }
+        // The quadrature plane carries the same object signal, so it needs the
+        // same calibration; leaving it uncalibrated tilts the surround level.
+        let mut quadrature_rows = frame.decoded.quadrature_basis.rows.clone();
+        for row in &mut quadrature_rows {
+            base.apply_dialnorm_to_samples(row);
+        }
         let latency = self.timeline.active_qmf_latency_samples();
         let state = self
             .flat7_point
@@ -231,7 +237,7 @@ impl SpeakerRenderer {
             };
         let rendered = state.render(
             &rows,
-            &frame.decoded.quadrature_basis.rows,
+            &quadrature_rows,
             lfe,
             bed_source,
             bed_locations,
