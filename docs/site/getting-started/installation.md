@@ -1,16 +1,64 @@
 # Installation
 
-You can install from crates.io, use a release archive, or build the CLI from the repository.
+You can install from crates.io, use a release archive, or build the CLI from the repository. The crates.io route needs Cargo and Rust 1.89 or newer, the minimum version the workspace declares.
 
 ## crates.io
+
+Release 0.21.1 publishes the CLI and the library crates. Every published package carries the same version number, so one version pins the whole stack.
+
+### Install the CLI
 
 ```sh
 cargo install openjoc-cli --locked
 openjoc --version
+```
+
+`openjoc-cli` is the crates.io package and `openjoc` is the installed command. `openjoc --version` prints `OpenJOC 0.21.1`.
+
+A default installation embeds both SADIE II presets, D1/KU100 and D2/KEMAR, so binaural rendering does not download an HRTF. `--locked` uses the `Cargo.lock` shipped inside the published package, which is the dependency set the release was verified against.
+
+To install an exact version, or to replace an existing build:
+
+```sh
+cargo install openjoc-cli --version 0.21.1 --locked
+cargo install openjoc-cli --locked --force
+```
+
+### Install without the embedded HRTFs
+
+```sh
+cargo install openjoc-cli --locked --no-default-features
+```
+
+Disable the `embedded-builtin-hrtf` feature only when a build should omit those resources. Binaural rendering in such a build reports a missing built-in asset and needs `--sofa FILE` with a local SimpleFreeFieldHRIR file; speaker rendering is unaffected.
+
+### Add the library crates
+
+```sh
 cargo add openjoc-api
 ```
 
-`openjoc-cli` is the crates.io package and `openjoc` is the installed command. A default installation embeds both SADIE II presets, D1/KU100 and D2/KEMAR, so binaural rendering does not download an HRTF. Disable the `embedded-builtin-hrtf` feature only when a build should omit those resources.
+`openjoc-api` is the headless session interface documented in [Rust API](../reference/rust-api.md) and on [docs.rs](https://docs.rs/openjoc-api). It declares two optional features: `orientation-profile` for the opt-in 3DoF control path, and `allocation-profile`, which enables allocation-timing instrumentation in the repository probe and adds no dependency.
+
+The crates the CLI builds on are published at 0.21.1 as well:
+
+| Crate | Role |
+| --- | --- |
+| `openjoc-api` | Headless streaming session |
+| `openjoc-eac3`, `openjoc-emdf`, `openjoc-joc`, `openjoc-oamd` | E-AC-3 syntax, EMDF, JOC payload, OAMD metadata |
+| `openjoc-qmf` | QMF analysis and synthesis |
+| `openjoc-scene`, `openjoc-render`, `openjoc-render-scene` | Scene assembly, speaker renderer, explicit render-scene |
+| `openjoc-sofa`, `openjoc-hrtf-distribution`, `openjoc-hrtf-sadie-ii-d1-ku100`, `openjoc-hrtf-sadie-ii-d2-kemar` | SOFA ingestion and the built-in HRTF payloads |
+| `openjoc-container`, `openjoc-ffmpeg` | Raw E-AC-3 and ISO BMFF input, FFmpeg bridge |
+| `openjoc-wave`, `openjoc-adm`, `openjoc-inspect`, `openjoc-bitio` | WAV output, ADM export, inspection, bit reader |
+
+Not every workspace member is published. `openjoc-capi` (C ABI), `openjoc-wasm` (WebAssembly bridge), `gst-plugin-openjoc` (GStreamer plugin) and the `import-etsi-tables` tool stay in the repository; build them from a checkout:
+
+```sh
+cargo build -p openjoc-capi --release
+```
+
+If `cargo install` finishes but the shell cannot find `openjoc`, add `$HOME/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows) to `PATH`.
 
 ## Release archive
 

@@ -3,17 +3,65 @@
 
 # 安装
 
-你可以从 crates.io 安装，也可以使用发行版压缩包，或者从仓库源代码构建 CLI。
+你可以从 crates.io 安装，也可以使用发行版压缩包，或者从仓库源代码构建 CLI。crates.io 这种方式需要 Cargo 和 Rust 1.89 或更新版本，这是工作区声明的最低支持版本。
 
 ## crates.io
+
+0.21.1 已经把 CLI 和库 crate 发布到 crates.io。所有已发布的包版本号一致，指定一个版本就能固定整条依赖链。
+
+### 安装 CLI
 
 ```sh
 cargo install openjoc-cli --locked
 openjoc --version
+```
+
+crates.io 上的包名是 `openjoc-cli`，安装后的命令是 `openjoc`。`openjoc --version` 输出 `OpenJOC 0.21.1`。
+
+默认安装包含 SADIE II 的 D1/KU100 和 D2/KEMAR 两套 HRTF，双耳渲染不需要再下载 HRTF。`--locked` 使用发布包里附带的 `Cargo.lock`，也就是这个版本验证时用的依赖集合。
+
+安装指定版本，或者覆盖已有的旧版本：
+
+```sh
+cargo install openjoc-cli --version 0.21.1 --locked
+cargo install openjoc-cli --locked --force
+```
+
+### 不安装内置 HRTF
+
+```sh
+cargo install openjoc-cli --locked --no-default-features
+```
+
+只有在构建需要排除这两份资源时，才关闭 `embedded-builtin-hrtf` feature。这样构建出的程序做双耳渲染时会报告缺少内置资源，必须用 `--sofa FILE` 指定本地 SimpleFreeFieldHRIR 文件；扬声器渲染不受影响。
+
+### 添加库 crate
+
+```sh
 cargo add openjoc-api
 ```
 
-crates.io 上的包名是 `openjoc-cli`，安装后的命令是 `openjoc`。默认安装包含 SADIE II 的 D1/KU100 和 D2/KEMAR 两套 HRTF，双耳渲染不需要再下载 HRTF。只有在构建需要排除这两份资源时，才关闭 `embedded-builtin-hrtf` feature。
+`openjoc-api` 是无头会话接口，说明见 [Rust API](../reference/rust-api.md) 和 [docs.rs](https://docs.rs/openjoc-api)。它有两个可选 feature：`orientation-profile` 提供 opt-in 的 3DoF 控制路径；`allocation-profile` 打开仓库探针里的分配计时，不引入额外依赖。
+
+CLI 依赖的 crate 同样以 0.21.1 发布：
+
+| crate | 用途 |
+| --- | --- |
+| `openjoc-api` | 无头流式会话 |
+| `openjoc-eac3`、`openjoc-emdf`、`openjoc-joc`、`openjoc-oamd` | E-AC-3 语法、EMDF、JOC 载荷、OAMD 元数据 |
+| `openjoc-qmf` | QMF 分析与综合 |
+| `openjoc-scene`、`openjoc-render`、`openjoc-render-scene` | 场景组装、扬声器渲染器、显式 render-scene |
+| `openjoc-sofa`、`openjoc-hrtf-distribution`、`openjoc-hrtf-sadie-ii-d1-ku100`、`openjoc-hrtf-sadie-ii-d2-kemar` | SOFA 读取与内置 HRTF 载荷 |
+| `openjoc-container`、`openjoc-ffmpeg` | 原始 E-AC-3 与 ISO BMFF 输入、FFmpeg 桥接 |
+| `openjoc-wave`、`openjoc-adm`、`openjoc-inspect`、`openjoc-bitio` | WAV 输出、ADM 导出、检查、位读取 |
+
+工作区里并非每个成员都发布到 crates.io。`openjoc-capi`（C ABI）、`openjoc-wasm`（WebAssembly 桥接）、`gst-plugin-openjoc`（GStreamer 插件）和 `import-etsi-tables` 工具只留在仓库里，需要从源码构建：
+
+```sh
+cargo build -p openjoc-capi --release
+```
+
+如果 `cargo install` 执行成功，但 shell 找不到 `openjoc`，把 `$HOME/.cargo/bin`（Windows 上是 `%USERPROFILE%\.cargo\bin`）加入 `PATH`。
 
 ## 发行版压缩包
 
