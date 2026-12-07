@@ -263,6 +263,13 @@ pub(super) fn point_layout(layout: &SpeakerLayout) -> Option<PointLayout> {
     }
     // The front pair, centre, LFE, and the side pair are required; the rear
     // pair decides whether the presentation keeps three rows.
+    // A front pair alone is the 2.0 target: every position folds into it.
+    if owned[0] && owned[1] && owned[2..].iter().all(|present| !present) {
+        return Some(PointLayout {
+            order,
+            rows: Flat7PointRows::FrontOnly,
+        });
+    }
     for required in [0, 1, 2, 3, 4, 5] {
         if !owned[required] {
             return None;

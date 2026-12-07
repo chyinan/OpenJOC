@@ -196,12 +196,45 @@ impl SpeakerRenderer {
         // The base plane of this presentation is the carrier input, not a bed
         // to re-add: the reconstruction rows already carry the whole object
         // presentation, and summing the carriers back in double-counts it.
+        // A 2.0 target sums the base stereo downmix with the objects, so the
+        // bed arrives as two already downmixed planes.
+        let stereo = if plan.rows == openjoc_render::Flat7PointRows::FrontOnly {
+            let matrix = openjoc_eac3::stereo_downmix_matrix(
+                openjoc_eac3::StereoDownmixMode::Auto,
+                base.downmix,
+                &base.channel_locations,
+            )
+            .map_err(|error| OpenJocError::Render(error.to_string()))?;
+            let samples = lfe.len();
+            let mut left = vec![0.0_f64; samples];
+            let mut right = vec![0.0_f64; samples];
+            for (row, channel) in matrix.rows().iter().zip(&calibrated_base.channels) {
+                for index in 0..samples {
+                    left[index] += row.left() * channel[index];
+                    right[index] += row.right() * channel[index];
+                }
+            }
+            Some((
+                vec![left, right],
+                vec![
+                    openjoc_eac3::ChannelLocation::Left,
+                    openjoc_eac3::ChannelLocation::Right,
+                ],
+            ))
+        } else {
+            None
+        };
+        let (bed_source, bed_locations): (&[Vec<f64>], &[openjoc_eac3::ChannelLocation]) =
+            match &stereo {
+                Some((planes, locations)) => (planes, locations),
+                None => (&[], &[]),
+            };
         let rendered = state.render(
             &rows,
             &frame.decoded.quadrature_basis.rows,
             lfe,
-            &[],
-            &[],
+            bed_source,
+            bed_locations,
             &event,
         )?;
         let empty = vec![0.0; lfe.len()];
