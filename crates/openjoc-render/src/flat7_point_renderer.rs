@@ -221,6 +221,31 @@ impl Flat7PointRenderer {
         bed: Option<&[[f32; OUTPUTS]]>,
         event: Option<&Flat7PointEvent>,
     ) -> Result<Vec<[f32; OUTPUTS]>, Flat7RenderError> {
+        self.render_access_unit_split(pcm, None, bed, event)
+    }
+
+    /// Renders one access unit with an optional quadrature row set.
+    ///
+    /// When `quadrature` is present, the front output rows read the in-phase
+    /// row and the surround output rows read the quadrature row; this is the
+    /// per-row split used by phase-signaled presentations.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for malformed PCM or an invalid event, leaving
+    /// pending events, ramps and the limiter unchanged.
+    pub fn render_access_unit_split(
+        &mut self,
+        pcm: &[[f32; LANES]],
+        quadrature: Option<&[[f32; LANES]]>,
+        bed: Option<&[[f32; OUTPUTS]]>,
+        event: Option<&Flat7PointEvent>,
+    ) -> Result<Vec<[f32; OUTPUTS]>, Flat7RenderError> {
+        if quadrature.is_some_and(|quad| quad.len() != pcm.len()) {
+            return Err(Flat7RenderError::InputLength {
+                actual: quadrature.map_or(0, <[[f32; LANES]]>::len),
+            });
+        }
         if pcm.len() != ACCESS_UNIT_SAMPLES {
             return Err(Flat7RenderError::InputLength { actual: pcm.len() });
         }
@@ -264,6 +289,10 @@ impl Flat7PointRenderer {
         let mut output = Vec::with_capacity(ACCESS_UNIT_SAMPLES);
         let first_block = self.next_sample / BLOCK_SAMPLES;
         for (block_index, input) in pcm.chunks_exact(BLOCK_SAMPLES).enumerate() {
+            let quadrature_block = quadrature.map(|quad| {
+                let start = block_index * BLOCK_SAMPLES;
+                &quad[start..start + BLOCK_SAMPLES]
+            });
             let event = if self
                 .pending
                 .front()
@@ -282,7 +311,14 @@ impl Flat7PointRenderer {
             }
             let mut bus = [[0.0; OUTPUTS]; BLOCK_SAMPLES];
             for (lane, ramps) in self.ramps.iter_mut().enumerate() {
-                render_lane(input, &mut bus, lane, ramps, event.is_some());
+                render_lane(
+                    input,
+                    quadrature_block,
+                    &mut bus,
+                    lane,
+                    ramps,
+                    event.is_some(),
+                );
             }
             if let Some(bed) = bed {
                 let offset = block_index * BLOCK_SAMPLES;
@@ -303,12 +339,19 @@ impl Flat7PointRenderer {
 
 fn render_lane(
     input: &[[f32; LANES]],
+    quadrature: Option<&[[f32; LANES]]>,
     bus: &mut [[f32; OUTPUTS]; BLOCK_SAMPLES],
     lane: usize,
     ramps: &mut [Ramp; OUTPUTS],
     update: bool,
 ) {
     for (channel, ramp) in ramps.iter_mut().enumerate() {
+        // Front rows take the in-phase row; the surround rows take the
+        // quadrature row when the stream signals a phase presentation.
+        let source_block = match quadrature {
+            Some(quad) if channel >= 4 => quad,
+            _ => input,
+        };
         if ramp.current.abs() < 1.0e-6 && ramp.target.abs() < 1.0e-6 {
             continue;
         }
@@ -321,12 +364,12 @@ fn render_lane(
             ramp.remaining = RAMP_BLOCKS;
         }
         if ramp.remaining == 0 {
-            for (destination, source) in bus.iter_mut().zip(input) {
+            for (destination, source) in bus.iter_mut().zip(source_block) {
                 destination[channel] += source[lane] * ramp.target;
             }
             ramp.current = ramp.target;
         } else {
-            for (sample, (destination, source)) in bus.iter_mut().zip(input).enumerate() {
+            for (sample, (destination, source)) in bus.iter_mut().zip(source_block).enumerate() {
                 let weight = ramp.current + sample as f32 / BLOCK_SAMPLES as f32 * ramp.delta;
                 destination[channel] += source[lane] * weight;
             }
@@ -436,6 +479,63 @@ mod tests {
         assert_eq!(flat7_point_channel_index("TFL"), None);
     }
 
+    #[test]
+    fn a_quadrature_row_feeds_only_the_surround_rows() {
+        let mut renderer = Flat7PointRenderer::new();
+        let mut direct = vec![[0.0_f32; LANES]; ACCESS_UNIT_SAMPLES];
+        let mut quadrature = vec![[0.0_f32; LANES]; ACCESS_UNIT_SAMPLES];
+        for frame in &mut direct {
+            frame[1] = 1.0;
+        }
+        for frame in &mut quadrature {
+            frame[1] = -1.0;
+        }
+        let mut positions = [CartesianPosition::new(0.5, 0.0, 0.0); LANES - 1];
+        positions[0] = CartesianPosition::new(0.0, 0.0, 0.0);
+        let front = Flat7PointEvent {
+            start_sample: 0,
+            positions,
+        };
+        let mut front_renderer = Flat7PointRenderer::new();
+        let in_phase = front_renderer
+            .render_access_unit_split(&direct, Some(&quadrature), None, Some(&front))
+            .expect("the synthetic access unit is well formed");
+        assert!(
+            energy(&in_phase, 0) > 0.0 || energy(&in_phase, 2) > 0.0,
+            "a front point must read the in-phase row"
+        );
+        for surround in [4, 5, 6, 7] {
+            assert_eq!(
+                energy(&in_phase, surround),
+                0.0,
+                "channel {surround} must not receive a front point"
+            );
+        }
+
+        let mut positions = [CartesianPosition::new(0.5, 1.0, 0.0); LANES - 1];
+        positions[0] = CartesianPosition::new(0.0, 1.0, 0.0);
+        let rear = Flat7PointEvent {
+            start_sample: 0,
+            positions,
+        };
+        let mut rear_renderer = Flat7PointRenderer::new();
+        let surround = rear_renderer
+            .render_access_unit_split(&direct, Some(&quadrature), None, Some(&rear))
+            .expect("the synthetic access unit is well formed");
+        let with_quadrature = energy(&surround, 6);
+        assert!(
+            with_quadrature > 0.0,
+            "a rear point must reach the rear row"
+        );
+        let mut without_quadrature = Flat7PointRenderer::new();
+        let plain = without_quadrature
+            .render_access_unit(&direct, Some(&rear))
+            .expect("the synthetic access unit is well formed");
+        assert!(
+            (with_quadrature - energy(&plain, 6)).abs() < 1e-6,
+            "the surround row must read the quadrature row, so its magnitude is unchanged"
+        );
+    }
     #[test]
     fn rear_left_point_routes_to_the_rear_left_row_and_keeps_the_access_unit_length() {
         let mut renderer = Flat7PointRenderer::new();
