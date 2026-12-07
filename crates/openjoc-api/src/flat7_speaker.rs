@@ -40,6 +40,7 @@ impl Flat7Speaker {
             renderer: match rows {
                 Flat7PointRows::FullBed => Flat7PointRenderer::new(),
                 Flat7PointRows::WithoutRearRow => Flat7PointRenderer::without_rear_row(),
+                Flat7PointRows::FrontOnly => Flat7PointRenderer::front_only(),
             },
             lfe: SampleDelay::new(latency),
             bed: (0..FLAT7_POINT_CHANNEL_IDENTITIES.len())

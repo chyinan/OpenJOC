@@ -833,6 +833,7 @@ impl Flat7PointRender {
                 openjoc_render::Flat7PointRows::WithoutRearRow => {
                     Flat7PointRenderer::without_rear_row()
                 }
+                openjoc_render::Flat7PointRows::FrontOnly => Flat7PointRenderer::front_only(),
             },
             lfe_delay: SampleDelay::new(FLAT7_QMF_LATENCY_SAMPLES),
             row_delays: (0..row_count)

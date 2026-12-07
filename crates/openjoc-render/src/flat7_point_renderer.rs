@@ -26,6 +26,19 @@ pub enum Flat7PointRows {
     FullBed,
     /// Front and side rows; every rear position folds into the side pair.
     WithoutRearRow,
+    /// Front row only; every position folds into the front pair.
+    FrontOnly,
+}
+
+impl Flat7PointRows {
+    /// Returns the vertical position the presentation places a point at.
+    fn fold(&self, y: f32) -> f32 {
+        match self {
+            Self::FullBed => y,
+            Self::WithoutRearRow => y.min(ROW_Y[1]),
+            Self::FrontOnly => ROW_Y[0],
+        }
+    }
 }
 
 /// PHASE_MATRIX_DIRECT
@@ -261,6 +274,12 @@ impl Flat7PointRenderer {
     #[must_use]
     pub fn new() -> Self {
         Self::with_rows(Flat7PointRows::FullBed)
+    }
+
+    /// Starts a fresh stream that folds every position into the front pair.
+    #[must_use]
+    pub fn front_only() -> Self {
+        Self::with_rows(Flat7PointRows::FrontOnly)
     }
 
     /// Starts a fresh stream that folds the rear row into the side pair.
@@ -579,11 +598,7 @@ fn point_targets(
         let point_gain = reference_point_gain(y, z);
         // A reduced bed has no rear row, so a rear position folds into the
         // side pair at the gain the full bed gives the rear row.
-        let y = if rows == Flat7PointRows::WithoutRearRow {
-            y.min(ROW_Y[1])
-        } else {
-            y
-        };
+        let y = rows.fold(y);
         for (row, yg) in equal_power_span(y, &ROW_Y).into_iter().flatten() {
             let knots = if row == 0 { &FRONT_X[..] } else { &PAIR_X[..] };
             for (column, xg) in equal_power_span(x, knots).into_iter().flatten() {
@@ -713,6 +728,31 @@ mod tests {
             (with_quadrature - energy(&plain, 6)).abs() < 1e-6,
             "the surround row must read the quadrature row, so its magnitude is unchanged"
         );
+    }
+    #[test]
+    fn a_front_only_presentation_folds_every_position_into_the_front_pair() {
+        let mut renderer = Flat7PointRenderer::front_only();
+        let mut pcm = vec![[0.0_f32; LANES]; ACCESS_UNIT_SAMPLES];
+        for frame in &mut pcm {
+            frame[1] = 1.0;
+        }
+        let mut positions = [CartesianPosition::new(0.5, 0.0, 0.0); LANES - 1];
+        positions[0] = CartesianPosition::new(0.0, 1.0, 0.0);
+        let event = Flat7PointEvent {
+            start_sample: 0,
+            positions,
+        };
+        let output = renderer
+            .render_access_unit(&pcm, Some(&event))
+            .expect("the synthetic access unit is well formed");
+        assert!(energy(&output, 0) > 0.0, "the position folds onto FL");
+        for silent in [4, 5, 6, 7] {
+            assert_eq!(
+                energy(&output, silent),
+                0.0,
+                "channel {silent} must stay silent in a front-only presentation"
+            );
+        }
     }
     #[test]
     fn rear_left_point_routes_to_the_rear_left_row_and_keeps_the_access_unit_length() {
