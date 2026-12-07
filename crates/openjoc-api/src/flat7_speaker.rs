@@ -483,6 +483,12 @@ mod tests {
     }
 
     #[test]
+    fn a_front_pair_layout_becomes_a_front_only_presentation() {
+        let plan = point_layout(&layout("2.0")).expect("2.0 is admitted");
+        assert_eq!(plan.rows, Flat7PointRows::FrontOnly);
+        assert_eq!(plan.order, vec![Some(0), Some(1)]);
+    }
+    #[test]
     fn reduced_beds_fold_the_rear_row_into_the_side_pair() {
         // OpenJOC keeps object rendering for reduced beds; the rear row folds
         // into the side pair instead of a core passthrough.
@@ -504,7 +510,9 @@ mod tests {
 
     #[test]
     fn layouts_without_a_side_pair_are_refused() {
-        for name in ["2.0", "22.2"] {
+        // 2.0 is admitted as a front-pair presentation; layouts that keep a
+        // side pair but add unowned speakers are still refused.
+        for name in ["22.2"] {
             assert!(
                 point_layout(&layout(name)).is_none(),
                 "{name} is outside the point presentation"
