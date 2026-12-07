@@ -212,7 +212,15 @@ pub enum Flat7PointPanning {
     ObservedPhaseMatrix,
 }
 
-type Targets = [[f32; OUTPUTS]; LANES];
+/// Weighting for one lane: one weight per output channel for the in-phase
+/// row and one for the quadrature row.
+#[derive(Clone, Copy, Debug, Default)]
+struct TargetPair {
+    direct: [f32; OUTPUTS],
+    quadrature: [f32; OUTPUTS],
+}
+
+type Targets = [TargetPair; LANES];
 
 #[derive(Clone, Debug)]
 struct PendingEvent {
@@ -239,6 +247,7 @@ pub struct Flat7PointRenderer {
     panning: Flat7PointPanning,
     panning_scale_front: f32,
     panning_scale_surround: f32,
+    quadrature_weights: [[f32; OUTPUTS]; LANES],
 }
 
 impl Default for Flat7PointRenderer {
@@ -275,6 +284,7 @@ impl Flat7PointRenderer {
             panning: Flat7PointPanning::BedPlane,
             panning_scale_front: 1.0,
             panning_scale_surround: 1.0,
+            quadrature_weights: [[0.0; OUTPUTS]; LANES],
         }
     }
 
@@ -423,10 +433,13 @@ impl Flat7PointRenderer {
                 None
             };
             if let Some(event) = &event {
-                for (ramps, targets) in self.ramps.iter_mut().zip(event.targets) {
-                    for (ramp, target) in ramps.iter_mut().zip(targets) {
-                        ramp.target = target;
+                for (ramps, targets) in self.ramps.iter_mut().zip(event.targets.iter()) {
+                    for (channel, ramp) in ramps.iter_mut().enumerate() {
+                        ramp.target = targets.direct[channel];
                     }
+                }
+                for (lane, targets) in event.targets.iter().enumerate() {
+                    self.quadrature_weights[lane] = targets.quadrature;
                 }
             }
             let mut bus = [[0.0; OUTPUTS]; BLOCK_SAMPLES];
@@ -437,6 +450,7 @@ impl Flat7PointRenderer {
                     &mut bus,
                     lane,
                     ramps,
+                    &self.quadrature_weights[lane],
                     event.is_some(),
                 );
             }
@@ -463,16 +477,12 @@ fn render_lane(
     bus: &mut [[f32; OUTPUTS]; BLOCK_SAMPLES],
     lane: usize,
     ramps: &mut [Ramp; OUTPUTS],
+    quadrature_weights: &[f32; OUTPUTS],
     update: bool,
 ) {
     for (channel, ramp) in ramps.iter_mut().enumerate() {
-        // Front rows take the in-phase row; the surround rows take the
-        // quadrature row when the stream signals a phase presentation.
-        let source_block = match quadrature {
-            Some(quad) if channel >= 4 => quad,
-            _ => input,
-        };
-        if ramp.current.abs() < 1.0e-6 && ramp.target.abs() < 1.0e-6 {
+        let quad_weight = quadrature_weights[channel];
+        if ramp.current.abs() < 1.0e-6 && ramp.target.abs() < 1.0e-6 && quad_weight.abs() < 1.0e-9 {
             continue;
         }
         let difference = ramp.target - ramp.current;
@@ -483,18 +493,40 @@ fn render_lane(
             ramp.delta = difference * (1.0 / RAMP_BLOCKS as f32);
             ramp.remaining = RAMP_BLOCKS;
         }
-        if ramp.remaining == 0 {
-            for (destination, source) in bus.iter_mut().zip(source_block) {
-                destination[channel] += source[lane] * ramp.target;
+        match (ramp.remaining, quadrature) {
+            (0, Some(quad)) => {
+                for ((destination, source), quad_frame) in
+                    bus.iter_mut().zip(input).zip(quad.iter())
+                {
+                    destination[channel] +=
+                        source[lane] * ramp.target + quad_frame[lane] * quad_weight;
+                }
+                ramp.current = ramp.target;
             }
-            ramp.current = ramp.target;
-        } else {
-            for (sample, (destination, source)) in bus.iter_mut().zip(source_block).enumerate() {
-                let weight = ramp.current + sample as f32 / BLOCK_SAMPLES as f32 * ramp.delta;
-                destination[channel] += source[lane] * weight;
+            (0, None) => {
+                for (destination, source) in bus.iter_mut().zip(input) {
+                    destination[channel] += source[lane] * ramp.target;
+                }
+                ramp.current = ramp.target;
             }
-            ramp.current += ramp.delta;
-            ramp.remaining -= 1;
+            (_, Some(quad)) => {
+                for (sample, ((destination, source), quad_frame)) in
+                    bus.iter_mut().zip(input).zip(quad.iter()).enumerate()
+                {
+                    let weight = ramp.current + sample as f32 / BLOCK_SAMPLES as f32 * ramp.delta;
+                    destination[channel] += source[lane] * weight + quad_frame[lane] * quad_weight;
+                }
+                ramp.current += ramp.delta;
+                ramp.remaining -= 1;
+            }
+            (_, None) => {
+                for (sample, (destination, source)) in bus.iter_mut().zip(input).enumerate() {
+                    let weight = ramp.current + sample as f32 / BLOCK_SAMPLES as f32 * ramp.delta;
+                    destination[channel] += source[lane] * weight;
+                }
+                ramp.current += ramp.delta;
+                ramp.remaining -= 1;
+            }
         }
     }
 }
@@ -506,22 +538,27 @@ fn point_targets(
     panning_scale_front: f32,
     panning_scale_surround: f32,
 ) -> Result<Targets, Flat7RenderError> {
-    let mut targets = [[0.0; OUTPUTS]; LANES];
-    targets[0][3] = 1.0;
+    let mut targets = [TargetPair::default(); LANES];
+    targets[0].direct[3] = 1.0;
     if panning == Flat7PointPanning::ObservedPhaseMatrix {
+        // Every output channel carries both an in-phase and a quadrature
+        // weight; the fixture weighting has both terms on each channel.
         for lane in 0..LANES - 1 {
             for channel in 0..OUTPUTS {
-                let weight = if channel < 4 {
-                    PHASE_MATRIX_DIRECT[channel][lane]
-                } else {
-                    PHASE_MATRIX_QUADRATURE[channel][lane]
-                };
                 let scale = if channel < 4 {
                     panning_scale_front
                 } else {
                     panning_scale_surround
                 };
-                targets[lane + 1][channel] = weight * scale;
+                if channel == 3 {
+                    // The LFE plane arrives on lane 0; the fitted table also
+                    // carries low-frequency leakage on the object lanes, which
+                    // must not be added on top of it.
+                    continue;
+                }
+                targets[lane + 1].direct[channel] = PHASE_MATRIX_DIRECT[channel][lane] * scale;
+                targets[lane + 1].quadrature[channel] =
+                    PHASE_MATRIX_QUADRATURE[channel][lane] * scale;
             }
         }
         return Ok(targets);
@@ -550,7 +587,7 @@ fn point_targets(
         for (row, yg) in equal_power_span(y, &ROW_Y).into_iter().flatten() {
             let knots = if row == 0 { &FRONT_X[..] } else { &PAIR_X[..] };
             for (column, xg) in equal_power_span(x, knots).into_iter().flatten() {
-                targets[lane][ROW_CHANNELS[row][column]] = xg * yg * point_gain;
+                targets[lane].direct[ROW_CHANNELS[row][column]] = xg * yg * point_gain;
             }
         }
     }
