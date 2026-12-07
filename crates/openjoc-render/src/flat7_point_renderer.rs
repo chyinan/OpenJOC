@@ -237,6 +237,8 @@ pub struct Flat7PointRenderer {
     limiter: FinalLinkedGain,
     rows: Flat7PointRows,
     panning: Flat7PointPanning,
+    panning_scale_front: f32,
+    panning_scale_surround: f32,
 }
 
 impl Default for Flat7PointRenderer {
@@ -271,6 +273,8 @@ impl Flat7PointRenderer {
                 .expect("the 48 kHz, 32-sample linked gain row is supported"),
             rows,
             panning: Flat7PointPanning::BedPlane,
+            panning_scale_front: 1.0,
+            panning_scale_surround: 1.0,
         }
     }
 
@@ -283,6 +287,12 @@ impl Flat7PointRenderer {
     /// Selects how rows are mapped onto the output speakers.
     pub fn set_panning(&mut self, panning: Flat7PointPanning) {
         self.panning = panning;
+    }
+
+    /// Scales the phase-matrix weighting for experiments.
+    pub fn set_panning_scales(&mut self, front: f32, surround: f32) {
+        self.panning_scale_front = front;
+        self.panning_scale_surround = surround;
     }
 
     /// Returns the active panning profile.
@@ -386,7 +396,13 @@ impl Flat7PointRenderer {
             {
                 return Err(Flat7RenderError::EventCollision { block });
             }
-            let targets = point_targets(event, self.rows, self.panning)?;
+            let targets = point_targets(
+                event,
+                self.rows,
+                self.panning,
+                self.panning_scale_front,
+                self.panning_scale_surround,
+            )?;
             self.pending.push_back(PendingEvent { block, targets });
         }
 
@@ -487,17 +503,25 @@ fn point_targets(
     event: &Flat7PointEvent,
     rows: Flat7PointRows,
     panning: Flat7PointPanning,
+    panning_scale_front: f32,
+    panning_scale_surround: f32,
 ) -> Result<Targets, Flat7RenderError> {
     let mut targets = [[0.0; OUTPUTS]; LANES];
     targets[0][3] = 1.0;
     if panning == Flat7PointPanning::ObservedPhaseMatrix {
         for lane in 0..LANES - 1 {
             for channel in 0..OUTPUTS {
-                targets[lane + 1][channel] = if channel < 4 {
+                let weight = if channel < 4 {
                     PHASE_MATRIX_DIRECT[channel][lane]
                 } else {
                     PHASE_MATRIX_QUADRATURE[channel][lane]
                 };
+                let scale = if channel < 4 {
+                    panning_scale_front
+                } else {
+                    panning_scale_surround
+                };
+                targets[lane + 1][channel] = weight * scale;
             }
         }
         return Ok(targets);

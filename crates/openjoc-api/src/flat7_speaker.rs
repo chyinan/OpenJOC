@@ -181,9 +181,23 @@ impl Flat7Speaker {
                 })
                 .collect::<Vec<_>>()
         });
-        // The fitted phase matrix over-drives the linked limiter, so the
-        // presentation stays on the bed-plane panning until that interaction is
-        // resolved; the profile and its tables are kept for that work.
+        // Experimental switch: render with the fitted phase matrix so its
+        // weighting can be calibrated against the conformance fixtures.
+        if quadrature.is_some()
+            && std::env::var_os("OPENJOC_POINT_PANNING").is_some_and(|value| value == "phase")
+        {
+            renderer.set_panning(Flat7PointPanning::ObservedPhaseMatrix);
+            let read = |name: &str, fallback: f32| {
+                std::env::var(name)
+                    .ok()
+                    .and_then(|value| value.parse::<f32>().ok())
+                    .unwrap_or(fallback)
+            };
+            renderer.set_panning_scales(
+                read("OPENJOC_POINT_SCALE_FRONT", 2.0),
+                read("OPENJOC_POINT_SCALE_SURROUND", 1.2),
+            );
+        }
         let output = renderer
             .render_access_unit_split(&input, quadrature.as_deref(), Some(&bed), Some(event))
             .map_err(|error| OpenJocError::Render(error.to_string()))?;
