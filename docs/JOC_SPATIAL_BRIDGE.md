@@ -178,6 +178,22 @@ the following point presentation reproduce the conformance fixture set exactly:
 | 9.1 / 9.1.4 | bed matches fixtures, wide and upper layers exactly silent, 10 / 14 channels |
 | 5.1.4 | reduced bed with the rear row folded into the side pair, matches fixtures, 10 channels |
 
+### Phase-signaled streams
+
+A `5.X` (`downmix_index == 3`) stream renders its surround rows from the
+quadrature component of the same objects. The decoder synthesizes that row set
+by rotating the reconstruction subbands by -j, and the point renderer
+accumulates a direct and a quadrature weight on every output channel.
+
+The weighting is fitted from the conformance fixtures and selectable with
+`OPENJOC_POINT_PANNING=phase`; `OPENJOC_POINT_SCALE_FRONT` and
+`OPENJOC_POINT_SCALE_SURROUND` override the calibrated 2.0 and 1.25. On the
+fixtures the front channels and the LFE plane are reproduced to 0.995-1.000,
+and a second, later passage scores the same without retuning, so the weighting
+is not tied to one passage. The surround channels stay at 0.69-0.78 because the
+fixture's quadrature path carries a frequency-dependent phase that a single
+-90 degree rotation does not reproduce; that dispersion is open work, and the
+default panning therefore remains the bed-plane placement.
 ### Rendering policy for reduced beds
 
 OpenJOC is a decoder, and it renders objects for every layout it can address.

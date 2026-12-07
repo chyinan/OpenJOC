@@ -39,6 +39,14 @@
   the reference within 1%; its surround reconstruction is still ~0.45
   correlated with the reference, which is a reconstruction-layer gap and not a
   renderer one.
+- Add an opt-in phase profile for `5.X` (`downmix_index == 3`) streams. The
+  decoder synthesizes a quadrature row set and the point renderer accumulates
+  a direct and a quadrature weight per channel. Fitted weighting reproduces
+  the fixtures' front channels and LFE (0.995-1.000) and holds on a later
+  passage without retuning; the surround channels stay at 0.69-0.78 because
+  the fixtures carry a frequency-dependent quadrature phase. The profile is
+  selected explicitly, so the default panning and every fixture agreement stay
+  unchanged.
 - Keep object rendering for `5.1` even though the fixture set emits the
   5.1 core there: OpenJOC is a decoder that renders objects, so the core
   passthrough is deliberately not adopted. `5.1.2` also keeps the unity fold
