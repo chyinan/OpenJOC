@@ -3405,6 +3405,7 @@ struct StreamingComponentExport {
     output: PathBuf,
     sample_format: SampleFormat,
     rows: Option<Vec<WaveWriter<fs::File>>>,
+    quadrature_rows: Option<Vec<WaveWriter<fs::File>>>,
     base: Option<StreamingBaseWriters>,
     frame_count: usize,
 }
@@ -3416,6 +3417,7 @@ impl StreamingComponentExport {
             output: output.to_owned(),
             sample_format,
             rows: None,
+            quadrature_rows: None,
             base: None,
             frame_count: 0,
         })
@@ -3467,6 +3469,35 @@ impl StreamingComponentExport {
             .zip(&frame.decoded.reconstruction_basis.rows)
         {
             writer.write_channels(&[row])?;
+        }
+        // Dump the phase-signaled quadrature plane next to the in-phase rows so
+        // the presentation weighting can be fitted against what the renderer
+        // actually produces.
+        if !frame.decoded.quadrature_basis.rows.is_empty() {
+            if self.quadrature_rows.is_none() {
+                let quad_dir = self.output.join("diagnostics/quadrature_rows");
+                fs::create_dir_all(&quad_dir)?;
+                let mut writers = Vec::with_capacity(frame.decoded.quadrature_basis.rows.len());
+                for row_index in 0..frame.decoded.quadrature_basis.rows.len() {
+                    let writer = WaveWriter::new(
+                        fs::File::create(quad_dir.join(format!("row_{row_index:03}.wav")))?,
+                        metadata.sample_rate,
+                        1,
+                        WaveEncodeOptions {
+                            sample_format: self.sample_format,
+                            clipping: Clipping::Reject,
+                            dither: Dither::None,
+                        },
+                    )?;
+                    writers.push(writer);
+                }
+                self.quadrature_rows = Some(writers);
+            }
+            if let Some(writers) = self.quadrature_rows.as_mut() {
+                for (writer, row) in writers.iter_mut().zip(&frame.decoded.quadrature_basis.rows) {
+                    writer.write_channels(&[row])?;
+                }
+            }
         }
         if frame_index < MAX_RETAINED_DEBUG_FRAMES {
             write_frame_debug(
@@ -3532,6 +3563,11 @@ impl StreamingComponentExport {
             .into());
         }
         if let Some(rows) = self.rows.take() {
+            for writer in rows {
+                writer.finish()?;
+            }
+        }
+        if let Some(rows) = self.quadrature_rows.take() {
             for writer in rows {
                 writer.finish()?;
             }
