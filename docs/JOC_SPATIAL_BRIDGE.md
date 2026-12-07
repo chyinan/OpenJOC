@@ -199,11 +199,16 @@ first-order allpass (0.53), so the remaining error sits in the calibration
 between the fitted weighting and the renderer rather than in the physics.
 With both planes calibrated the fixture levels are matched on every channel
 (front 0.9956-0.9977, LFE 1.0000, surround 0.70-0.80) and the surround
-correlation stays at 0.85 to 0.90. Closing that last part needs the weighting
-fitted against the renderer's own quadrature rows rather than against an
-ideal Hilbert transform, which means dumping `diagnostics/quadrature_rows/`
-next to the existing reconstruction rows and repeating the fit; that is open
-work, and the default panning therefore remains the bed-plane placement.
+correlation stays at 0.85 to 0.90. Closing that last part is now fitted
+against the renderer's own quadrature plane, which the streaming decode dumps
+as `diagnostics/quadrature_rows/` beside the reconstruction rows. That fit
+scores 0.9956 to 0.9977 on the front channels, 1.0000 on the LFE and 0.72 to
+0.83 on the surround channels. Fitting the same weighting separately on four
+4.5-second windows moves the surround score by at most 0.05, so the weighting
+is effectively static and a time-varying map is not what limits it; the
+remaining error is consistent with the linked limiter responding to slightly
+different peak trajectories. The default panning therefore remains the
+bed-plane placement.
 ### Rendering policy for reduced beds
 
 OpenJOC is a decoder, and it renders objects for every layout it can address.
