@@ -24,13 +24,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let frame_size = entry.header.frame_size;
         let frame = &bytes[entry.offset..entry.offset + frame_size];
         let bsi = parse_bsi(frame)?;
+        if std::env::var_os("JOC_BSI_DEBUG").is_some() {
+            println!("bsi {index}: {bsi:#?}");
+        }
         let information = parse_audio_frame(frame)?;
         println!(
-            "frame {index}: offset={} size={} bsid={} strmtyp={:?} bsi_end={}",
+            "frame {index}: offset={} size={} bsid={} strmtyp={:?} sub={} acmod={} lfe={} dialnorm={} blocks={} chmap={:?} bsi_end={}",
             entry.offset,
             frame_size,
             bsi.bitstream_id,
             bsi.header.stream_type,
+            bsi.header.substream_id,
+            bsi.audio_coding_mode,
+            bsi.lfe_on,
+            bsi.dialnorm,
+            bsi.header.audio_blocks,
+            bsi.channel_map,
             information.audio_blocks_offset_bits
         );
         let blocks = decode_audio_blocks_with_policy(

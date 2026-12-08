@@ -6,7 +6,9 @@ use openjoc_oamd::{OamdDecoderConfig, OamdParseProfile, parse_oamd_payload_with_
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let path = args.next().ok_or("usage: oamd_payload_probe PAYLOAD.bin [profile]")?;
+    let path = args
+        .next()
+        .ok_or("usage: oamd_payload_probe PAYLOAD.bin [profile]")?;
     let strict = args.next().is_some_and(|value| value == "strict");
     let bytes = std::fs::read(&path)?;
     let profile = if strict {

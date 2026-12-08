@@ -49,3 +49,6 @@
 
 # Local analysis scratch (alignment harnesses, parity probes)
 .dsh-artifacts/
+
+# Scratch build directories used for diagnostics
+target-fresh/

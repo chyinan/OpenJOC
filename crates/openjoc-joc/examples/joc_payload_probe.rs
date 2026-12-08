@@ -5,7 +5,9 @@
 use openjoc_joc::parse_joc_payload;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::args().nth(1).ok_or("usage: joc_payload_probe PAYLOAD.bin")?;
+    let path = std::env::args()
+        .nth(1)
+        .ok_or("usage: joc_payload_probe PAYLOAD.bin")?;
     let bytes = std::fs::read(&path)?;
     match parse_joc_payload(&bytes) {
         Ok(frame) => {
@@ -17,9 +19,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 frame.header.extension_index,
                 frame.objects.len()
             );
-            for (index, object) in frame.objects.iter().enumerate().take(2) {
-                println!("  object {index}: {object:?}");
+            let mut nonzero = 0usize;
+            let mut total = 0usize;
+            for object in &frame.objects {
+                for point in &object.data_points {
+                    if let openjoc_joc::JocPayloadData::Full { matrix_symbols } = &point.payload {
+                        for row in matrix_symbols {
+                            for code in row {
+                                total += 1;
+                                if code.symbol != 0 {
+                                    nonzero += 1;
+                                }
+                            }
+                        }
+                    }
+                }
             }
+            println!("  nonzero symbols {nonzero} of {total}");
         }
         Err(error) => println!("error: {error}"),
     }

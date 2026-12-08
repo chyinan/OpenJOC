@@ -3,7 +3,7 @@
 //! Usage: `emdf_payload_probe FILE.ec3 [AU_INDEX]`
 
 use openjoc_eac3::{InternalBasePolicy, decode_audio_blocks_with_policy, index_syncframes};
-use openjoc_emdf::parse_emdf_sync;
+use openjoc_emdf::{parse_emdf_sync, parse_emdf_sync_with_bit_trace};
 use openjoc_oamd::{OamdDecoderConfig, OamdParseProfile, parse_oamd_payload_with_profile};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -27,6 +27,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .find_map(|block| block.prefix.skip_field.as_ref())
         .ok_or("no skip field in this frame")?;
+    if let Ok(trace) = parse_emdf_sync_with_bit_trace(&skip.bytes) {
+        for span in &trace.payloads {
+            println!(
+                "  trace id={} body={}..{} size_field={}..{}",
+                span.payload_id,
+                span.payload_body_start_bit,
+                span.payload_body_end_bit,
+                span.payload_size_start_bit,
+                span.payload_size_end_bit
+            );
+        }
+    }
     let parsed = parse_emdf_sync(&skip.bytes)?;
     let container = parsed.container;
     println!(
