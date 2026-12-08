@@ -18,6 +18,7 @@ serde = { version = "1", features = ["derive"] }
 [dev-dependencies]
 serde_json = "1"
 sha2 = "0.10"
+openjoc-oamd = { version = "0.21.1", path = "../openjoc-oamd" }
 
 [lints]
 workspace = true
