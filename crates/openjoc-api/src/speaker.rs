@@ -7,6 +7,18 @@ use super::{
     add_stereo_base_downmix, base_coordinate, flat7_speaker,
 };
 
+/// Copies a decoded plane into a reusable buffer and applies the frame's
+/// calibration in place.
+fn load_plane(scratch: &mut Vec<Vec<f64>>, source: &[Vec<f64>], base: &DecodedAccessUnitPcm) {
+    scratch.truncate(source.len());
+    scratch.resize_with(source.len(), Vec::new);
+    for (destination, row) in scratch.iter_mut().zip(source) {
+        destination.clear();
+        destination.extend_from_slice(row);
+        base.apply_dialnorm_to_samples(destination);
+    }
+}
+
 impl SpeakerRenderer {
     pub(super) fn new_with_linked_gain(
         layout: SpeakerLayout,
@@ -36,6 +48,8 @@ impl SpeakerRenderer {
             linked_gain_enabled,
             common_profile_stereo_enabled,
             flat7_point: None,
+            flat7_row_scratch: Vec::new(),
+            flat7_quadrature_scratch: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             render_timing: super::render_timing::SpeakerTimingState::default(),
         }
@@ -185,16 +199,18 @@ impl SpeakerRenderer {
                 "the Flat7 point presentation requires an internal base LFE plane".to_owned(),
             )
         })?;
-        let mut rows = frame.decoded.reconstruction_basis.rows.clone();
-        for row in &mut rows {
-            base.apply_dialnorm_to_samples(row);
-        }
+        // The scratch planes are reused across access units; the rows are
+        // copied and calibrated in place instead of cloned per frame.
+        let mut rows = core::mem::take(&mut self.flat7_row_scratch);
+        load_plane(&mut rows, &frame.decoded.reconstruction_basis.rows, base);
         // The quadrature plane carries the same object signal, so it needs the
         // same calibration; leaving it uncalibrated tilts the surround level.
-        let mut quadrature_rows = frame.decoded.quadrature_basis.rows.clone();
-        for row in &mut quadrature_rows {
-            base.apply_dialnorm_to_samples(row);
-        }
+        let mut quadrature_rows = core::mem::take(&mut self.flat7_quadrature_scratch);
+        load_plane(
+            &mut quadrature_rows,
+            &frame.decoded.quadrature_basis.rows,
+            base,
+        );
         let latency = self.timeline.active_qmf_latency_samples();
         let state = self
             .flat7_point
@@ -253,7 +269,12 @@ impl SpeakerRenderer {
             bed_source,
             bed_locations,
             &event,
-        )?;
+        );
+        // Return the buffers even when the render fails, so a bad frame does
+        // not cost the next one an allocation.
+        self.flat7_row_scratch = rows;
+        self.flat7_quadrature_scratch = quadrature_rows;
+        let rendered = rendered?;
         let empty = vec![0.0; lfe.len()];
         let channels = plan
             .order

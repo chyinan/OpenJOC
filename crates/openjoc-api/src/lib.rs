@@ -1138,6 +1138,10 @@ struct SpeakerRenderer {
     linked_gain_enabled: bool,
     common_profile_stereo_enabled: bool,
     flat7_point: Option<flat7_speaker::Flat7Speaker>,
+    /// Scratch planes reused per access unit so the point presentation does
+    /// not allocate the in-phase and quadrature rows for every frame.
+    flat7_row_scratch: Vec<Vec<f64>>,
+    flat7_quadrature_scratch: Vec<Vec<f64>>,
     #[cfg(not(target_arch = "wasm32"))]
     render_timing: render_timing::SpeakerTimingState,
 }
