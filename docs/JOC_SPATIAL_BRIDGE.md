@@ -226,7 +226,16 @@ row into the side pair at unity gain. Two consequences are deliberate:
   For `5.1.2` the reference applies a layout-specific fold gain; OpenJOC keeps
   the single unity fold so the rule is identical across reduced beds.
 
-`2.0` stays on the general bridge. Everything outside the declared scope stays
+`2.0` renders through the same engine: every position folds into the front
+pair, and the base stereo downmix is summed with the objects, so a 2.0 render
+keeps object imaging instead of collapsing to a downmix. That also sets its
+level convention, which is deliberately not a core-downmix level: the objects
+carry their own energy, the base sits on top, and the metadata-selected LFE
+coefficient folds in when the stream enables it. On the music fixture the
+result measures about 1.8 dB above the fixtures' own 2.0 downmix, and that gap
+is the object and bed content the downmix drops rather than a gain error.
+
+Everything outside the declared scope stays
 `Unresolved`: other object counts, ramp durations, object size or divergence,
 channel lock, trim, non-legacy JOC streams, and binaural virtualization.
 `current()` still returns `Unresolved`, so a decoded stream never claims the

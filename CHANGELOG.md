@@ -39,6 +39,11 @@
   the reference within 1%; its surround reconstruction is still ~0.45
   correlated with the reference, which is a reconstruction-layer gap and not a
   renderer one.
+- `2.0` renders through the point engine with object imaging and the base
+  stereo downmix summed on top, which puts it about 1.8 dB above a plain core
+  downmix on the music fixture by design. `22.2` now routes the presentation
+  onto its floor speakers and leaves the fifteen speakers the stream never
+  addresses exactly silent, and every layout reports its admitted scope.
 - Add an opt-in phase profile for `5.X` (`downmix_index == 3`) streams. The
   decoder synthesizes a quadrature row set and the point renderer accumulates
   a direct and a quadrature weight per channel. Fitted weighting reproduces
