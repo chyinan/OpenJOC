@@ -580,6 +580,36 @@ fn point_targets(
                     PHASE_MATRIX_QUADRATURE[channel][lane] * scale;
             }
         }
+        // The fitted weighting addresses the full three-row bed. A layout that
+        // has no rear floor pair must receive that row folded into the side
+        // pair, and a front-only layout must receive the whole surround bed
+        // folded into the front pair, instead of dropping those weights on
+        // output channels the layout does not carry.
+        match rows {
+            Flat7PointRows::FullBed => {}
+            Flat7PointRows::WithoutRearRow => {
+                for lane in 0..LANES {
+                    for (side, rear) in [(4, 6), (5, 7)] {
+                        targets[lane].direct[side] += targets[lane].direct[rear];
+                        targets[lane].quadrature[side] += targets[lane].quadrature[rear];
+                        targets[lane].direct[rear] = 0.0;
+                        targets[lane].quadrature[rear] = 0.0;
+                    }
+                }
+            }
+            Flat7PointRows::FrontOnly => {
+                for lane in 0..LANES {
+                    for channel in 4..8 {
+                        let fold = 0.707;
+                        let front = if channel % 2 == 0 { 0 } else { 1 };
+                        targets[lane].direct[front] += targets[lane].direct[channel] * fold;
+                        targets[lane].quadrature[front] += targets[lane].quadrature[channel] * fold;
+                        targets[lane].direct[channel] = 0.0;
+                        targets[lane].quadrature[channel] = 0.0;
+                    }
+                }
+            }
+        }
         return Ok(targets);
     }
     for (index, position) in event.positions.iter().enumerate() {
@@ -672,6 +702,37 @@ mod tests {
         assert_eq!(flat7_point_channel_index("TFL"), None);
     }
 
+    #[test]
+    fn a_reduced_bed_receives_the_fitted_rear_row_on_the_side_pair() {
+        // The phase matrix addresses the full three-row bed, so a layout
+        // without a rear floor pair must still receive that content.
+        let mut full = Flat7PointRenderer::new();
+        full.set_panning(Flat7PointPanning::ObservedPhaseMatrix);
+        let mut reduced = Flat7PointRenderer::without_rear_row();
+        reduced.set_panning(Flat7PointPanning::ObservedPhaseMatrix);
+        let mut pcm = vec![[0.0_f32; LANES]; ACCESS_UNIT_SAMPLES];
+        for frame in &mut pcm {
+            frame[1] = 1.0;
+        }
+        let mut positions = [CartesianPosition::new(0.0, 0.5, 0.0); LANES - 1];
+        positions[0] = CartesianPosition::new(0.0, 0.5, 0.0);
+        let event = Flat7PointEvent {
+            start_sample: 0,
+            positions,
+        };
+        let bed = full
+            .render_access_unit(&pcm, Some(&event))
+            .expect("well formed");
+        let folded = reduced
+            .render_access_unit(&pcm, Some(&event))
+            .expect("well formed");
+        for (side, rear) in [(4, 6), (5, 7)] {
+            assert!(
+                energy(&folded, side) >= energy(&bed, side) + energy(&bed, rear) * 0.9,
+                "channel {side} must carry the rear row that the layout cannot hold"
+            );
+        }
+    }
     #[test]
     fn a_quadrature_row_feeds_only_the_surround_rows() {
         let mut renderer = Flat7PointRenderer::new();
