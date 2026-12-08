@@ -1,9 +1,10 @@
-//! Layout probe: prints the bit spans a frame seal needs, per dependent frame.
+//! Layout probe: prints the bit spans a frame seal needs, per syncframe.
 //!
 //! Usage: `au_layout_probe FILE.ec3 [MAX_FRAMES]`
 
 use openjoc_eac3::{
-    index_syncframes, parse_audio_frame, parse_bsi, parse_first_audio_block_prefix,
+    DynamicRangeControl, InternalBasePolicy, decode_audio_blocks_with_policy, index_syncframes,
+    parse_audio_frame, parse_bsi,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,7 +18,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(4);
     let bytes = std::fs::read(&path)?;
     let entries = index_syncframes(&bytes)?;
-    println!("frames={} ", entries.len());
+    println!("frames={}", entries.len());
+    let dither = [0.5_f64; 16_384];
     for (index, entry) in entries.iter().take(limit).enumerate() {
         let frame_size = entry.header.frame_size;
         let frame = &bytes[entry.offset..entry.offset + frame_size];
@@ -31,13 +33,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             bsi.header.stream_type,
             information.audio_blocks_offset_bits
         );
-        let prefix = parse_first_audio_block_prefix(frame)?;
-        println!(
-            "  block 0: skip_start={:?} skip_end={} has_skip={:?}",
-            prefix.skip_field_start_offset_bits,
-            prefix.next_offset_bits,
-            prefix.skip_field.is_some()
-        );
+        let blocks = decode_audio_blocks_with_policy(
+            frame,
+            &dither,
+            InternalBasePolicy::DynamicRange(DynamicRangeControl::Line),
+        )?;
+        for block in &blocks {
+            println!(
+                "  block {}: skip={:?} skip_end={} has_skip={} mantissa_end={}",
+                block.block_index,
+                block.prefix.skip_field_start_offset_bits,
+                block.prefix.next_offset_bits,
+                block.prefix.skip_field.is_some(),
+                block.mantissa_end_offset_bits
+            );
+        }
     }
     Ok(())
 }
