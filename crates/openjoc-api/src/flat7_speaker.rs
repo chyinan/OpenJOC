@@ -251,6 +251,43 @@ pub(super) struct PointLayout {
 /// or with identities the presentation does not own, are refused.
 pub(super) fn point_layout(layout: &SpeakerLayout) -> Option<PointLayout> {
     let channels = layout.spatial().channels();
+    // The 22.2 preset carries the seven floor positions the presentation can
+    // address plus two LFE and fifteen further speakers. Route the presentation
+    // onto the matching floor speakers and leave the rest silent, instead of
+    // letting the general bridge distribute the same objects over speakers the
+    // stream never addresses.
+    if layout.name() == "22.2" {
+        let mut order = Vec::with_capacity(channels.len());
+        let mut seen = [false; FLAT7_POINT_CHANNEL_IDENTITIES.len()];
+        for channel in channels {
+            let index = match channel.identity.as_str() {
+                "FL" => Some(0),
+                "FR" => Some(1),
+                "FC" => Some(2),
+                "LFE1" => Some(3),
+                "SiL" => Some(4),
+                "SiR" => Some(5),
+                "BL" => Some(6),
+                "BR" => Some(7),
+                "FLc" | "FRc" | "BC" | "LFE2" | "TpFL" | "TpFR" | "TpFC" | "TpC" | "TpBL"
+                | "TpBR" | "TpSiL" | "TpSiR" | "TpBC" | "BtFC" | "BtFL" | "BtFR" => None,
+                _ => return None,
+            };
+            if let Some(index) = index {
+                if std::mem::replace(&mut seen[index], true) {
+                    return None;
+                }
+            }
+            order.push(index);
+        }
+        if seen.iter().any(|present| !present) {
+            return None;
+        }
+        return Some(PointLayout {
+            order,
+            rows: Flat7PointRows::FullBed,
+        });
+    }
     let mut order = Vec::with_capacity(channels.len());
     let mut owned = [false; FLAT7_POINT_CHANNEL_IDENTITIES.len()];
     for channel in channels {
@@ -513,13 +550,24 @@ mod tests {
     }
 
     #[test]
-    fn layouts_without_a_side_pair_are_refused() {
-        // 2.0 is admitted as a front-pair presentation; layouts that keep a
-        // side pair but add unowned speakers are still refused.
-        for name in ["22.2"] {
-            assert!(
-                point_layout(&layout(name)).is_none(),
-                "{name} is outside the point presentation"
+    fn the_22_2_preset_routes_the_presentation_onto_the_floor_speakers() {
+        let plan = point_layout(&layout("22.2")).expect("22.2 is admitted");
+        assert_eq!(plan.rows, Flat7PointRows::FullBed);
+        assert_eq!(plan.order.len(), 24, "22.2 keeps its 24 channel slots");
+        // FL, FR, FC, LFE1, BL, BR keep their own slots; the presentation's
+        // side pair moves to SiL/SiR and its rear pair to BL/BR.
+        assert_eq!(plan.order[0], Some(0));
+        assert_eq!(plan.order[1], Some(1));
+        assert_eq!(plan.order[2], Some(2));
+        assert_eq!(plan.order[3], Some(3));
+        assert_eq!(plan.order[4], Some(6), "BL carries the rear row");
+        assert_eq!(plan.order[5], Some(7), "BR carries the rear row");
+        assert_eq!(plan.order[10], Some(4), "SiL carries the side row");
+        assert_eq!(plan.order[11], Some(5), "SiR carries the side row");
+        for slot in [6, 7, 8, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] {
+            assert_eq!(
+                plan.order[slot], None,
+                "slot {slot} stays silent because the stream never addresses it"
             );
         }
     }
