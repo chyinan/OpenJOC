@@ -327,20 +327,21 @@ fn flat7_alignment_drains_at_the_active_latency() {
     let causal = ReconstructionBasis {
         rows: vec![vec![0.0; QMF_BANDS]],
     };
-    assert!(
-        timeline
-            .push_frame(
-                0,
-                48_000,
-                0,
-                QMF_BANDS as u64,
-                std::slice::from_ref(&input),
-                &causal,
-                None,
-                false,
-            )
-            .unwrap()
-            .is_empty()
+    let drained = timeline
+        .push_frame(
+            0,
+            48_000,
+            0,
+            QMF_BANDS as u64,
+            std::slice::from_ref(&input),
+            &causal,
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        drained,
+        Vec::<openjoc_joc::AlignedReconstructionOutput>::new()
     );
     assert!(matches!(
         timeline.set_flat7_qmf(false),
