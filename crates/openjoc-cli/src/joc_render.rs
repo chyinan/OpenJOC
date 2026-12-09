@@ -1304,7 +1304,6 @@ impl JocSpeakerRenderer {
         {
             return Err(JocRenderError::FrameSampleCount);
         }
-        let event = event;
         let plan = flat7_point_plan(&self.layout).ok_or_else(|| {
             JocRenderError::InvalidControl(
                 "the Flat7 point presentation does not own this speaker layout".to_owned(),
