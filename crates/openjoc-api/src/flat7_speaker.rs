@@ -184,12 +184,15 @@ impl Flat7Speaker {
         });
         // Experimental switch: render with the fitted phase matrix so its
         // weighting can be calibrated against the conformance fixtures.
-        // A phase-signaled stream carries a quadrature plane, and the fitted
-        // weighting reproduces it far better than bed-plane placement, so the
-        // phase profile is the default for those streams. Setting
-        // OPENJOC_POINT_PANNING=bed restores the placement path.
+        // The fitted weighting fixes one object-lane-to-speaker map. It holds
+        // on the stream it was fitted for, but on a different phase-signaled
+        // music stream it left the front right and centre channels 8 to 10 dB
+        // below the core and raised the surround pair by 3 to 4 dB, while
+        // bed-plane placement stayed within 0.2 dB of the core on every
+        // channel. The profile is therefore opt-in: set
+        // OPENJOC_POINT_PANNING=phase to select it.
         let phase_requested =
-            std::env::var_os("OPENJOC_POINT_PANNING").is_none_or(|value| value != "bed");
+            phase_panning_requested(std::env::var_os("OPENJOC_POINT_PANNING").as_deref());
         if quadrature.is_some() && phase_requested {
             renderer.set_panning(Flat7PointPanning::ObservedPhaseMatrix);
             let read = |name: &str, fallback: f32| {
@@ -215,6 +218,13 @@ impl Flat7Speaker {
         }
         Ok(channels)
     }
+}
+
+/// Whether the environment asks for the fitted phase-matrix panning. Bed-plane
+/// placement is the default for every stream; only the exact value `phase`
+/// selects the experimental profile.
+fn phase_panning_requested(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value == "phase")
 }
 
 /// Maps a base channel identity onto the renderer bed channel.
@@ -523,6 +533,16 @@ mod tests {
                 "{name} extras must stay silent"
             );
         }
+    }
+
+    #[test]
+    fn phase_panning_is_opt_in() {
+        use std::ffi::OsStr;
+        assert!(!super::phase_panning_requested(None));
+        assert!(!super::phase_panning_requested(Some(OsStr::new(""))));
+        assert!(!super::phase_panning_requested(Some(OsStr::new("bed"))));
+        assert!(!super::phase_panning_requested(Some(OsStr::new("PHASE"))));
+        assert!(super::phase_panning_requested(Some(OsStr::new("phase"))));
     }
 
     #[test]

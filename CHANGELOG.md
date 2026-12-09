@@ -52,6 +52,13 @@
   the fixtures carry a frequency-dependent quadrature phase. The profile is
   selected explicitly, so the default panning and every fixture agreement stay
   unchanged.
+- Keep the phase profile opt-in. The fitted weighting fixes one
+  object-lane-to-speaker map; on a phase-signaled music stream other than the
+  one it was fitted on, it left the front right and centre channels 8 to 10 dB
+  below the core and raised the surround pair by 3 to 4 dB, while bed-plane
+  placement stayed within 0.2 dB of the core on every channel.
+  `OPENJOC_POINT_PANNING=phase` selects the profile; the default is bed-plane
+  placement for every stream.
 - Keep object rendering for `5.1` even though the fixture set emits the
   5.1 core there: OpenJOC is a decoder that renders objects, so the core
   passthrough is deliberately not adopted. `5.1.2` also keeps the unity fold

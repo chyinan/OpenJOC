@@ -185,12 +185,16 @@ quadrature component of the same objects. The decoder synthesizes that row set
 by rotating the reconstruction subbands by -j, and the point renderer
 accumulates a direct and a quadrature weight on every output channel.
 
-The weighting is fitted from the conformance fixtures and is the default for a
-stream that carries a quadrature plane, because it reproduces those streams far
-better than bed-plane placement (surround 0.72 to 0.83 against -0.70 to 0.38).
-`OPENJOC_POINT_PANNING=bed` restores the placement path, and
-`OPENJOC_POINT_SCALE_FRONT` and `OPENJOC_POINT_SCALE_SURROUND` override the
-calibrated 2.0 and 2.4. On the
+The weighting is fitted from the conformance fixtures. It reproduces those
+streams far better than bed-plane placement (surround 0.72 to 0.83 against
+-0.70 to 0.38), but it fixes one object-lane-to-speaker map, so it is opt-in.
+On the stream it was fitted for the channel levels agree with the core; on a
+different phase-signaled music stream it left the front right and centre
+channels 8 to 10 dB below the core and raised the surround pair by 3 to 4 dB,
+while bed-plane placement stayed within 0.2 dB of the core on every channel.
+`OPENJOC_POINT_PANNING=phase` selects the profile, and
+`OPENJOC_POINT_SCALE_FRONT` and `OPENJOC_POINT_SCALE_SURROUND` override its
+calibrated 2.0 and 2.25. On the
 fixtures the front channels and the LFE plane are reproduced to 0.995-1.000,
 and a second, later passage scores the same without retuning, so the weighting
 is not tied to one passage. The surround channels stay at 0.69-0.78 because the
@@ -212,6 +216,7 @@ is effectively static and a time-varying map is not what limits it; the
 remaining error is consistent with the linked limiter responding to slightly
 different peak trajectories. The default panning therefore remains the
 bed-plane placement.
+
 ### Rendering policy for reduced beds
 
 OpenJOC is a decoder, and it renders objects for every layout it can address.
