@@ -67,7 +67,7 @@ impl SpeakerRenderer {
     pub(super) fn spatial_operator_state(&self) -> JocSpatialOperatorState {
         match self.flat7_point {
             Some(_) => JocSpatialOperatorState::resolved(
-                JocSpatialOperatorScope::Flat7LegacyCarrierPointPresentation,
+                JocSpatialOperatorScope::LegacyCarrierPointPresentation,
             ),
             None => JocSpatialOperatorState::current(),
         }

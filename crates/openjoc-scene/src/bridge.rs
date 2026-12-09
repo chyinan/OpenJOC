@@ -143,12 +143,17 @@ pub enum JocSpatialOperatorUnresolvedReason {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JocSpatialOperatorScope {
-    /// Legacy AC-3 / E-AC-3 Flat7 carrier pair with the point presentation:
-    /// the single-precision QMF reconstruction and the following bed point
-    /// presentation (carrier delay, Q15 point gains, linked limiter, causal
-    /// latency) reproduce the reference renderer bit-exactly on the eight
-    /// bed channels, with a silent upper layer on height-capable layouts.
-    Flat7LegacyCarrierPointPresentation,
+    /// Legacy E-AC-3 carrier with the point presentation: the single-precision
+    /// QMF reconstruction and the following bed point presentation (carrier
+    /// delay, Q15 point gains, linked limiter, causal latency) reproduce the
+    /// reference renderer bit-exactly on the bed channels, with a silent upper
+    /// layer on height-capable layouts.
+    ///
+    /// The name describes the model, not the rendered layout. The same chain
+    /// runs for a 5.X carrier and for the Flat7 pair; the speaker layout comes
+    /// from the caller's preset, so a 5.1 request renders six channels through
+    /// this operator.
+    LegacyCarrierPointPresentation,
 }
 
 impl JocSpatialOperatorScope {
@@ -156,7 +161,7 @@ impl JocSpatialOperatorScope {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Flat7LegacyCarrierPointPresentation => "flat7_legacy_carrier_point_presentation",
+            Self::LegacyCarrierPointPresentation => "legacy_carrier_point_presentation",
         }
     }
 }
