@@ -331,6 +331,8 @@ mod tests {
     use super::*;
     use openjoc_scene::{Extent3, MetadataUpdate, ZoneConstraint};
 
+    type MetadataMutation = Box<dyn Fn(&mut Vec<MetadataUpdate>)>;
+
     fn layout(name: &str) -> SpeakerLayout {
         SpeakerLayout::from_preset(SpeakerLayoutPreset::for_name(name).unwrap())
     }
@@ -381,7 +383,7 @@ mod tests {
 
     #[test]
     fn metadata_outside_the_point_form_is_rejected() {
-        let rejected: Vec<(&str, Box<dyn Fn(&mut Vec<MetadataUpdate>)>)> = vec![
+        let rejected: Vec<(&str, MetadataMutation)> = vec![
             (
                 "missing lane",
                 Box::new(|u| {

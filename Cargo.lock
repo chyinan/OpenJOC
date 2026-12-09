@@ -725,7 +725,6 @@ version = "0.21.1"
 dependencies = [
  "openjoc-bitio",
  "openjoc-emdf",
- "openjoc-oamd",
  "serde",
  "serde_json",
  "sha2",

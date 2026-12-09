@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = std::fs::read(&path)?;
     let entries = index_syncframes(&bytes)?;
     println!("frames={}", entries.len());
-    let dither = [0.5_f64; 16_384];
+    let dither = vec![0.5_f64; 16_384];
     for (index, entry) in entries.iter().take(limit).enumerate() {
         let frame_size = entry.header.frame_size;
         let frame = &bytes[entry.offset..entry.offset + frame_size];

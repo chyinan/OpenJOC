@@ -32,7 +32,7 @@ pub enum Flat7PointRows {
 
 impl Flat7PointRows {
     /// Returns the vertical position the presentation places a point at.
-    fn fold(&self, y: f32) -> f32 {
+    fn fold(self, y: f32) -> f32 {
         match self {
             Self::FullBed => y,
             Self::WithoutRearRow => y.min(ROW_Y[1]),
@@ -147,9 +147,7 @@ pub fn flat7_point_channel_index(identity: &str) -> Option<usize> {
 /// Returns whether the point presentation leaves `identity` silent.
 #[must_use]
 pub fn flat7_point_leaves_silent(identity: &str) -> bool {
-    FLAT7_POINT_SILENT_IDENTITIES
-        .iter()
-        .any(|candidate| *candidate == identity)
+    FLAT7_POINT_SILENT_IDENTITIES.contains(&identity)
 }
 
 /// A metadata event for lanes 1 through 15 of the Flat7 point renderer.
@@ -481,7 +479,7 @@ impl Flat7PointRenderer {
                     }
                 }
             }
-            debug_assert!(bed.is_none() || bed.is_some_and(|bed| bed.len() == ACCESS_UNIT_SAMPLES));
+            debug_assert!(bed.is_none_or(|bed| bed.len() == ACCESS_UNIT_SAMPLES));
             self.limiter.process_flat7_block(&mut bus);
             output.extend(bus);
         }
@@ -588,24 +586,24 @@ fn point_targets(
         match rows {
             Flat7PointRows::FullBed => {}
             Flat7PointRows::WithoutRearRow => {
-                for lane in 0..LANES {
+                for target in &mut targets {
                     for (side, rear) in [(4, 6), (5, 7)] {
-                        targets[lane].direct[side] += targets[lane].direct[rear];
-                        targets[lane].quadrature[side] += targets[lane].quadrature[rear];
-                        targets[lane].direct[rear] = 0.0;
-                        targets[lane].quadrature[rear] = 0.0;
+                        target.direct[side] += target.direct[rear];
+                        target.quadrature[side] += target.quadrature[rear];
+                        target.direct[rear] = 0.0;
+                        target.quadrature[rear] = 0.0;
                     }
                 }
             }
             Flat7PointRows::FrontOnly => {
-                for lane in 0..LANES {
+                for target in &mut targets {
                     for channel in 4..8 {
                         let fold = 0.707;
-                        let front = if channel % 2 == 0 { 0 } else { 1 };
-                        targets[lane].direct[front] += targets[lane].direct[channel] * fold;
-                        targets[lane].quadrature[front] += targets[lane].quadrature[channel] * fold;
-                        targets[lane].direct[channel] = 0.0;
-                        targets[lane].quadrature[channel] = 0.0;
+                        let front = usize::from(channel % 2 != 0);
+                        target.direct[front] += target.direct[channel] * fold;
+                        target.quadrature[front] += target.quadrature[channel] * fold;
+                        target.direct[channel] = 0.0;
+                        target.quadrature[channel] = 0.0;
                     }
                 }
             }
@@ -738,7 +736,6 @@ mod tests {
     }
     #[test]
     fn a_quadrature_row_feeds_only_the_surround_rows() {
-        let mut renderer = Flat7PointRenderer::new();
         let mut direct = vec![[0.0_f32; LANES]; ACCESS_UNIT_SAMPLES];
         let mut quadrature = vec![[0.0_f32; LANES]; ACCESS_UNIT_SAMPLES];
         for frame in &mut direct {

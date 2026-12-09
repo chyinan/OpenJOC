@@ -268,7 +268,7 @@ impl SpeakerRenderer {
             lfe,
             bed_source,
             bed_locations,
-            &event,
+            event,
         );
         // Return the buffers even when the render fails, so a bad frame does
         // not cost the next one an allocation.

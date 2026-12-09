@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(0);
     let bytes = std::fs::read(&path)?;
     let entries = index_syncframes(&bytes)?;
-    let dither = [0.5_f64; 16_384];
+    let dither = vec![0.5_f64; 16_384];
     let entry = entries.get(au * 2 + 1).ok_or("access unit out of range")?;
     let frame = &bytes[entry.offset..entry.offset + entry.header.frame_size];
     let blocks = decode_audio_blocks_with_policy(
