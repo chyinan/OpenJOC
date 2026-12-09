@@ -661,15 +661,18 @@ fn equal_power_span(position: f32, knots: &[f32]) -> [Option<(usize, f32)>; 2] {
 }
 
 fn reference_point_gain(y: f32, z: f32) -> f32 {
-    let low = (y / 0.6).clamp(0.0, 1.0);
-    let high = if z >= 1.0 {
+    // Only elevation attenuates a point. Distance back does not: the reference
+    // renderer keeps a rear object at the level of the same object up front, and
+    // measured against it the former horizontal term cost the surrounds 1.2 to
+    // 1.5 dB, which drained the envelope without moving the image.
+    let _ = y;
+    let strength = if z >= 1.0 {
         1.0
     } else if z <= 0.2 {
         0.0
     } else {
         (z - 0.2) / 0.8
     };
-    let strength = (low + high).clamp(0.0, 1.0);
     let power = (strength * -1.5) * 0.166_096_4_f32;
     let integer = power.floor();
     let x = power - integer;
