@@ -81,6 +81,13 @@
 
 ### Fixed
 
+- An EMDF container longer than one audio-block `skipfld` can hold (511
+  bytes, the 9-bit `skipl` limit) is reassembled from the following blocks'
+  fields of the same syncframe, so the JOC profile of such a frame is found
+  instead of failing with `TruncatedContainer`. Reassembly is limited to a
+  first field that fills `skipl` exactly, consecutive blocks, full 511-byte
+  intermediate fragments and an exact declared length; every other shape is
+  rejected as before (see `docs/PROVENANCE.md`).
 - AHT scalar bins (`hebap` 8–19) now read all six pre-mantissas even when
   no gain word is transmitted for the bin. This keeps subsequent channel,
   coupling, and LFE fields aligned.
