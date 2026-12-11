@@ -396,7 +396,9 @@ impl Decoder {
     /// Completes input, flushes the existing OpenJOC delay line, and exposes its tail.
     pub fn flush(&mut self) -> Result<DecoderStatus, DecoderError> {
         if self.end_of_stream {
-            return Ok(if self.output.is_empty() {
+            return Ok(if self.current_pcm.is_some() {
+                DecoderStatus::OutputPending
+            } else if self.output.is_empty() {
                 DecoderStatus::EndOfStream
             } else {
                 DecoderStatus::FrameAvailable
