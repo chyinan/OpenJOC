@@ -4818,15 +4818,18 @@ fn parse_delta_element(
 ) -> Result<DeltaBitAllocationElement, Eac3Error> {
     let segments = if strategy == 1 {
         let count = usize::from(read_u8(bits, 3)?) + 1;
-        (0..count)
-            .map(|_| {
-                Ok(DeltaBitAllocationSegment {
-                    offset: read_u8(bits, 5)?,
-                    length: read_u8(bits, 4)?,
-                    delta: read_u8(bits, 3)?,
-                })
-            })
-            .collect::<Result<Vec<_>, Eac3Error>>()?
+        let mut segments = Vec::with_capacity(count);
+        let mut previous_end = 0;
+        for _ in 0..count {
+            let segment = DeltaBitAllocationSegment {
+                offset: read_u8(bits, 5)?,
+                length: read_u8(bits, 4)?,
+                delta: read_u8(bits, 3)?,
+            };
+            previous_end = segment.band_range(previous_end)?.end;
+            segments.push(segment);
+        }
+        segments
     } else {
         Vec::new()
     };

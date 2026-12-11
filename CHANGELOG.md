@@ -90,7 +90,8 @@
   with in block zero (clause E.2.4.2). A later block that transmits new SNR
   offsets or other allocation fields no longer fails the frame with
   `MantissaExponentLengthMismatch`; the new values still apply to the
-  frame's conventional elements.
+  frame's conventional elements. Newly transmitted delta allocation segments
+  are checked against the 50 bit-allocation bands when read.
 - `extract_joc_addbsi_access_unit` skips additional BSI whose type-A flag is
   clear. TS 102 366 additional BSI also carries non-JOC data, and only the
   TS 103 420 clause 8.3 type-A extension defines the JOC length and

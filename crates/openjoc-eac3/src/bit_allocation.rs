@@ -737,6 +737,24 @@ pub fn compute_masking_curve(
     Ok(mask)
 }
 
+impl crate::DeltaBitAllocationSegment {
+    pub(crate) fn band_range(
+        self,
+        previous_end: usize,
+    ) -> Result<core::ops::Range<usize>, Eac3Error> {
+        let start = previous_end
+            .checked_add(usize::from(self.offset))
+            .ok_or(Eac3Error::FrameSizeOverflow)?;
+        let end = start
+            .checked_add(usize::from(self.length))
+            .ok_or(Eac3Error::FrameSizeOverflow)?;
+        if end > BIT_ALLOCATION_BANDS.len() || self.delta > 7 {
+            return Err(Eac3Error::InvalidPsdRange { start, end });
+        }
+        Ok(start..end)
+    }
+}
+
 /// Applies one channel's clause 6.2.2.6 delta-bit-allocation segments.
 pub fn apply_delta_bit_allocation(
     mask: &[i16],
@@ -757,30 +775,18 @@ pub fn apply_delta_bit_allocation(
         });
     }
     let mut adjusted = mask.to_vec();
-    let mut band = 0_usize;
+    let mut previous_end = 0;
     for segment in &delta.segments {
-        band = band
-            .checked_add(usize::from(segment.offset))
-            .ok_or(Eac3Error::FrameSizeOverflow)?;
-        let length = usize::from(segment.length);
-        let end = band
-            .checked_add(length)
-            .ok_or(Eac3Error::FrameSizeOverflow)?;
-        if end > 50 || segment.delta > 7 {
-            return Err(Eac3Error::InvalidPsdRange {
-                start: band,
-                end: band.saturating_add(length),
-            });
-        }
+        let bands = segment.band_range(previous_end)?;
+        previous_end = bands.end;
         let delta_value = if segment.delta >= 4 {
             (i16::from(segment.delta) - 3) << 7
         } else {
             (i16::from(segment.delta) - 4) << 7
         };
-        for value in &mut adjusted[band..end] {
+        for value in &mut adjusted[bands] {
             *value = value.saturating_add(delta_value);
         }
-        band = end;
     }
     Ok(adjusted)
 }
