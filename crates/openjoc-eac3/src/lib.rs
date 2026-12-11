@@ -2843,6 +2843,9 @@ pub fn extract_joc_addbsi_access_unit(
         let Some(addbsi) = bsi.addbsi else {
             continue;
         };
+        if !has_joc_extension_flag(&addbsi) {
+            continue;
+        }
         return parse_joc_addbsi(&addbsi).map(Some);
     }
     Ok(None)
@@ -2874,6 +2877,13 @@ fn bit_at(bytes: &[u8], position: usize) -> bool {
     bytes[position / 8] & (1 << (7 - position % 8)) != 0
 }
 
+/// Reports whether the TS 103 420 clause 8.3 type-A flag is set in raw `addbsi`.
+/// Use [`parse_joc_addbsi`] to validate a signaled extension.
+#[must_use]
+pub fn has_joc_extension_flag(addbsi: &[u8]) -> bool {
+    addbsi.first().is_some_and(|flags| flags & 1 != 0)
+}
+
 /// Parses the exact two-byte TS 103 420 clause 8.3 `addbsi` payload.
 ///
 /// # Errors
@@ -2888,7 +2898,7 @@ pub fn parse_joc_addbsi(bytes: &[u8]) -> Result<JocAddbsi, Eac3Error> {
     if bytes[0] >> 1 != 0 {
         return Err(Eac3Error::NonzeroReservedData);
     }
-    if bytes[0] & 1 == 0 {
+    if !has_joc_extension_flag(bytes) {
         return Err(Eac3Error::MissingJocExtensionFlag);
     }
     let complexity_index = bytes[1];

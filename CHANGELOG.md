@@ -79,6 +79,25 @@
   stops matching the admitted metadata form fails closed instead of silently
   switching back to the general bridge.
 
+### Fixed
+
+- AHT scalar bins (`hebap` 8–19) now read all six pre-mantissas even when
+  no gain word is transmitted for the bin. This keeps subsequent channel,
+  coupling, and LFE fields aligned.
+- An AHT element keeps the `hebap` allocation its pre-mantissas were unpacked
+  with in block zero (clause E.2.4.2). A later block that transmits new SNR
+  offsets or other allocation fields no longer fails the frame with
+  `MantissaExponentLengthMismatch`; the new values still apply to the
+  frame's conventional elements. Newly transmitted delta allocation segments
+  are checked against the 50 bit-allocation bands when read.
+- `extract_joc_addbsi_access_unit` skips additional BSI whose type-A flag is
+  clear. TS 102 366 additional BSI also carries non-JOC data, and only the
+  TS 103 420 clause 8.3 type-A extension defines the JOC length and
+  complexity fields, so such a frame no longer fails JOC detection with
+  `InvalidAddbsiLength` or `MissingJocExtensionFlag`. The `census` command
+  counts type-A signals separately from general additional BSI and counts
+  each malformed type-A field once.
+
 ## [0.21.1] — 2026-12-06
 
 ### Added

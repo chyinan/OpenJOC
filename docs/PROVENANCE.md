@@ -651,6 +651,9 @@ timeline-ordering invariant, not an object/audio binding claim.
   derive frame sample count from the normative 256 new samples per audio
   block; and parse the JOC `addbsi` extension as exactly two bytes with zero
   reserved bits, a set extension flag, and complexity no greater than 16.
+  Additional BSI whose first-byte type-A flag is clear is general TS 102 366
+  data, not a JOC extension; the access-unit probe skips it rather than
+  failing.
 - Validation: every sample-rate and block-count code, dependent identity and
   substream ID, consecutive frame offsets, reserved stream/rate values,
   invalid syncword, declared-frame truncation, extension length/flag/reserved
@@ -1175,16 +1178,22 @@ timeline-ordering invariant, not an object/audio binding claim.
   LFE after all full-bandwidth channels, matching E.1.2.4 ordering. Public
   block records preserve the active `hebap` values and first-pass gain
   metadata.
-- Normative ambiguity: E.1.2.4 says that when `chgaqbin == 0`, only
-  `pre_chmant[0]` is transmitted, while E.2.4.4 describes six values across a
-  DCT block. OpenJOC follows the literal syntax: the transmitted value is
-  placed at transform index zero and the other five values are zero. This is
-  documented by the scalar-bin compatibility test and must be revisited if
-  ETSI publishes clarifying test vectors.
+- For an AHT channel with `hebap` 8–19, E.2.4.2 sets `chgaqbin` to 1 or −1.
+  Both values select the six-word loop in E.1.2.4. The coupling and LFE
+  helper variables follow the same rule. A zero helper selects one VQ index
+  for `hebap` 1–7 or consumes zero bits for `hebap` 0. E.2.4.4.2 specifies
+  the fixed-width unity-gain quantizer for scalar bins without a gain word.
+- Allocation reuse: the pre-mantissas of all six blocks are unpacked in block
+  zero with block zero's `hebap` values (E.2.4.2). The element state retains
+  those values, and later blocks reuse them for the AHT element even when the
+  block transmits new SNR offsets or other bit-allocation fields; those
+  fields still govern the frame's conventional elements.
 - Validation: six-block AHT fixtures exercise a channel with mode-1 GAQ gains,
   VQ bins, inverse DCT, exponent shifts, and exact no-repeat payload
-  consumption; separate coupling and LFE fixtures verify syntax ordering and
-  state reuse. Pure AHT tests cover modes 0–3 and large-mantissa tags;
+  consumption, and a block-one SNR offset change that leaves the AHT
+  allocation and coefficients identical; the scalar-bin test checks six
+  decoded codewords and the exact remaining bit count; separate coupling and
+  LFE fixtures verify syntax ordering and state reuse. Pure AHT tests cover modes 0–3 and large-mantissa tags;
   malformed/truncated syntax returns checked errors.
 
 ### Enhanced AC-3 inverse TDAC transform and overlap/add primitives

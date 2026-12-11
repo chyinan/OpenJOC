@@ -2665,8 +2665,10 @@ fn parses_aht_flags_only_for_single_exponent_regions() {
     assert_eq!(frame.audio_blocks_offset_bits, expected_offset);
 }
 
-#[test]
-fn decodes_aht_channel_across_all_six_blocks_without_repeating_payload() {
+fn six_block_aht_channel_frame(
+    block_one_snr: Option<(u8, u8)>,
+    block_one_delta: &[(u8, u8)],
+) -> Vec<u8> {
     let mut bits = Bits::default();
     bits.push(0x0b77, 16);
     bits.push(0, 2); // independent
@@ -2687,7 +2689,8 @@ fn decodes_aht_channel_across_all_six_blocks_without_repeating_payload() {
     bits.push(1, 1); // AHT syntax
     bits.push(1, 2); // SNR strategy 1
     bits.push(0, 1); // transient processing disabled
-    bits.push(16, 7); // bit-allocation syntax enabled (syntax bit index 2)
+    let delta_enabled = !block_one_delta.is_empty();
+    bits.push(if delta_enabled { 0b0010100 } else { 0b0010000 }, 7); // allocation and optional delta syntax
     for block in 0..6 {
         bits.push(u64::from(block == 0), 2); // D15 then reuse
     }
@@ -2713,6 +2716,9 @@ fn decodes_aht_channel_across_all_six_blocks_without_repeating_payload() {
     bits.push(63, 6); // coarse SNR
     bits.push(15, 4); // fine SNR
     bits.push(0, 1); // converter SNR offset absent
+    if delta_enabled {
+        bits.push(0, 1); // no delta segments in block zero
+    }
     bits.push(1, 2); // AHT mode 1, one-bit GAQ gains for hebap 8..11
     bits.push(0, 1); // hebap 9 gain 1
     bits.push(1, 1); // hebap 8 gain 2
@@ -2739,18 +2745,41 @@ fn decodes_aht_channel_across_all_six_blocks_without_repeating_payload() {
         bits.push(0, 5);
     }
 
-    // Following block prefixes reuse exponents and SNR offsets.  The AHT
-    // mantissa payload must not be repeated after block zero.
-    for _ in 1..6 {
+    // Following blocks reuse exponents and the AHT payload from block zero.
+    // Block one can transmit new SNR offsets or delta allocation segments.
+    for block in 1..6 {
         bits.push(0, 1); // dynamic range absent
         bits.push(0, 1); // SPX strategy reused
-        bits.push(0, 6); // chbwcod remains explicit in this traversal
         bits.push(0, 1); // bit-allocation parameters reused
-        bits.push(0, 1); // block fine SNR offset absent
+        match block_one_snr.filter(|_| block == 1) {
+            Some((coarse, fine)) => {
+                bits.push(1, 1); // new block SNR offsets
+                bits.push(u64::from(coarse), 6);
+                bits.push(u64::from(fine), 4);
+            }
+            None => bits.push(0, 1), // block SNR offsets absent
+        }
         bits.push(0, 1); // converter SNR offset absent
+        if delta_enabled {
+            bits.push(u64::from(block == 1), 1);
+            if block == 1 {
+                bits.push(1, 2); // new channel delta segments
+                bits.push(u64::try_from(block_one_delta.len() - 1).unwrap(), 3);
+                for &(offset, length) in block_one_delta {
+                    bits.push(u64::from(offset), 5);
+                    bits.push(u64::from(length), 4);
+                    bits.push(4, 3); // +1 delta
+                }
+            }
+        }
     }
 
-    let bytes = bits.bytes(2048);
+    bits.bytes(2048)
+}
+
+#[test]
+fn decodes_aht_channel_across_all_six_blocks_without_repeating_payload() {
+    let bytes = six_block_aht_channel_frame(None, &[]);
     let blocks = decode_audio_blocks(&bytes, &[]).expect("AHT channel traversal");
     assert_eq!(blocks.len(), 6);
     assert_eq!(
@@ -2777,6 +2806,41 @@ fn decodes_aht_channel_across_all_six_blocks_without_repeating_payload() {
                 .any(|mantissa| mantissa.abs() > 1.0e-12)
         );
     }
+}
+
+#[test]
+fn aht_channel_keeps_the_first_block_allocation_after_new_snr_offsets() {
+    // TS 102 366 E.2.4.2: the AHT pre-mantissas of all six blocks are read in
+    // block zero with block zero's hebap values. A later SNR offset change may
+    // reallocate other elements, but it cannot requantize this payload.
+    let reference = decode_audio_blocks(&six_block_aht_channel_frame(None, &[]), &[])
+        .expect("reference AHT traversal");
+    let blocks = decode_audio_blocks(&six_block_aht_channel_frame(Some((15, 0)), &[]), &[])
+        .expect("AHT traversal with block-one SNR offsets");
+    assert_eq!(blocks.len(), 6);
+    assert!(blocks[1].prefix.snr_offsets.is_some());
+    for (block, expected) in blocks.iter().zip(&reference) {
+        assert_eq!(block.channel_baps[0], expected.channel_baps[0]);
+        assert_eq!(block.channel_mantissas[0], expected.channel_mantissas[0]);
+    }
+}
+
+#[test]
+fn checks_delta_band_ranges_even_when_aht_reuses_its_allocation() {
+    let valid = six_block_aht_channel_frame(None, &[(25, 1), (23, 1)]);
+    let blocks = decode_audio_blocks(&valid, &[]).expect("last segment includes band 49");
+    assert_eq!(blocks[1].channel_baps, blocks[0].channel_baps);
+
+    let invalid = six_block_aht_channel_frame(None, &[(25, 1), (31, 1)]);
+    let expected = Eac3Error::InvalidPsdRange { start: 57, end: 58 };
+    assert_eq!(
+        decode_audio_blocks(&invalid, &[]).expect_err("invalid delta range"),
+        expected
+    );
+    assert_eq!(
+        inspect_audio_block_carriers(&invalid, |_| {}).expect_err("invalid delta range"),
+        expected
+    );
 }
 
 #[test]
@@ -3504,6 +3568,38 @@ fn extracts_joc_addbsi_when_profile_payload_is_unavailable() {
             .expect("addbsi")
             .map(|value| value.complexity_index),
         Some(2)
+    );
+}
+
+#[test]
+fn skips_additional_bsi_without_the_type_a_extension_flag() {
+    // TS 102 366 E.1.2.2 additional BSI also carries non-JOC data; only the
+    // TS 103 420 clause 8.3 type-A extension defines the JOC fields.
+    let joc = [0x01, 0x02];
+    let other = [0x00, 0x7f, 0x42];
+    let access_unit = |addbsi: [Option<&[u8]>; 2]| {
+        let mut bytes = Vec::new();
+        for index in 0..6 {
+            bytes.extend(short_mono_frame(0, 1, index == 0));
+            let addbsi = match index {
+                0 => addbsi[0],
+                5 => addbsi[1],
+                _ => None,
+            };
+            bytes.extend(short_dependent_carrier_frame(0, 1, 0x8000, addbsi, None));
+        }
+        let frames = index_syncframes(&bytes).expect("frames");
+        let unit = group_access_units(&frames).expect("unit")[0];
+        extract_joc_addbsi_access_unit(&bytes, &frames, unit)
+            .map(|value| value.map(|value| value.complexity_index))
+    };
+
+    assert_eq!(access_unit([None, Some(&other)]), Ok(None));
+    assert_eq!(access_unit([Some(&joc), Some(&other)]), Ok(Some(2)));
+    assert_eq!(access_unit([None, Some(&[0x00])]), Ok(None));
+    assert_eq!(
+        access_unit([None, Some(&[0x03, 0x02])]),
+        Err(Eac3Error::NonzeroReservedData)
     );
 }
 
