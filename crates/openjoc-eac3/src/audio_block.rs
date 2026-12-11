@@ -3163,7 +3163,19 @@ fn parse_audio_block_prefix_reader(
             None
         }
     } else {
-        previous.spectral_extension.clone()
+        let mut reused = previous.spectral_extension.clone();
+        if let Some(spx) = reused.as_mut() {
+            // E.1.2.4 carries coordinate flags whenever SPX is active,
+            // independently of whether the block changed its strategy.
+            spx.coordinates = parse_following_spx_coordinates(
+                bits,
+                &spx.channel_in_use,
+                spx.band_count,
+                previous.spectral_extension.as_ref(),
+                &mut state.first_spx_coordinates,
+            )?;
+        }
+        reused
     };
     state.spectral_extension = spectral_extension.clone();
 
@@ -3778,8 +3790,34 @@ fn parse_following_spx(
     }
     let band_count =
         count_unmerged(&band_structure[usize::from(begin_subband)..usize::from(end_subband)])?;
-    let mut coordinates = vec![None; channels];
-    for channel in 0..channels {
+    let coordinates = parse_following_spx_coordinates(
+        bits,
+        &channel_in_use,
+        band_count,
+        previous,
+        first_coordinates,
+    )?;
+    Ok(SpectralExtensionInformation {
+        channel_in_use,
+        start_copy_frequency_code,
+        begin_frequency_code: begin_code,
+        begin_subband,
+        end_subband,
+        band_structure,
+        band_count,
+        coordinates,
+    })
+}
+
+fn parse_following_spx_coordinates(
+    bits: &mut BitReader<'_>,
+    channel_in_use: &[bool],
+    band_count: u8,
+    previous: Option<&SpectralExtensionInformation>,
+    first_coordinates: &mut [bool],
+) -> Result<Vec<Option<SpectralExtensionCoordinates>>, Eac3Error> {
+    let mut coordinates = vec![None; channel_in_use.len()];
+    for channel in 0..channel_in_use.len() {
         if channel_in_use[channel] {
             let exists = if first_coordinates[channel] {
                 true
@@ -3799,16 +3837,7 @@ fn parse_following_spx(
             first_coordinates[channel] = true;
         }
     }
-    Ok(SpectralExtensionInformation {
-        channel_in_use,
-        start_copy_frequency_code,
-        begin_frequency_code: begin_code,
-        begin_subband,
-        end_subband,
-        band_structure,
-        band_count,
-        coordinates,
-    })
+    Ok(coordinates)
 }
 
 fn parse_following_coupling_strategy(
