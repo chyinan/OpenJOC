@@ -18,6 +18,7 @@ use openjoc_scene::{
 #[derive(Debug)]
 pub(super) struct Flat7Speaker {
     renderer: Flat7PointRenderer,
+    phase_requested: bool,
     lfe: SampleDelay,
     bed: Vec<SampleDelay>,
     row_delays: Vec<SampleDelay>,
@@ -25,7 +26,7 @@ pub(super) struct Flat7Speaker {
 
 impl Default for Flat7Speaker {
     fn default() -> Self {
-        Self::new(Flat7PointRows::FullBed, FLAT7_QMF_LATENCY_SAMPLES)
+        Self::new(Flat7PointRows::FullBed, FLAT7_QMF_LATENCY_SAMPLES, false)
     }
 }
 
@@ -35,8 +36,9 @@ impl Flat7Speaker {
     /// `latency` is the frame's own filterbank latency: the base LFE and the
     /// base bed wait for it, while the reconstruction rows already carry the
     /// QMF round trip and only need the remaining carrier displacement.
-    pub(super) fn new(rows: Flat7PointRows, latency: usize) -> Self {
+    pub(super) fn new(rows: Flat7PointRows, latency: usize, phase_requested: bool) -> Self {
         Self {
+            phase_requested,
             renderer: match rows {
                 Flat7PointRows::FullBed => Flat7PointRenderer::new(),
                 Flat7PointRows::WithoutRearRow => Flat7PointRenderer::without_rear_row(),
@@ -191,9 +193,7 @@ impl Flat7Speaker {
         // bed-plane placement stayed within 0.2 dB of the core on every
         // channel. The profile is therefore opt-in: set
         // OPENJOC_POINT_PANNING=phase to select it.
-        let phase_requested =
-            phase_panning_requested(std::env::var_os("OPENJOC_POINT_PANNING").as_deref());
-        if quadrature.is_some() && phase_requested {
+        if quadrature.is_some() && self.phase_requested {
             renderer.set_panning(Flat7PointPanning::ObservedPhaseMatrix);
             let read = |name: &str, fallback: f32| {
                 std::env::var(name)
@@ -223,7 +223,7 @@ impl Flat7Speaker {
 /// Whether the environment asks for the fitted phase-matrix panning. Bed-plane
 /// placement is the default for every stream; only the exact value `phase`
 /// selects the experimental profile.
-fn phase_panning_requested(value: Option<&std::ffi::OsStr>) -> bool {
+pub(super) fn phase_panning_requested(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| value == "phase")
 }
 

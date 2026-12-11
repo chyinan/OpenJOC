@@ -249,6 +249,7 @@ pub struct BridgeControlAssembler {
     coordinate_dimensions: usize,
     base_projection_enabled: bool,
     topology_epoch: u64,
+    positioned_dynamic: bool,
     signature: Option<Vec<(SpatialSourceClass, String)>>,
     records: Option<Vec<SpatialBindingRecord>>,
 }
@@ -274,6 +275,7 @@ impl BridgeControlAssembler {
             coordinate_dimensions,
             base_projection_enabled,
             topology_epoch: 0,
+            positioned_dynamic: false,
             signature: None,
             records: None,
         }
@@ -282,6 +284,7 @@ impl BridgeControlAssembler {
     /// Clears topology, retained metadata state, and epoch history.
     pub fn reset(&mut self) {
         self.topology_epoch = 0;
+        self.positioned_dynamic = false;
         self.signature = None;
         self.records = None;
     }
@@ -305,13 +308,36 @@ impl BridgeControlAssembler {
         base_coordinates: &[BaseFullBandCoordinate],
         reference_screen: Option<ReferenceScreen>,
     ) -> Result<BridgeControlFrame, BridgeControlAssemblyError> {
+        self.assemble(frame, base_coordinates, reference_screen, None)
+            .map(|(control, _)| control)
+    }
+
+    /// Assembles physical speaker control and returns the first quantum that
+    /// can use positioned reconstruction rows. Implicit carrier channels are
+    /// projected only while they contribute to the compatibility presentation.
+    pub fn assemble_automatic_speaker_frame(
+        &mut self,
+        frame: &DecodedPayloadFrame,
+        base_coordinates: &[BaseFullBandCoordinate],
+        object_rows_bound: bool,
+    ) -> Result<(BridgeControlFrame, Option<u64>), BridgeControlAssemblyError> {
+        self.assemble(frame, base_coordinates, None, Some(object_rows_bound))
+    }
+
+    fn assemble(
+        &mut self,
+        frame: &DecodedPayloadFrame,
+        base_coordinates: &[BaseFullBandCoordinate],
+        reference_screen: Option<ReferenceScreen>,
+        automatic_object_rows: Option<bool>,
+    ) -> Result<(BridgeControlFrame, Option<u64>), BridgeControlAssemblyError> {
         self.validate_inputs(frame, base_coordinates)?;
         let has_object_payload = frame
             .oamd
             .elements
             .iter()
             .any(|element| matches!(element.element, OamdElement::Objects(_)));
-        if self.records.is_none() && !has_object_payload {
+        if self.records.is_none() && !has_object_payload && automatic_object_rows.is_none() {
             return Err(BridgeControlAssemblyError::MissingInitialPayload);
         }
 
@@ -388,8 +414,16 @@ impl BridgeControlAssembler {
         }
         raw_events.sort_by_key(|(quantum, element, block, _, _)| (*quantum, *element, *block));
         let mut event_index = 0;
-        while event_index < raw_events.len() {
-            let quantum = raw_events[event_index].0;
+        let mut positioned_dynamic = !topology_changed && self.positioned_dynamic;
+        let mut first_object_quantum = None;
+        // Recheck admission at the frame boundary even if the first metadata
+        // event is delayed or the frame carries only inherited positions.
+        let mut next_quantum = if automatic_object_rows.is_some() {
+            Some(0)
+        } else {
+            raw_events.first().map(|event| event.0)
+        };
+        while let Some(quantum) = next_quantum {
             let before = staged_records
                 .as_deref()
                 .or(self.records.as_deref())
@@ -408,6 +442,20 @@ impl BridgeControlAssembler {
                 ramp_duration = *block_ramp;
                 event_index += 1;
             }
+            if let Some(bound) = automatic_object_rows {
+                positioned_dynamic |= bindings.iter().zip(&after).any(|(binding, record)| {
+                    binding.family == CoordinateFamily::Dynamic && record.active
+                });
+                if bound && positioned_dynamic {
+                    first_object_quantum.get_or_insert(quantum);
+                }
+                for (binding, record) in bindings.iter().zip(&mut after) {
+                    if binding.family == CoordinateFamily::Base && binding.object_index.is_none() {
+                        record.active =
+                            self.base_projection_enabled && first_object_quantum.is_none();
+                    }
+                }
+            }
             let updates = selective_diff(before, &after);
             staged_records = Some(after);
             if !updates.is_empty() {
@@ -417,6 +465,7 @@ impl BridgeControlAssembler {
                     updates,
                 });
             }
+            next_quantum = raw_events.get(event_index).map(|event| event.0);
         }
 
         if topology_changed {
@@ -426,11 +475,15 @@ impl BridgeControlAssembler {
         if let Some(records) = staged_records {
             self.records = Some(records);
         }
-        Ok(BridgeControlFrame {
-            topology_epoch,
-            initial_topology,
-            events,
-        })
+        self.positioned_dynamic = positioned_dynamic;
+        Ok((
+            BridgeControlFrame {
+                topology_epoch,
+                initial_topology,
+                events,
+            },
+            first_object_quantum,
+        ))
     }
 
     fn validate_inputs(

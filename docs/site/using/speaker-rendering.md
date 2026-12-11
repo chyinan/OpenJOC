@@ -5,25 +5,12 @@ timeline, and output-level contract. Current support status belongs to
 [capability matrix](../project/capabilities.md); custom JSON/API geometry belongs to
 [custom speaker layouts](custom-speaker-layouts.md).
 
-`render-joc` decodes admitted E-AC-3 JOC input from the carrier: it extracts in-band EMDF, decodes the supported OAMD prefix/timeline and JOC reconstruction payload, and reconstructs carrier-local `ReconstructionBasis` PCM. It aligns Base and reconstruction PCM, assembles bridge control from decoded JOC/OAMD state, and renders one semantic speaker layout or a binaural virtualization:
-
-```text
-raw EC-3 / seekable ordinary ISO BMFF
-  -> bounded E-AC-3 access units
-  -> Base + RcLfe + JOC/OAMD decode
-  -> Base/RB timeline alignment
-  -> automatic bridge-control assembly
-  -> persistent JocSpatialBridge
-  -> speaker FinalLinkedGain or SOFA binaural convolution
-  -> transactional WAV/CAF output
-```
-
-The bridge is an admitted ordinary-domain projection with experimental
-maturity. It does not resolve authored-object identity; the codec-domain
-operator `T(t)` is resolved only inside the declared legacy Flat7 point
-presentation scope, and stays unresolved everywhere else.
-`ReconstructionBasis` rows remain decoder coordinates, not verified object
-stems.
+`render-joc` decodes E-AC-3 JOC audio and in-band object audio metadata
+(OAMD) into physical speaker or binaural PCM. For physical speakers it
+projects reconstructed audio rows onto the chosen layout when the decoder
+can bind those rows to dynamic OAMD positions. Other supported material uses
+the compatibility renderer. Binaural output virtualizes a speaker field
+through an HRTF.
 
 ## Input memory and preflight
 
@@ -44,11 +31,27 @@ claim for every process or optional report.
 
 ## Ordinary speaker workflow
 
-Use a preset for normal rendering:
+Choose a speaker layout and an output filename. The extension selects WAV or
+CAF. For example, these commands write 12-channel and 16-channel CAF files.
 
 ```text
-openjoc render-joc input.m4a --layout 7.1.4 -o output.wav
+openjoc render-joc input.m4a --layout 7.1.4 -o speakers-714.caf
+openjoc render-joc input.m4a --layout 9.1.6 -o speakers-916.caf
 ```
+
+With `OPENJOC_POINT_PANNING` unset, supported object positions drive the
+floor, wide, and height speakers available in the target layout. Each bound
+full-band row is mixed once. LFE follows its own route. The render summary
+identifies the panning used for the last rendered frame. Peak normalization
+and performance reporting use the same native speaker session.
+
+Set `OPENJOC_POINT_PANNING` before starting the render to override the default.
+
+| Value | Physical speaker behavior |
+| --- | --- |
+| `objects` | Require a supported binding to OAMD positions. The render reports the frame index if the binding is unavailable. |
+| `legacy` | Use the previous speaker renderer, including the Flat7 bed-plane presentation where supported. |
+| `phase` | Select the fitted Flat7 phase matrix for supported phase-signaled streams. |
 
 The current presets are:
 
@@ -58,13 +61,12 @@ The current presets are:
 - `9.1`, `9.1.2`, `9.1.4`, `9.1.6`
 - `22.2`
 
-All presets use the same generic full-XYZ, multi-layer projector. A preset
-defines semantic speaker identities, geometry, LFE ownership, and ordered PCM
-channels; it does not select a separate renderer implementation.
+A preset defines speaker identities, geometry, LFE destinations, and PCM
+channel order. Object panning uses the same XYZ projector across presets.
 
-`2.0` means physical `FL, FR` speakers and is not binaural. Base channels use
-the selected E-AC-3 stereo downmix policy while reconstructed contributions
-project to the physical stereo layout:
+`2.0` means physical `FL, FR` speakers. With object panning, a centered point
+feeds both speakers equally and LFE follows the stream's downmix coefficient.
+The compatibility stereo path uses the selected E-AC-3 downmix policy.
 
 ```text
 openjoc render-joc input.m4a --layout 2.0 --downmix auto -o stereo.wav
@@ -72,10 +74,10 @@ openjoc render-joc input.m4a --layout 2.0 --downmix loro -o stereo-loro.wav
 openjoc render-joc input.m4a --layout 2.0 --downmix ltrt -o stereo-ltrt.wav
 ```
 
-The ordinary path derives complete bridge control from decoded metadata and
-component state. `--topology bridge-control.json` is an advanced complete
-override/test input. Automatic and explicit control are never implicitly
-merged.
+For diagnostics, `--topology bridge-control.json` supplies complete bridge
+control. This option and isolated contribution modes (`base-only` or
+`reconstruction-only`) select the diagnostic renderer and require the
+`objects` override to be unset.
 
 An initial or rebuilt automatic topology installs the pre-event state. Timed
 metadata takes effect at its quantized event boundary; the frame-end metadata
@@ -207,13 +209,18 @@ described as an authored bed or object stem.
 Logical PTS remains in the decoded 48 kHz sample domain and is not shifted to
 hide renderer availability delay:
 
-- speaker output reports 609 samples: 577 samples of QMF/Base-RB alignment
-  plus the admitted 32-sample causal FinalLinkedGain block;
+- physical speaker latency includes the active reconstruction filterbank
+  delay plus 32 samples of linked gain lookahead (609 samples for a
+  577-sample filterbank delay);
 - binaural output reports 577 samples plus the common HRIR conversion delay
   when sample rates differ; the finite SOFA FIR tail is drained separately;
 - dialnorm and static file normalization add zero audio-sample latency.
 
-Drain emits all QMF/reconstruction, FinalLinkedGain, and binaural FIR tails.
+At end of input, the object-panned speaker session drains the linked
+limiter's final 32 PCM frames (about 0.67 ms at 48 kHz). A file rendered
+through this path therefore contains 32 more frames than the reconstructed
+programme. The causal legacy Flat7 presentation emits one output frame per
+input frame. Binaural rendering drains its convolution tail.
 Flush/reset/discontinuity clears access-unit, decoder, timeline, gain, and
 HRTF state before the next segment. Integrations remain responsible for
 container seek, preroll choice, and discard-output policy.

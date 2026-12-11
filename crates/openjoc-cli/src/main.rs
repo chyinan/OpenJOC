@@ -274,7 +274,7 @@ fn append_help(output: &mut String, color: bool) -> Result<(), std::fmt::Error> 
         "  decode-payload  Decode supplied downmix, JOC, and OAMD payloads\n",
         "  sofa            Inspect supported SimpleFreeFieldHRIR CDF-1 or NetCDF-4/HDF5 SOFA files\n",
         "  render-scene    Render caller-bound static sources to transactional binaural WAV\n",
-        "  render-joc      Render decoded JOC through the experimental speaker bridge or SOFA binaural virtualization\n",
+        "  render-joc      Render decoded JOC to physical speakers or SOFA binaural stereo\n",
         "\n",
     ));
     append_heading(output, "OPTIONS", color)?;
@@ -375,8 +375,9 @@ fn print_command_help(command: &str) -> Result<(), Box<dyn Error>> {
             "       [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100]\n",
             "       [--output-format f32|f64] [--diagnostic-contribution full|base-only|reconstruction-only]\n",
             "       [--no-progress] [--performance-report <FILE.json>] [--overwrite]\n\n",
-            "Renders a real supported JOC stream through the experimental JocSpatialBridge.\n",
-            "--diagnostic-contribution is expert-only fidelity isolation; FULL is the default.\n",
+            "Physical speakers use decoded objects at OAMD positions when the stream supplies a supported binding. Other material uses the compatibility renderer.\n",
+            "For physical speakers, OPENJOC_POINT_PANNING=objects requires object panning, legacy selects compatibility rendering, and phase selects the diagnostic Flat7 phase mode where supported.\n",
+            "--topology and isolated --diagnostic-contribution modes select the diagnostic renderer. Full contribution is the default.\n",
             "--drc controls encoded E-AC-3 dynamic-range metadata; it is not volume normalization, a limiter, or a signal-level compressor.\n",
             "--dialnorm default uses calibrated default behavior and is recommended for normal playback/decoding.\n",
             "--dialnorm digital applies encoded digital program-level calibration.\n",
@@ -2189,20 +2190,29 @@ trait PcmBlockSink {
     fn frames(&self) -> u64;
 }
 
-struct IntermediateBlockSink<'a> {
-    intermediate: &'a mut joc_render::PcmIntermediateWriter,
-}
-
-impl PcmBlockSink for IntermediateBlockSink<'_> {
+impl PcmBlockSink for joc_render::PcmIntermediateWriter {
     fn consume(
         &mut self,
         block: &joc_render::RenderedBlock,
     ) -> Result<(), joc_render::JocRenderError> {
-        self.intermediate.write_block(block)
+        self.write_block(block)
     }
 
     fn frames(&self) -> u64 {
-        self.intermediate.frames()
+        self.frames()
+    }
+}
+
+impl PcmBlockSink for joc_render::JocPcmOutput {
+    fn consume(
+        &mut self,
+        block: &joc_render::RenderedBlock,
+    ) -> Result<(), joc_render::JocRenderError> {
+        self.write_block(block)
+    }
+
+    fn frames(&self) -> u64 {
+        self.frames()
     }
 }
 
@@ -2527,20 +2537,15 @@ fn render_joc_with_peak_normalization(
     );
     let mut intermediate = joc_render::PcmIntermediateWriter::new(&arguments.output)?;
     let render_started = std::time::Instant::now();
-    let render_pass = {
-        let mut sink = IntermediateBlockSink {
-            intermediate: &mut intermediate,
-        };
-        run_legacy_render_pass(
-            arguments,
-            input,
-            config,
-            selected_profile,
-            &mut sink,
-            &mut render_progress,
-            performance.is_some(),
-        )
-    };
+    let render_pass = run_legacy_render_pass(
+        arguments,
+        input,
+        config,
+        selected_profile,
+        &mut intermediate,
+        &mut render_progress,
+        performance.is_some(),
+    );
     render_progress.finish();
     let render_pass = render_pass.map_err(|error| {
         io::Error::new(
@@ -2603,14 +2608,27 @@ fn render_joc_with_peak_normalization(
             overwrite_authorized,
         )?;
     }
-    let peak_dbfs = if peak == 0.0 {
-        f64::NEG_INFINITY
-    } else {
-        20.0 * peak.log10()
-    };
+    println!("{}", render_pass.diagnostics);
+    print_peak_normalization(
+        normalization,
+        peak,
+        gain,
+        render_elapsed,
+        postprocess_elapsed,
+    );
+    Ok(())
+}
+
+fn print_peak_normalization(
+    normalization: joc_render::PeakNormalization,
+    peak: f64,
+    gain: f64,
+    render_elapsed: std::time::Duration,
+    postprocess_elapsed: std::time::Duration,
+) {
+    let peak_dbfs = 20.0 * peak.log10();
     println!(
-        "{}\npost-render sample-peak normalization:\ntarget: {:.3} dBFS\nmeasured pre-normalization peak: {:.3} dBFS\ngain: {:.9}\nanalysis/render/postprocess timing: render={:.3}s postprocess={:.3}s total={:.3}s",
-        render_pass.diagnostics,
+        "post-render sample-peak normalization:\ntarget: {:.3} dBFS\nmeasured pre-normalization peak: {:.3} dBFS\ngain: {:.9}\nanalysis/render/postprocess timing: render={:.3}s postprocess={:.3}s total={:.3}s",
         normalization.target_dbfs(),
         peak_dbfs,
         gain,
@@ -2618,13 +2636,44 @@ fn render_joc_with_peak_normalization(
         postprocess_elapsed.as_secs_f64(),
         (render_elapsed + postprocess_elapsed).as_secs_f64(),
     );
-    Ok(())
+}
+
+fn use_embedded_render_session(
+    arguments: &RenderJocArgs,
+    point_panning: Option<&std::ffi::OsStr>,
+) -> Result<bool, &'static str> {
+    let diagnostic_renderer = arguments.topology.is_some()
+        || arguments.diagnostic_contribution != SpatialContributionMode::Full;
+    if arguments.binaural {
+        return Ok(!diagnostic_renderer
+            && arguments.performance_report.is_none()
+            && arguments.normalize_peak.is_none()
+            && arguments.binaural_backend == joc_render::BinauralBackend::Direct);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if arguments.performance_report.is_some() {
+        return if point_panning == Some(std::ffi::OsStr::new("objects")) {
+            Err("Speaker session performance reports require a native build.")
+        } else {
+            Ok(false)
+        };
+    }
+    if diagnostic_renderer && point_panning == Some(std::ffi::OsStr::new("objects")) {
+        return Err(
+            "OPENJOC_POINT_PANNING=objects requires the speaker session. Clear it to use --topology or an isolated --diagnostic-contribution.",
+        );
+    }
+    Ok(!diagnostic_renderer)
 }
 
 fn render_joc(
     arguments: &RenderJocArgs,
     terminal: TerminalCapabilities,
 ) -> Result<(), Box<dyn Error>> {
+    let embedded = use_embedded_render_session(
+        arguments,
+        std::env::var_os("OPENJOC_POINT_PANNING").as_deref(),
+    )?;
     let overwrite_authorized = render_joc_preflight(arguments, terminal)?;
     let mut performance = arguments
         .performance_report
@@ -2635,6 +2684,15 @@ fn render_joc(
     if let Some(report) = performance.as_mut() {
         report.input_container += input_start.elapsed();
     }
+    if embedded {
+        return render_joc_with_embedded_session(
+            arguments,
+            &input,
+            overwrite_authorized,
+            terminal,
+            performance,
+        );
+    }
     if arguments.normalize_peak.is_some() {
         return render_joc_with_peak_normalization(
             arguments,
@@ -2642,13 +2700,6 @@ fn render_joc(
             overwrite_authorized,
             terminal,
         );
-    }
-    if arguments.topology.is_none()
-        && arguments.performance_report.is_none()
-        && arguments.diagnostic_contribution == SpatialContributionMode::Full
-        && arguments.binaural_backend == joc_render::BinauralBackend::Direct
-    {
-        return render_joc_with_embedded_session(arguments, &input, overwrite_authorized, terminal);
     }
     let config = PayloadDecoderConfig {
         reference_screen: None,
@@ -2942,22 +2993,27 @@ fn render_joc(
     }
 }
 
-/// File/container and output-writer wrapper around the headless public
-/// session. Topology sidecars, profiling, and partitioned binaural backend
-/// selection stay on the legacy CLI path until their adapter contracts are
-/// moved separately.
+/// Streams an input file through the public rendering session into WAV or CAF.
 fn render_joc_with_embedded_session(
     arguments: &RenderJocArgs,
     input: &render_input::RenderInput,
     overwrite_authorized: bool,
     terminal: TerminalCapabilities,
+    mut performance: Option<performance::RenderPerformance>,
 ) -> Result<(), Box<dyn Error>> {
     let decode_config = PayloadDecoderConfig {
         reference_screen: None,
         oamd: OamdDecoderConfig::with_trim_configuration_count(arguments.trim_configuration_count),
     };
+    let profile_start = std::time::Instant::now();
     let (timing, selected_profile) =
         input.preflight(decode_config, arguments.validation_profile)?;
+    if let Some(report) = &mut performance {
+        report.profile_validation = profile_start.elapsed();
+        report.processed_access_units = timing.access_units;
+        report.total_audio_samples = timing.samples;
+        report.sample_rate_hz = Some(timing.sample_rate);
+    }
     let render_mode = if arguments.binaural {
         ApiRenderMode::Binaural
     } else if arguments.speaker_layout_definition.is_none() && arguments.layout == "2.0" {
@@ -2987,6 +3043,14 @@ fn render_joc_with_embedded_session(
         },
     };
     let validation_profile = match arguments.validation_profile {
+        // Whole-file preflight can select compatibility for a later AU.
+        // Configure it from the first AU so the session keeps one profile.
+        ValidationProfileRequest::Auto
+            if !arguments.binaural
+                && selected_profile == JocValidationProfile::ObservedVendorCompat =>
+        {
+            ApiValidationProfile::ObservedVendorCompat
+        }
         ValidationProfileRequest::Auto => ApiValidationProfile::Auto,
         ValidationProfileRequest::EtsiStrict => ApiValidationProfile::EtsiStrict,
         ValidationProfileRequest::ObservedVendorCompat => {
@@ -3025,8 +3089,12 @@ fn render_joc_with_embedded_session(
         oamd: OamdDecoderConfig::with_trim_configuration_count(arguments.trim_configuration_count),
         binaural,
     };
-    let config_fingerprint = config.effective_config_fingerprint();
     let mut session = OpenJocSession::new(config)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if performance.is_some() {
+        performance::enable_session_timing(&mut session);
+    }
+    let config_fingerprint = session.effective_config_fingerprint();
     let semantic_layout = if arguments.binaural {
         None
     } else if let Some(layout) = &arguments.speaker_layout_definition {
@@ -3072,6 +3140,18 @@ fn render_joc_with_embedded_session(
         terminal.width,
     );
     let result = (|| -> Result<(), Box<dyn Error>> {
+        let mut normalization_spool = arguments
+            .normalize_peak
+            .map(|policy| {
+                joc_render::PcmIntermediateWriter::new(&arguments.output)
+                    .map(|writer| (policy, writer))
+            })
+            .transpose()?;
+        let sink: &mut dyn PcmBlockSink = match &mut normalization_spool {
+            Some((_, writer)) => writer,
+            None => &mut output,
+        };
+        let render_started = std::time::Instant::now();
         let mut units = openjoc_container::RawEac3AccessUnitReader::new(
             input.open()?,
             openjoc_eac3::MAX_SYNCFRAME_BYTES,
@@ -3082,17 +3162,23 @@ fn render_joc_with_embedded_session(
             .next_access_unit()
             .map_err(|error| eac3_decode::rebase_frame_error(error.into(), frame_offset))?
         {
+            #[cfg(not(target_arch = "wasm32"))]
+            let frame_start = performance.as_ref().map(|_| std::time::Instant::now());
             let status = session.push_packet(OpenJocPacket {
                 data: &au.bytes,
                 pts_samples: None,
                 discontinuity: false,
                 preroll: false,
             })?;
-            write_embedded_session_frames(&mut session, &mut output)?;
+            write_embedded_session_frames(&mut session, sink, performance.as_mut())?;
             if status == OpenJocStatus::OutputPending {
                 return Err("embedded API output backpressure was not drained".into());
             }
-            progress.update(unit_index, output.frames());
+            #[cfg(not(target_arch = "wasm32"))]
+            if let (Some(report), Some(frame_start)) = (&mut performance, frame_start) {
+                report.record_session_push(&mut session, unit_index, frame_start.elapsed());
+            }
+            progress.update(unit_index, sink.frames());
             unit_index = unit_index
                 .checked_add(1)
                 .ok_or("access-unit index overflow")?;
@@ -3108,10 +3194,40 @@ fn render_joc_with_embedded_session(
                 .ok_or("frame index overflow")?;
         }
         let _ = session.drain()?;
-        write_embedded_session_frames(&mut session, &mut output)?;
+        write_embedded_session_frames(&mut session, sink, performance.as_mut())?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(report) = &mut performance {
+            report.record_session_render(&mut session);
+        }
+        let render_elapsed = render_started.elapsed();
+        let normalization = if let Some((policy, writer)) = normalization_spool {
+            let peak = writer.peak();
+            let gain = policy.gain_for_peak(peak)?;
+            let mut reader = writer.finish()?;
+            let postprocess_started = std::time::Instant::now();
+            write_peak_normalized_blocks(&mut reader, &mut output, gain)?;
+            let postprocess_elapsed = postprocess_started.elapsed();
+            if let Some(report) = &mut performance {
+                report.output_conversion_file_write += postprocess_elapsed;
+            }
+            Some((policy, peak, gain, postprocess_elapsed))
+        } else {
+            None
+        };
         let output_frames = output.frames();
         output.finish()?;
         progress.finish();
+        if let (Some(report), Some(path)) = (&mut performance, &arguments.performance_report) {
+            report.complete_output(output_frames, &arguments.output, &progress)?;
+            performance::write_report(
+                path,
+                report,
+                &arguments.layout,
+                selected_profile,
+                arguments.output_format,
+                overwrite_authorized,
+            )?;
+        }
         let (selected_layout, output_layout, channel_count, lfe_index, lfe_count, channel_order) =
             if arguments.binaural {
                 (
@@ -3139,7 +3255,7 @@ fn render_joc_with_embedded_session(
                     layout.labels.join(", "),
                 )
             };
-        let presentation = joc_render::RenderSummaryPresentation {
+        let mut presentation = joc_render::RenderSummaryPresentation {
             requested_layout: arguments.layout.clone(),
             selected_layout,
             output_layout,
@@ -3174,7 +3290,20 @@ fn render_joc_with_embedded_session(
                 format!("effective config SHA-256: {config_fingerprint}"),
             ],
         };
+        if !arguments.binaural {
+            let panning = if session.renders_decoded_objects() {
+                "decoded objects at OAMD positions"
+            } else {
+                "compatibility renderer"
+            };
+            presentation
+                .extra
+                .push(format!("speaker panning: {panning} (last rendered frame)"));
+        }
         println!("{}", joc_render::format_render_summary(&presentation));
+        if let Some((policy, peak, gain, postprocess_elapsed)) = normalization {
+            print_peak_normalization(policy, peak, gain, render_elapsed, postprocess_elapsed);
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -3186,8 +3315,10 @@ fn render_joc_with_embedded_session(
 
 fn write_embedded_session_frames(
     session: &mut OpenJocSession,
-    output: &mut joc_render::JocPcmOutput,
+    output: &mut dyn PcmBlockSink,
+    performance: Option<&mut performance::RenderPerformance>,
 ) -> Result<(), Box<dyn Error>> {
+    let write_start = performance.as_ref().map(|_| std::time::Instant::now());
     while let Some(frame) = session.receive_frame() {
         let channels = (0..frame.channel_count)
             .map(|channel| {
@@ -3198,10 +3329,13 @@ fn write_embedded_session_frames(
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        output.write_block(&joc_render::RenderedBlock {
+        output.consume(&joc_render::RenderedBlock {
             sample_rate: frame.sample_rate,
             channels,
         })?;
+    }
+    if let (Some(report), Some(write_start)) = (performance, write_start) {
+        report.output_conversion_file_write += write_start.elapsed();
     }
     Ok(())
 }
@@ -5144,7 +5278,7 @@ mod profile_name_tests {
         DialnormMode, OverwriteDecision, SpatialContributionMode, TerminalCapabilities,
         ValidationProfileRequest, decide_overwrite, overwrite_answer_is_affirmative,
         parse_render_joc, parse_validation_profile, planned_render_outputs, render_joc_preflight,
-        should_prompt_for_overwrite,
+        should_prompt_for_overwrite, use_embedded_render_session,
     };
     use crate::joc_render;
     use std::{
@@ -5416,6 +5550,84 @@ mod profile_name_tests {
             "out.wav".to_owned(),
         ];
         assert_eq!(parse_render_joc(&physical).unwrap().layout, "2.0");
+    }
+
+    #[test]
+    fn speaker_normalization_and_profiling_use_the_same_session_as_plain_output() {
+        let args = ["input.ec3", "--layout", "2.0", "--output", "out.wav"];
+        for extra in [
+            &[][..],
+            &["--normalize-peak", "-10"],
+            &["--performance-report", "report.json"],
+            &[
+                "--normalize-peak",
+                "-10",
+                "--performance-report",
+                "report.json",
+            ],
+        ] {
+            let options = args
+                .iter()
+                .chain(extra)
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>();
+            let arguments = parse_render_joc(&options).unwrap();
+            for mode in [
+                None,
+                Some("objects".as_ref()),
+                Some("legacy".as_ref()),
+                Some("phase".as_ref()),
+            ] {
+                assert!(use_embedded_render_session(&arguments, mode).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_diagnostics_select_the_diagnostic_renderer() {
+        for (flag, value) in [
+            ("--topology", "topology.json"),
+            ("--diagnostic-contribution", "base-only"),
+            ("--diagnostic-contribution", "reconstruction-only"),
+        ] {
+            let options = [
+                "input.ec3",
+                "--layout",
+                "5.1",
+                "--output",
+                "out.wav",
+                flag,
+                value,
+            ]
+            .map(str::to_owned);
+            let arguments = parse_render_joc(&options).unwrap();
+            assert!(!use_embedded_render_session(&arguments, None).unwrap());
+            assert!(use_embedded_render_session(&arguments, Some("objects".as_ref())).is_err());
+        }
+    }
+
+    #[test]
+    fn binaural_normalization_and_profiling_keep_the_binaural_render_path() {
+        for extra in [
+            &[][..],
+            &["--normalize-peak", "-10"],
+            &["--performance-report", "report.json"],
+            &["--backend", "partitioned"],
+        ] {
+            let args = ["input.ec3", "--binaural", "--output", "out.wav"];
+            let options = args
+                .iter()
+                .chain(extra)
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>();
+            let arguments = parse_render_joc(&options).unwrap();
+            for mode in [None, Some("objects".as_ref()), Some("phase".as_ref())] {
+                assert_eq!(
+                    use_embedded_render_session(&arguments, mode).unwrap(),
+                    extra.is_empty()
+                );
+            }
+        }
     }
 
     #[test]

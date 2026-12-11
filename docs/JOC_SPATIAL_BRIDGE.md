@@ -82,15 +82,14 @@ The bridge implements the supported ordinary release domain:
 
 The descriptor's raw warp-3 field is preserved as opaque data and is never
 used as a projection input. Its public semantic meaning remains unresolved.
-The bridge does not make authored-object or renderer semantics production-
-resolved, does not claim an official spatial oracle, and does not admit a
-vendor-fidelity result. Its state is independent of the scoped decoded-object
-binding used by reconstructed ADM export.
-The current `render-joc` command composes this function with automatic
-decoded JOC/OAMD bridge-control assembly for experimental speaker output. A
-complete topology sidecar remains an optional explicit override/test input.
-unsupported/default branches, unadmitted preprocessing, and malformed-recovery
-semantics are outside this implementation. The admitted Region/Zone subset is
+Authored-object semantics and vendor-renderer fidelity require independent
+validation.
+The bridge tracks projection state separately from the carrier-local
+decoded-object binding used by physical speaker panning and reconstructed
+ADM export. The `render-joc` speaker session derives bridge control from
+decoded JOC/OAMD metadata. A complete topology sidecar selects the diagnostic
+renderer for an explicit override. Unsupported branches, preprocessing, and
+malformed-input recovery remain outside the declared scope. The admitted Region/Zone subset is
 limited to the six named horizontal states and ordinary Top-Bottom inclusion or
 exclusion on validated one- or two-plane layouts. On those admitted topologies,
 non-default Region and ordinary nonzero Extent compose through the selected
@@ -136,9 +135,9 @@ OpenJOC's primary product path is E-AC-3 JOC input, not WAV scene input:
 E-AC-3 JOC
     ↓
 decoder Base + ReconstructionBasis + OAMD
-    ├── exact clean decoded-object gate
-    │       ↓
-    │   reconstructed dynamic ADM Objects
+    ├── supported JOC row and OAMD position binding
+    │       ├── physical speaker panning on the target geometry
+    │       └── reconstructed ADM Objects (exact export profile)
     │
     └── JOC spatial reconstruction operator T(t)   ← resolved in scope
             ↓
@@ -147,9 +146,9 @@ decoder Base + ReconstructionBasis + OAMD
         speaker or binaural PCM
 ```
 
-The upper branch binds decoded carrier objects for reconstructed ADM only.
-The lower branch resolves `T(t)` only inside the declared scope recorded below,
-and it never identifies authored Objects or source stems.
+Speaker panning and ADM export each check their supported bindings. The lower
+branch resolves `T(t)` inside the legacy Flat7 presentation scope below.
+These bindings describe audio reconstructed from the carrier.
 
 ## Resolved operator scope
 
@@ -161,9 +160,9 @@ state: resolved
 scope: flat7_legacy_carrier_point_presentation
 ```
 
-Admission is by metadata form and speaker layout, not by profile index: any JOC
-stream that carries one point update per lane is rendered by the same engine,
-with the base delay taken from that frame own filterbank timing. The verified
+The legacy Flat7 point presentation admits streams by metadata form and speaker
+layout. It uses one point update per lane and takes the base delay from the
+frame's filterbank timing. The verified
 scope below covers a legacy AC-3 / E-AC-3 Flat7 carrier pair whose OAMD carries
 one point update per lane sharing a single ramp, with zero divergence, zero
 object size, no channel lock, and 0 dB trim. Inside it the reconstruction and
@@ -178,50 +177,55 @@ the following point presentation reproduce the conformance fixture set exactly:
 | 9.1 / 9.1.4 | bed matches fixtures, wide and upper layers exactly silent, 10 / 14 channels |
 | 5.1.4 | reduced bed with the rear row folded into the side pair, matches fixtures, 10 channels |
 
-### Phase-signaled streams
+### Object panning for physical speakers
 
-A `5.X` (`downmix_index == 3`) stream renders its surround rows from the
-quadrature component of the same objects. The decoder synthesizes that row set
-by rotating the reconstruction subbands by -j, and the point renderer
-accumulates a direct and a quadrature weight on every output channel.
+The default physical speaker renderer uses object panning when the decoder
+binds reconstructed JOC rows to dynamic OAMD positions. The binding comes
+from either the supported decoded JOC/OAMD object profile or the supported
+Flat7 form with a leading LFE and fifteen point lanes. The renderer aligns
+the rows with their OAMD events and sums each full-band row once. On
+2.0 the center between FL and FR is a phantom center with equal-power gains.
+On layouts with height speakers the object's elevation participates in
+projection. The separate RcLfe plane goes to the LFE output or, in stereo,
+to both channels with the stream's selected LFE downmix coefficient.
 
-The weighting is fitted from the conformance fixtures. It reproduces those
-streams far better than bed-plane placement (surround 0.72 to 0.83 against
--0.70 to 0.38), but it fixes one object-lane-to-speaker map, so it is opt-in.
-On the stream it was fitted for the channel levels agree with the core; on a
-different phase-signaled music stream it left the front right and centre
-channels 8 to 10 dB below the core and raised the surround pair by 3 to 4 dB,
-while bed-plane placement stayed within 0.2 dB of the core on every channel.
-`OPENJOC_POINT_PANNING=phase` selects the profile, and
-`OPENJOC_POINT_SCALE_FRONT` and `OPENJOC_POINT_SCALE_SURROUND` override its
-calibrated 2.0 and 2.25. On the
-fixtures the front channels and the LFE plane are reproduced to 0.995-1.000,
-and a second, later passage scores the same without retuning, so the weighting
-is not tied to one passage. The surround channels stay at 0.69-0.78 because the
-fixture's quadrature path carries a frequency-dependent phase that a single
--90 degree rotation does not reproduce. After global alignment the residual
-lag is exactly zero on every channel, so the gap is not a delay; a pure
-90 degree quadrature fits the fixtures better (mean R2 0.91) than a
-first-order allpass (0.53), so the remaining error sits in the calibration
-between the fitted weighting and the renderer rather than in the physics.
-With both planes calibrated the fixture levels are matched on every channel
-(front 0.9956-0.9977, LFE 1.0000, surround 0.70-0.80) and the surround
-correlation stays at 0.85 to 0.90. Closing that last part is now fitted
-against the renderer's own quadrature plane, which the streaming decode dumps
-as `diagnostics/quadrature_rows/` beside the reconstruction rows. That fit
-scores 0.9956 to 0.9977 on the front channels, 1.0000 on the LFE and 0.72 to
-0.83 on the surround channels. Fitting the same weighting separately on four
-4.5-second windows moves the surround score by at most 0.05, so the weighting
-is effectively static and a time-varying map is not what limits it; the
-remaining error is consistent with the linked limiter responding to slightly
-different peak trajectories. The default panning therefore remains the
-bed-plane placement.
+Other supported material uses the compatibility renderer. Set
+`OPENJOC_POINT_PANNING=objects` to require object panning and report the
+frame index if a binding is unavailable. Set `OPENJOC_POINT_PANNING=legacy`
+to select the previous speaker renderer, including its causal Flat7 point
+presentation where applicable. Binaural output uses the virtual-speaker
+and HRTF path.
 
-### Rendering policy for reduced beds
+An object-panned render uses the reconstruction timeline and adds 32 PCM
+frames at end of stream to drain the linked limiter's lookahead. The native
+CLI uses the same speaker session for ordinary renders, peak normalization,
+and performance reports. Its summary labels the panning of the last
+rendered frame. The fixture comparisons above apply to the legacy Flat7
+presentation.
 
-OpenJOC is a decoder, and it renders objects for every layout it can address.
-A layout without a rear pair keeps the same point engine and folds the rear
-row into the side pair at unity gain. Two consequences are deliberate:
+Four channel-routing probes covered 7.1.4 and 9.1.6 with JOC downmix indices
+3 and 4. In all 56 channel checks, the intended speaker received at least
+99.71% of the output energy. All four default renders matched the previous
+explicit `objects` renders sample for sample.
+
+### Phase-matrix experiment
+
+`OPENJOC_POINT_PANNING=phase` selects the fitted matrix for index 3 streams.
+It applies fixed speaker weights to each numbered reconstruction row and its
+quadrature plane. The quadrature filter carries its synthesis history between
+access units. `OPENJOC_POINT_SCALE_FRONT` and `OPENJOC_POINT_SCALE_SURROUND`
+scale the matrix, with defaults of 2.0 and 2.25.
+
+The fitted coefficients describe one stream's assignment of signals to rows.
+In a six-second excerpt of another track, the original fitted renderer put the
+left channel 8.75 dB above the right, compared with 0.30 dB for a stereo render
+of the source ADM. Position-based object panning measured 0.36 dB on the same
+excerpt. Select `legacy` to reproduce bed-plane placement for this presentation.
+
+### Legacy point presentation on reduced beds
+
+The legacy point renderer folds the rear row into the side pair at unity
+gain when the layout has no rear speakers.
 
 - `5.1.4` matches the conformance fixture set exactly, because the reference
   also renders objects for that bed.

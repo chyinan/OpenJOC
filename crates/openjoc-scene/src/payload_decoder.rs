@@ -336,23 +336,18 @@ impl PayloadDecoder {
             decoded.reconstruction_basis.rows.len(),
             &layout,
         );
-        let candidate_binding = input
+        let decoded_joc_binding = input
             .base_lfe_pcm
-            .and_then(|_| admit_decoded_joc_binding(&binding_facts).ok());
-        let candidate_profile = candidate_binding
-            .as_ref()
-            .map(DecodedJocBindingProfile::codec_profile);
-        let profile_unchanged = self
-            .binding_profile
-            .is_none_or(|expected| Some(expected) == candidate_profile);
-        let next_binding_admitted =
-            self.binding_admitted && candidate_binding.is_some() && profile_unchanged;
-        let next_binding_profile = if self.binding_profile.is_none() && next_binding_admitted {
-            candidate_profile
-        } else {
-            self.binding_profile
-        };
-        let decoded_joc_binding = next_binding_admitted.then_some(candidate_binding).flatten();
+            .and_then(|_| admit_decoded_joc_binding(&binding_facts).ok())
+            .filter(|binding| {
+                // Streaming playback starts a new binding history with the JOC
+                // decoder epoch. Captured scenes certify the entire programme.
+                (self.streaming && decoded.state_reset)
+                    || (self.binding_admitted
+                        && self
+                            .binding_profile
+                            .is_none_or(|expected| expected == binding.codec_profile()))
+            });
         let mut reconstruction_timing = next_joc.take_reconstruction_timing();
         reconstruction_timing.payload_parsing += payload_parsing;
         self.last_reconstruction_timing = reconstruction_timing;
@@ -406,8 +401,10 @@ impl PayloadDecoder {
         self.sample_rate = Some(input.sample_rate);
         self.next_frame_index = next_frame_index;
         self.next_sample = sample_range_end;
-        self.binding_profile = next_binding_profile;
-        self.binding_admitted = next_binding_admitted;
+        self.binding_profile = decoded_joc_binding
+            .as_ref()
+            .map(DecodedJocBindingProfile::codec_profile);
+        self.binding_admitted = decoded_joc_binding.is_some();
         Ok(DecodedPayloadFrame {
             frame_index: input.frame_index,
             sample_rate: input.sample_rate,

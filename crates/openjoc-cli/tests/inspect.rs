@@ -345,6 +345,10 @@ fn one_object_joc_with_huffman_value(value: u16) -> Vec<u8> {
 }
 
 fn five_channel_audio_frame(emdf: &[u8]) -> Vec<u8> {
+    audio_frame_with_metadata(emdf, 1, false)
+}
+
+fn audio_frame_with_metadata(emdf: &[u8], complexity: u8, base_lfe: bool) -> Vec<u8> {
     let size = 4096;
     let mut bits = Bits::default();
     for (value, width) in [
@@ -355,7 +359,7 @@ fn five_channel_audio_frame(emdf: &[u8]) -> Vec<u8> {
         (0, 2), // 48 kHz
         (3, 2), // six blocks
         (7, 3), // 3/2: five full-bandwidth channels
-        (0, 1), // no LFE
+        (u64::from(base_lfe), 1),
         (16, 5),
         (31, 5),
         (0, 1),    // no compression metadata
@@ -364,7 +368,7 @@ fn five_channel_audio_frame(emdf: &[u8]) -> Vec<u8> {
         (1, 1),    // addbsi exists
         (1, 6),    // two addbsi bytes
         (0x01, 8), // JOC extension flag
-        (1, 8),    // complexity index: one object
+        (u64::from(complexity), 8),
     ] {
         bits.push(value, width);
     }
@@ -382,6 +386,9 @@ fn five_channel_audio_frame(emdf: &[u8]) -> Vec<u8> {
         for _ in 0..5 {
             bits.push(u64::from(block == 0), 2); // D15, then reuse
         }
+    }
+    if base_lfe {
+        bits.push(0b100000, 6); // LFE exponents in block zero, then reuse
     }
     for _ in 0..5 {
         bits.push(0, 5); // converter exponent strategy
@@ -403,6 +410,11 @@ fn five_channel_audio_frame(emdf: &[u8]) -> Vec<u8> {
             bits.push(62, 7); // zero D15 exponent deltas
         }
         bits.push(0, 2); // gain range
+    }
+    if base_lfe {
+        bits.push(0, 4);
+        bits.push(62, 7);
+        bits.push(62, 7);
     }
     bits.push(0, 1); // converter SNR offset absent
 
@@ -449,6 +461,100 @@ fn synthetic_joc_compressed_input() -> Vec<u8> {
     (0..8)
         .flat_map(|_| five_channel_audio_frame(&emdf))
         .collect()
+}
+
+#[test]
+fn normalized_speaker_output_scales_the_default_object_render_by_one_linked_gain() {
+    let root = std::env::temp_dir().join(format!("openjoc-speaker-level-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let input = root.join("positioned.ec3");
+    // Two OAMD slots (base LFE, then one dynamic object) bind the single JOC row.
+    let mut prefix = Vec::new();
+    for (value, width) in [(0, 2), (1, 5), (1, 1), (1, 1), (0, 1), (1, 4)] {
+        push(&mut prefix, value, width);
+    }
+    let mut element = vec![false]; // discard_unknown
+    for (value, width) in [
+        (0, 2 + 3 + 6 + 2),
+        (1, 1), // update at sample zero, no ramp or reserved data
+        (1, 1),
+        (0, 1), // inactive LFE, no additional data
+        (0, 1),
+        (0, 2),
+        (1, 1), // active object, unity gain, default priority
+        (16, 6),
+        (31, 6),
+        (1, 1),
+        (12, 4),                        // absolute X, Y and positive Z
+        (0, 1 + 3 + 1 + 2 + 1 + 1 + 1), // inside room, point source, no extra data
+    ] {
+        push(&mut element, value, width);
+    }
+    push_element(&mut prefix, 1, 8, &element);
+    let metadata = joc_emdf(&pack(prefix), &one_object_joc());
+    fs::write(&input, audio_frame_with_metadata(&metadata, 2, true)).unwrap();
+    let render = |label: &str, explicit_objects: bool, normalize: bool| {
+        let output = root.join(format!("{label}.wav"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_openjoc"));
+        command
+            .env_remove("OPENJOC_POINT_PANNING")
+            .arg("render-joc")
+            .arg(&input)
+            .args([
+                "--layout",
+                "7.1.4",
+                "--output-format",
+                "f64",
+                "--no-progress",
+                "--overwrite",
+                "-o",
+            ])
+            .arg(&output);
+        if explicit_objects {
+            command.env("OPENJOC_POINT_PANNING", "objects");
+            command
+                .arg("--performance-report")
+                .arg(root.join("timing.json"));
+        }
+        if normalize {
+            command.args(["--normalize-peak", "-10"]);
+        }
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&result.stdout)
+                .contains("speaker panning: decoded objects at OAMD positions")
+        );
+        fs::read(output).unwrap()
+    };
+    let plain = decode(&render("plain", false, false)).unwrap();
+    let normalized = render("normalized", false, true);
+    assert!(
+        normalized == render("explicit-profiled", true, true),
+        "explicit object panning with timing must preserve the complete normalized file"
+    );
+    let normalized = decode(&normalized).unwrap();
+    let peak = plain
+        .channels
+        .iter()
+        .flatten()
+        .copied()
+        .map(f64::abs)
+        .fold(0.0, f64::max);
+    assert!(peak > 0.0);
+    let gain = 10.0_f64.powf(-10.0 / 20.0) / peak;
+    assert_eq!(normalized.channels.len(), plain.channels.len());
+    for (actual, original) in normalized.channels.iter().zip(&plain.channels) {
+        assert_eq!(actual.len(), original.len());
+        for (&actual_sample, &original_sample) in actual.iter().zip(original) {
+            assert_eq!(actual_sample, original_sample * gain);
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

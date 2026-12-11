@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+use openjoc_api::OpenJocSession;
 use openjoc_eac3::Eac3DecodeStageTiming;
 use openjoc_joc::ReconstructionStageTiming;
 use serde::Serialize;
@@ -9,6 +11,12 @@ use std::{
 };
 
 pub(crate) const PERFORMANCE_REPORT_SCHEMA: &str = "openjoc.joc-render-performance.v1";
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn enable_session_timing(session: &mut OpenJocSession) {
+    session.enable_decode_stage_timing();
+    session.enable_render_stage_timing();
+}
 
 #[derive(Debug)]
 pub(crate) struct DecodeStageTiming {
@@ -27,6 +35,17 @@ pub(crate) struct Eac3SlowFrameTiming {
     frame_index: usize,
     duration: Duration,
     stages: Eac3DecodeStageTiming,
+}
+
+fn record_eac3_frame_distribution(
+    durations: &mut Vec<Duration>,
+    slowest: &mut Vec<Eac3SlowFrameTiming>,
+    frame: Eac3SlowFrameTiming,
+) {
+    durations.push(frame.duration);
+    slowest.push(frame);
+    slowest.sort_by_key(|frame| std::cmp::Reverse(frame.duration));
+    slowest.truncate(16);
 }
 
 impl DecodeStageTiming {
@@ -53,15 +72,15 @@ impl DecodeStageTiming {
         if !self.collect_frame_times {
             return;
         }
-        self.eac3_frame_times.push(duration);
-        self.slowest_eac3_frames.push(Eac3SlowFrameTiming {
-            frame_index,
-            duration,
-            stages,
-        });
-        self.slowest_eac3_frames
-            .sort_by_key(|frame| std::cmp::Reverse(frame.duration));
-        self.slowest_eac3_frames.truncate(16);
+        record_eac3_frame_distribution(
+            &mut self.eac3_frame_times,
+            &mut self.slowest_eac3_frames,
+            Eac3SlowFrameTiming {
+                frame_index,
+                duration,
+                stages,
+            },
+        );
     }
 }
 
@@ -157,6 +176,15 @@ impl RenderPerformance {
     ) -> io::Result<()> {
         self.merge_decode(decode);
         self.merge_render(render);
+        self.complete_output(output_frames, output_path, progress)
+    }
+
+    pub(crate) fn complete_output(
+        &mut self,
+        output_frames: u64,
+        output_path: &Path,
+        progress: &crate::progress::ProgressReporter,
+    ) -> io::Result<()> {
         self.output_frames = output_frames;
         self.output_bytes = fs::metadata(output_path)?.len();
         self.progress_enabled = progress.enabled();
@@ -182,6 +210,44 @@ impl RenderPerformance {
         self.binaural_render += timing.binaural_render;
         self.output_conversion_file_write += timing.output_conversion_file_write;
         self.rendered_frames += timing.rendered_frames;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn record_session_push(
+        &mut self,
+        session: &mut OpenJocSession,
+        frame_index: usize,
+        elapsed: Duration,
+    ) {
+        self.frame_times.push(elapsed);
+        self.rendered_frames += 1;
+        if let Some(decode) = session.take_decode_stage_timing() {
+            self.eac3_decode += decode.eac3_decode;
+            self.joc_reconstruction += decode.joc_reconstruction;
+            self.reconstruction_stages
+                .add_assign(&decode.reconstruction_stages);
+            self.eac3_stages.add_assign(&decode.eac3_stages);
+            record_eac3_frame_distribution(
+                &mut self.eac3_frame_times,
+                &mut self.slowest_eac3_frames,
+                Eac3SlowFrameTiming {
+                    frame_index,
+                    duration: decode.eac3_decode,
+                    stages: decode.eac3_stages,
+                },
+            );
+        }
+        self.record_session_render(session);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn record_session_render(&mut self, session: &mut OpenJocSession) {
+        if let Some(render) = session.take_render_stage_timing() {
+            self.bridge_control_assembly += render.bridge_control_assembly;
+            self.spatial_bridge_render += render.spatial_bridge_render;
+            self.binaural_render += render.binaural_render;
+            self.output_conversion_file_write += render.pcm_conversion;
+        }
     }
 }
 

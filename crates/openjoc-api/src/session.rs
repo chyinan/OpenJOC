@@ -277,6 +277,12 @@ impl OpenJocSession {
         self.speaker.spatial_operator_state()
     }
 
+    /// Whether the most recent rendered speaker frame used bound JOC rows at their OAMD positions.
+    #[must_use]
+    pub fn renders_decoded_objects(&self) -> bool {
+        self.speaker.render_decoded_objects
+    }
+
     /// Returns the known decoder, reconstruction, and added HRIR conversion delay.
     #[must_use]
     pub fn latency_samples(&self) -> usize {
@@ -296,6 +302,15 @@ impl OpenJocSession {
     #[must_use]
     pub fn effective_config_descriptor(&self) -> String {
         let mut descriptor = self.config.effective_config_descriptor();
+        if self.speaker.panning_policy == super::speaker::SpeakerPanning::Objects {
+            descriptor.push_str("\npoint_panning=objects");
+        } else if self.speaker.panning_policy == super::speaker::SpeakerPanning::Phase {
+            descriptor.push_str("\npoint_panning=phase");
+        } else if self.speaker.common_profile_stereo_enabled
+            && self.speaker.panning_policy == super::speaker::SpeakerPanning::Legacy
+        {
+            descriptor.push_str("\npoint_panning=legacy");
+        }
         if self
             .binaural
             .as_ref()

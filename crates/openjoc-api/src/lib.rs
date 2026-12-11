@@ -1112,6 +1112,7 @@ struct RenderedBlock {
 #[derive(Clone, Debug)]
 struct PendingRenderFrame {
     frame: DecodedPayloadFrame,
+    object_binding: Option<speaker::ObjectRowBinding>,
     channel_locations: Vec<ChannelLocation>,
     lfe_location: Option<ChannelLocation>,
     downmix: DownmixMetadata,
@@ -1137,6 +1138,8 @@ struct SpeakerRenderer {
     final_linked_gain: Option<FinalLinkedGain>,
     linked_gain_enabled: bool,
     common_profile_stereo_enabled: bool,
+    panning_policy: speaker::SpeakerPanning,
+    render_decoded_objects: bool,
     flat7_point: Option<flat7_speaker::Flat7Speaker>,
     /// Scratch planes reused per access unit so the point presentation does
     /// not allocate the in-phase and quadrature rows for every frame.

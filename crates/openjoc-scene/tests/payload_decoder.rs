@@ -4,6 +4,7 @@ use openjoc_oamd::{
 };
 use openjoc_scene::{
     JocFrameInput, PayloadDecodeError, PayloadDecoder, PayloadDecoderConfig, Position, Position3,
+    SemanticBindingState,
 };
 
 fn push(bits: &mut Vec<bool>, value: u64, width: u8) {
@@ -37,11 +38,15 @@ fn absent_joc_payload(sequence_count: u16) -> Vec<u8> {
 }
 
 fn inactive_oamd_payload() -> Vec<u8> {
+    inactive_oamd_payload_with_lfe(false)
+}
+
+fn inactive_oamd_payload_with_lfe(lfe_present: bool) -> Vec<u8> {
     let mut bits = Vec::new();
     push(&mut bits, 0, 2); // syntax version
-    push(&mut bits, 0, 5); // one object
+    push(&mut bits, u64::from(lfe_present), 5); // one dynamic object plus optional LFE
     push(&mut bits, 1, 1); // dynamic-only
-    push(&mut bits, 0, 1); // no LFE
+    push(&mut bits, u64::from(lfe_present), 1);
     push(&mut bits, 0, 1); // no alternate data
     push(&mut bits, 1, 4); // one element
     push(&mut bits, 1, 4); // object element ID
@@ -53,9 +58,11 @@ fn inactive_oamd_payload() -> Vec<u8> {
     push(&mut bits, 0, 6); // block start zero
     push(&mut bits, 0, 2); // no ramp
     push(&mut bits, 1, 1); // reserved data absent
-    push(&mut bits, 1, 1); // object inactive
-    push(&mut bits, 0, 1); // no additional data
-    push(&mut bits, 0, 7); // zero padding to the declared three-byte window
+    for _ in 0..=usize::from(lfe_present) {
+        push(&mut bits, 1, 1); // object inactive
+        push(&mut bits, 0, 1); // no additional data
+    }
+    push(&mut bits, 0, if lfe_present { 5 } else { 7 }); // pad the three-byte body
     pack(bits)
 }
 
@@ -306,6 +313,76 @@ fn streaming_and_capture_frame_outputs_are_identical() {
             .expect("streaming finish")
             .duration_samples,
         192
+    );
+}
+
+#[test]
+fn streaming_binding_recovers_at_joc_discontinuities_while_capture_is_cumulative() {
+    let oamd = inactive_oamd_payload_with_lfe(true);
+    let downmix = vec![vec![0.0; 64]; 5];
+    let lfe = [0.0; 64];
+    let config = PayloadDecoderConfig {
+        reference_screen: None,
+        oamd: OamdDecoderConfig::default(),
+    };
+    let mut streaming = PayloadDecoder::streaming(config);
+    let mut capture = PayloadDecoder::new(config);
+    let frames = [
+        // Sequence, LFE present, expected JOC reset, expected streaming binding.
+        (0, false, false, false),
+        (1, true, false, false),
+        (0, true, true, true),
+        (1, true, false, true),
+        (8, false, true, false),
+        (9, true, false, false),
+        (14, true, true, true),
+    ];
+    for (index, (sequence, has_lfe, reset, bound)) in frames.into_iter().enumerate() {
+        let joc = absent_joc_payload(sequence);
+        let input = JocFrameInput {
+            sample_rate: 48_000,
+            downmix_pcm: &downmix,
+            base_lfe_pcm: has_lfe.then_some(&lfe),
+            joc_payload: &joc,
+            oamd_payload: &oamd,
+            frame_index: index as u64,
+        };
+        let frame = streaming.decode_frame(input).unwrap();
+        assert_eq!(frame.decoded.state_reset, reset, "frame {index}");
+        assert_eq!(
+            frame.admitted_decoded_joc_binding().is_some(),
+            bound,
+            "frame {index}"
+        );
+
+        // Capture has continuous PCM. Its first frame uses the compatibility
+        // syntax profile, which supplies no independently verified binding.
+        let profile = if index == 0 {
+            OamdParseProfile::ObservedVendorCompat
+        } else {
+            OamdParseProfile::EtsiStrict
+        };
+        capture
+            .decode_frame_with_profile(
+                JocFrameInput {
+                    base_lfe_pcm: Some(&lfe),
+                    ..input
+                },
+                profile,
+                |frame| {
+                    assert!(frame.admitted_decoded_joc_binding().is_none());
+                    Ok::<(), PayloadDecodeError>(())
+                },
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        streaming.finish_streaming().unwrap().frames,
+        frames.len() as u64
+    );
+    assert_eq!(
+        capture.finish().unwrap().semantic_binding,
+        SemanticBindingState::Unresolved
     );
 }
 

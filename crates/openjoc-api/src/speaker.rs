@@ -7,6 +7,40 @@ use super::{
     add_stereo_base_downmix, base_coordinate, flat7_speaker,
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SpeakerPanning {
+    Automatic,
+    Objects,
+    Legacy,
+    Phase,
+}
+
+impl SpeakerPanning {
+    fn for_output(physical_speakers: bool, setting: Option<&std::ffi::OsStr>) -> Self {
+        if flat7_speaker::phase_panning_requested(setting) {
+            return Self::Phase;
+        }
+        if !physical_speakers {
+            return Self::Legacy;
+        }
+        match setting.and_then(std::ffi::OsStr::to_str) {
+            Some("objects") => Self::Objects,
+            Some("legacy" | "bed") => Self::Legacy,
+            _ => Self::Automatic,
+        }
+    }
+
+    fn uses_legacy_presentation(self) -> bool {
+        matches!(self, Self::Legacy | Self::Phase)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ObjectRowBinding {
+    Decoded,
+    Flat7Points,
+}
+
 /// Copies a decoded plane into a reusable buffer and applies the frame's
 /// calibration in place.
 fn load_plane(scratch: &mut Vec<Vec<f64>>, source: &[Vec<f64>], base: &DecodedAccessUnitPcm) {
@@ -24,14 +58,18 @@ impl SpeakerRenderer {
         layout: SpeakerLayout,
         downmix_policy: DownmixPolicy,
         linked_gain_enabled: bool,
-        common_profile_stereo_enabled: bool,
+        physical_speakers: bool,
     ) -> Self {
         let dimensions = layout.spatial().coordinate_dimension_count();
+        let panning_policy = SpeakerPanning::for_output(
+            physical_speakers,
+            std::env::var_os("OPENJOC_POINT_PANNING").as_deref(),
+        );
         Self {
             assembler: BridgeControlAssembler::new_with_base_projection(
                 64,
                 dimensions,
-                !layout.is_stereo(),
+                !layout.is_stereo() && panning_policy != SpeakerPanning::Objects,
             ),
             frame_bridge: JocSpatialFrameBridge,
             bridge: JocSpatialBridge::new(),
@@ -46,7 +84,9 @@ impl SpeakerRenderer {
             downmix_policy,
             final_linked_gain: None,
             linked_gain_enabled,
-            common_profile_stereo_enabled,
+            common_profile_stereo_enabled: physical_speakers,
+            panning_policy,
+            render_decoded_objects: false,
             flat7_point: None,
             flat7_row_scratch: Vec::new(),
             flat7_quadrature_scratch: Vec::new(),
@@ -77,6 +117,13 @@ impl SpeakerRenderer {
         self.layout.semantic_channel_layout()
     }
 
+    fn uses_compatibility_stereo(&self, frame: &DecodedPayloadFrame) -> bool {
+        self.common_profile_stereo_enabled
+            && self.panning_policy != SpeakerPanning::Objects
+            && self.layout.is_stereo()
+            && frame.uses_i0_compatibility_stereo()
+    }
+
     pub(super) fn render_frame_aligned(
         &mut self,
         frame: &DecodedPayloadFrame,
@@ -85,8 +132,14 @@ impl SpeakerRenderer {
     ) -> Result<Vec<RenderedBlock>, OpenJocError> {
         let base = &pcm_planes.joc_input_pcm;
         let mut rendered = Vec::new();
+        if frame.frame_index != self.next_input_frame {
+            return Err(OpenJocError::Render(format!(
+                "expected input frame {}, received {}",
+                self.next_input_frame, frame.frame_index
+            )));
+        }
         if frame.decoded.state_reset {
-            if let Some(tail) = splice_tail {
+            if let Some(tail) = splice_tail.filter(|_| self.flat7_point.is_none()) {
                 let aligned = self.timeline.finish(tail)?;
                 rendered = self.render_aligned_outputs(aligned)?;
             }
@@ -94,6 +147,8 @@ impl SpeakerRenderer {
             self.pending_frames.clear();
             self.assembler.reset();
             self.bridge.reset();
+            self.render_decoded_objects = false;
+            self.flat7_point = None;
             // The in-band splice resets reconstruction and spatial state,
             // not the contiguous output limiter's lookahead.
             if let (None, Some(linked_gain)) = (splice_tail, self.final_linked_gain.as_mut()) {
@@ -104,12 +159,6 @@ impl SpeakerRenderer {
             self.expected_frame = frame.frame_index;
             self.expected_sample = frame.sample_range.start_sample;
         }
-        if frame.frame_index != self.next_input_frame {
-            return Err(OpenJocError::Render(format!(
-                "expected input frame {}, received {}",
-                self.next_input_frame, frame.frame_index
-            )));
-        }
         let base_coordinates = base
             .channel_locations
             .iter()
@@ -117,13 +166,39 @@ impl SpeakerRenderer {
             .map(base_coordinate)
             .collect::<Result<Vec<_>, _>>()?;
         self.timeline.set_flat7_qmf(frame.uses_flat7_qmf())?;
-        if self.flat7_point_applies(frame) {
-            // A stream that already committed to the point presentation must
-            // keep it; a stream that does not carry point metadata is rendered
-            // by the general bridge exactly as before.
-            let event = flat7_speaker::point_event(frame);
-            if let Some(event) = event {
-                let block = self.render_flat7_point_block(frame, base, &event)?;
+        let common_binding = frame.admitted_decoded_joc_binding().is_some();
+        // A causal presentation and the aligned bridge own different clocks.
+        // Once the bridge queues its first AU, keep its timeline until a splice.
+        let can_start_causal = self.base_coordinates.is_none()
+            && (splice_tail.is_none() || self.final_linked_gain.is_none())
+            && flat7_speaker::point_layout(&self.layout).is_some();
+        let flat7_rows = frame.uses_flat7_qmf()
+            && frame.decoded.reconstruction_basis.rows.len() == 15
+            && base.lfe.is_some();
+        let use_legacy = self.panning_policy.uses_legacy_presentation();
+        let point_event = if (flat7_rows || can_start_causal) && (use_legacy || !common_binding) {
+            flat7_speaker::point_event(frame)
+        } else {
+            None
+        };
+        let object_binding = if common_binding {
+            Some(ObjectRowBinding::Decoded)
+        } else if flat7_rows && (point_event.is_some() || self.retains_flat7_points(frame)) {
+            Some(ObjectRowBinding::Flat7Points)
+        } else {
+            None
+        };
+        if self.panning_policy == SpeakerPanning::Objects && object_binding.is_none() {
+            return Err(OpenJocError::Unsupported(format!(
+                "object panning requires a decoded JOC/OAMD object binding or a Flat7 point presentation at frame {}",
+                frame.frame_index
+            )));
+        }
+        if can_start_causal
+            && (use_legacy || object_binding.is_none() || self.flat7_point.is_some())
+        {
+            if let Some(event) = point_event.as_ref() {
+                let block = self.render_flat7_point_block(frame, base, event)?;
                 self.next_input_frame = self.next_input_frame.saturating_add(1);
                 rendered.push(block);
                 return Ok(rendered);
@@ -146,15 +221,15 @@ impl SpeakerRenderer {
         )?;
         self.pending_frames.push_back(PendingRenderFrame {
             frame: frame.clone(),
+            object_binding,
             channel_locations: base.channel_locations.clone(),
             lfe_location: base.lfe_location,
             downmix: base.downmix,
             dialnorm: base.dialnorm,
             dialnorm_segments: base.dialnorm_segments.clone(),
-            compatibility_pcm: (self.common_profile_stereo_enabled
-                && self.layout.is_stereo()
-                && frame.uses_i0_compatibility_stereo())
-            .then(|| pcm_planes.compatibility_pcm.clone()),
+            compatibility_pcm: self
+                .uses_compatibility_stereo(frame)
+                .then(|| pcm_planes.compatibility_pcm.clone()),
         });
         self.next_input_frame = self.next_input_frame.saturating_add(1);
         if let Some(previous) = &self.base_coordinates {
@@ -170,13 +245,17 @@ impl SpeakerRenderer {
         Ok(rendered)
     }
 
-    /// The Flat7 point presentation owns decoding-to-7.1 for the observed
-    /// legacy carrier stream; every other layout keeps the general bridge.
-    fn flat7_point_applies(&self, _frame: &DecodedPayloadFrame) -> bool {
-        // Admitted by the metadata form and the layout, not by a profile
-        // index: any JOC stream carrying one point update per lane is rendered
-        // here, with the delays taken from that frame's own timing.
-        flat7_speaker::point_layout(&self.layout).is_some()
+    /// An AU can hold the previous Flat7 point metadata without repeating it.
+    fn retains_flat7_points(&self, frame: &DecodedPayloadFrame) -> bool {
+        self.pending_frames.back().is_some_and(|previous| {
+            previous.object_binding == Some(ObjectRowBinding::Flat7Points)
+                && previous.frame.programme_layout == frame.programme_layout
+                && !frame
+                    .oamd
+                    .elements
+                    .iter()
+                    .any(|entry| matches!(entry.element, openjoc_oamd::OamdElement::Objects(_)))
+        })
     }
 
     /// Renders one causal Flat7 access unit without the reconstruction
@@ -212,9 +291,13 @@ impl SpeakerRenderer {
             base,
         );
         let latency = self.timeline.active_qmf_latency_samples();
-        let state = self
-            .flat7_point
-            .get_or_insert_with(|| flat7_speaker::Flat7Speaker::new(plan.rows, latency));
+        let state = self.flat7_point.get_or_insert_with(|| {
+            flat7_speaker::Flat7Speaker::new(
+                plan.rows,
+                latency,
+                self.panning_policy == SpeakerPanning::Phase,
+            )
+        });
         // The base plane of this presentation is the carrier input, not a bed
         // to re-add: the reconstruction rows already carry the whole object
         // presentation, and summing the carriers back in double-counts it.
@@ -319,6 +402,7 @@ impl SpeakerRenderer {
                 &aligned_base,
                 pending.compatibility_pcm.as_ref(),
                 aligned_frame.timeline.logical_start_sample,
+                pending.object_binding.is_some(),
             )?);
         }
         Ok(rendered)
@@ -330,6 +414,7 @@ impl SpeakerRenderer {
         base: &DecodedAccessUnitPcm,
         compatibility_pcm: Option<&DecodedAccessUnitPcm>,
         logical_start_sample: u64,
+        object_rows_bound: bool,
     ) -> Result<RenderedBlock, OpenJocError> {
         if frame.sample_range.start_sample != self.expected_sample {
             return Err(OpenJocError::Render(format!(
@@ -348,22 +433,8 @@ impl SpeakerRenderer {
             });
         }
         let stereo = self.layout.is_stereo();
-        let common_profile_stereo =
-            stereo && self.common_profile_stereo_enabled && frame.uses_i0_compatibility_stereo();
+        let common_profile_stereo = self.uses_compatibility_stereo(frame);
         let calibrated_base = base.with_dialnorm_applied();
-        let calibrated_compatibility = if common_profile_stereo {
-            Some(
-                compatibility_pcm
-                    .ok_or_else(|| {
-                        OpenJocError::Render(
-                            "missing admitted I0 compatibility PCM plane".to_owned(),
-                        )
-                    })?
-                    .with_dialnorm_applied(),
-            )
-        } else {
-            None
-        };
         let mut calibrated_frame = frame.clone();
         for row in &mut calibrated_frame.decoded.reconstruction_basis.rows {
             base.apply_dialnorm_to_samples(row);
@@ -393,9 +464,37 @@ impl SpeakerRenderer {
             vec![vec![0.0; sample_count]; self.layout.spatial().active_channel_count()];
         #[cfg(not(target_arch = "wasm32"))]
         let assembly_start = super::decode_timing::start(self.render_timing.enabled);
-        let control = self
-            .assembler
-            .assemble_frame(&calibrated_frame, base_coordinates, None)?;
+        let (control, first_object_quantum) = match self.panning_policy {
+            SpeakerPanning::Automatic => self.assembler.assemble_automatic_speaker_frame(
+                &calibrated_frame,
+                base_coordinates,
+                object_rows_bound,
+            )?,
+            policy => (
+                self.assembler
+                    .assemble_frame(&calibrated_frame, base_coordinates, None)?,
+                (policy == SpeakerPanning::Objects).then_some(0),
+            ),
+        };
+        let object_start = first_object_quantum
+            .and_then(|quantum| usize::try_from(quantum.saturating_mul(32)).ok())
+            .unwrap_or(sample_count);
+        let calibrated_compatibility = if common_profile_stereo && object_start > 0 {
+            Some(
+                compatibility_pcm
+                    .ok_or_else(|| {
+                        OpenJocError::Render(
+                            "missing admitted I0 compatibility PCM plane".to_owned(),
+                        )
+                    })?
+                    .with_dialnorm_applied(),
+            )
+        } else {
+            None
+        };
+        let compatibility_source = calibrated_compatibility
+            .as_ref()
+            .unwrap_or(&calibrated_base);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(elapsed) = super::decode_timing::finish(assembly_start) {
             self.render_timing.bridge_control_assembly = self
@@ -405,7 +504,7 @@ impl SpeakerRenderer {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let spatial_start = super::decode_timing::start(self.render_timing.enabled);
-        let mut boundaries = vec![0_usize, sample_count];
+        let mut boundaries = vec![0_usize, object_start, sample_count];
         for event in &control.events {
             let start = usize::try_from(event.quantum.saturating_mul(32)).unwrap_or(usize::MAX);
             if start < sample_count {
@@ -415,43 +514,36 @@ impl SpeakerRenderer {
         boundaries.sort_unstable();
         boundaries.dedup();
         let zero = vec![0.0; sample_count];
-        let mut coordinates = Vec::with_capacity(coordinate_count);
-        for pcm in bridge_frame.basis.base_full_band_pcm {
-            coordinates.push(if stereo {
-                zero.as_slice()
-            } else {
-                pcm.as_slice()
-            });
-        }
-        coordinates.extend(
-            bridge_frame
-                .basis
-                .reconstruction_basis
-                .rows
-                .iter()
-                .map(|pcm| {
-                    if common_profile_stereo {
-                        zero.as_slice()
-                    } else {
-                        pcm.as_slice()
-                    }
-                }),
-        );
         for window in boundaries.windows(2) {
             let start = window[0];
             let end = window[1];
-            if start == end {
-                continue;
-            }
+            let objects = start >= object_start;
             let event = control.events.iter().find(|event| {
                 usize::try_from(event.quantum.saturating_mul(32)).ok() == Some(start)
             });
             let updates = event.map(|event| event.updates.as_slice());
             let ramp_duration = event.map_or(0, |event| u64::from(event.ramp_duration));
-            let sliced = coordinates
+            let silence = &zero[start..end];
+            let base_planes = bridge_frame.basis.base_full_band_pcm.iter().map(|plane| {
+                if stereo || objects {
+                    silence
+                } else {
+                    &plane[start..end]
+                }
+            });
+            let rows = bridge_frame
+                .basis
+                .reconstruction_basis
+                .rows
                 .iter()
-                .map(|coordinate| &coordinate[start..end])
-                .collect::<Vec<_>>();
+                .map(|row| {
+                    if common_profile_stereo && !objects {
+                        silence
+                    } else {
+                        &row[start..end]
+                    }
+                });
+            let sliced = base_planes.chain(rows).collect::<Vec<_>>();
             let mut outputs = active
                 .iter_mut()
                 .map(|channel| &mut channel[start..end])
@@ -468,16 +560,32 @@ impl SpeakerRenderer {
                 frame.sample_rate,
                 &mut outputs,
             )?;
+            if stereo && end == object_start {
+                // The downmixer accepts a whole AU. Later object windows
+                // overwrite their output slices with freshly rendered rows.
+                add_stereo_base_downmix(&mut active, compatibility_source, self.downmix_policy)?;
+            }
         }
-        if stereo {
-            let compatibility_source = if common_profile_stereo {
-                calibrated_compatibility
-                    .as_ref()
-                    .expect("common-profile compatibility PCM was checked")
-            } else {
-                &calibrated_base
-            };
-            add_stereo_base_downmix(&mut active, compatibility_source, self.downmix_policy)?;
+        if stereo && object_start < sample_count {
+            // The decoded rows already carry the full-band programme. RcLfe is
+            // the separate PCM plane, with its own metadata-selected fold.
+            let matrix = openjoc_eac3::stereo_downmix_matrix(
+                super::stereo_downmix_mode(self.downmix_policy),
+                base.downmix,
+                &base.channel_locations,
+            )
+            .map_err(|error| OpenJocError::Render(error.to_string()))?;
+            if let (Some(gain), Some(lfe)) =
+                (matrix.lfe_coefficient(), calibrated_base.lfe.as_deref())
+            {
+                for channel in &mut active {
+                    for (sample, lfe_sample) in
+                        channel[object_start..].iter_mut().zip(&lfe[object_start..])
+                    {
+                        *sample += gain * lfe_sample;
+                    }
+                }
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(elapsed) = super::decode_timing::finish(spatial_start) {
@@ -486,18 +594,11 @@ impl SpeakerRenderer {
                 .spatial_bridge_render
                 .saturating_add(elapsed);
         }
-        let composition_base = if common_profile_stereo {
-            calibrated_compatibility
-                .as_ref()
-                .expect("common-profile compatibility PCM was checked")
-        } else {
-            &calibrated_base
-        };
         let mut channels = vec![vec![0.0; sample_count]; self.layout.channel_count()];
         let mut active_index = 0;
         for (output_index, channel) in self.layout.spatial().channels().iter().enumerate() {
             if channel.lfe {
-                if let Some(lfe) = composition_base.lfe.as_deref() {
+                if let Some(lfe) = calibrated_base.lfe.as_deref() {
                     channels[output_index].copy_from_slice(lfe);
                 }
             } else {
@@ -508,8 +609,9 @@ impl SpeakerRenderer {
         self.apply_final_linked_gain(
             frame.sample_rate,
             &mut channels,
-            composition_base.lfe.as_deref(),
+            calibrated_base.lfe.as_deref(),
         )?;
+        self.render_decoded_objects = object_start < sample_count;
         self.expected_frame = self.expected_frame.saturating_add(1);
         self.expected_sample = self.expected_sample.saturating_add(sample_count as u64);
         Ok(RenderedBlock {
@@ -627,5 +729,6 @@ impl SpeakerRenderer {
             linked_gain.reset();
         }
         self.flat7_point = None;
+        self.render_decoded_objects = false;
     }
 }

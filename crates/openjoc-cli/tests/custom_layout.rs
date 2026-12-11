@@ -113,6 +113,10 @@ impl Fixture {
             assert_eq!(report["output_frames"], FRAMES);
             assert_eq!(report["output_bytes"], bytes.len());
             assert_eq!(report["selected_validation_profile"], "ETSI_STRICT");
+            let units = report["processed_access_units"].as_u64().unwrap();
+            assert!(units > 0);
+            assert_eq!(report["core_frame_processing_ms"]["count"], units);
+            assert_eq!(report["eac3_decode_workload"]["syncframes"], units);
         }
         let (channels, descriptions) = if extension == "wav" {
             let wave = openjoc_wave::decode(&bytes).unwrap();
@@ -237,17 +241,15 @@ fn custom_layout_performance_report_preserves_session_output_bytes() {
         for extension in ["wav", "caf"] {
             let session = fixture.render(&layout, &format!("session-{index}"), extension, &[]);
             assert!(session.stdout.contains("render session: OpenJocSession"));
-            let legacy = fixture.render(
+            let profiled = fixture.render(
                 &layout,
-                &format!("legacy-{index}"),
+                &format!("profiled-{index}"),
                 extension,
                 &["--performance-report"],
             );
-            assert_eq!(legacy.channels.len(), count);
-            // Independent embedded-session path; compare entire containers,
-            // including every PCM bit, channel metadata, and final gain drain.
+            assert_eq!(profiled.channels.len(), count);
             assert!(
-                legacy.bytes == session.bytes,
+                profiled.bytes == session.bytes,
                 "complete output bytes differ for {index}/{extension}"
             );
         }

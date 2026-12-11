@@ -4,9 +4,9 @@
 
 ### Added
 
-- Resolve the codec-domain JOC operator `T(t)` inside a declared scope. A
-  legacy AC-3 / E-AC-3 Flat7 carrier pair now renders through the single
-  precision QMF reconstruction plus the point presentation (carrier delay,
+- Resolve the codec-domain JOC operator `T(t)` inside the legacy Flat7 point
+  presentation. In this mode, a legacy AC-3 / E-AC-3 Flat7 carrier pair
+  renders through single-precision QMF reconstruction and point panning (carrier delay,
   Q15 point gains, linked limiter, causal latency), and reproduces the
   conformance fixture set exactly: 11,796,480 reconstructed row samples over
   512 access units, the full 786,432-frame bed render, and stable
@@ -22,24 +22,24 @@
 - Add `fixtures/layouts/`, which carries the side-first bed order used by
   the conformance fixture set for `--layout-file` (7.1, 7.1.2, 7.1.4, 7.1.6, 9.1,
   9.1.4).
-- Admit every layout that owns the eight bed identities. Heights and wides
+- Admit every layout that owns the eight bed identities to the legacy Flat7
+  point presentation. In this mode heights and wides
   stay exactly silent, which is what the conformance fixture set produces: 7.1.2,
   7.1.4, 7.1.6, 9.1, and 9.1.4 renders match the captured fixtures on 10, 12, 14, 10, and
   14 channels.
-- Render reduced beds with the same point engine instead of the experimental
-  bridge. A layout without a rear pair folds the rear row into the side pair
+- Render reduced beds with the legacy point engine. A layout without a rear
+  pair folds the rear row into the side pair
   at unity gain, which matches the conformance fixture set for 5.1.4 exactly
   (10 channels, 7,864,320 samples over the full fixture) and removes the
-  bridge's +2.4x level error. `2.0` stays on the bridge.
-- Admit the point presentation by metadata form and speaker layout instead
-  of by profile index. Any JOC stream that carries one point update per lane
-  is rendered by the same engine, with the base delay taken from that frame's
+  bridge's +2.4x level error.
+- Admit the legacy point presentation by metadata form and speaker layout.
+  Its point engine takes the base delay from each frame's
   own filterbank timing. A `5.X + Phase Signaling` (idx3) stream now renders
   at the exact input length with a sample-exact LFE and front channels that match
   the reference within 1%; its surround reconstruction is still ~0.45
   correlated with the reference, which is a reconstruction-layer gap and not a
   renderer one.
-- `2.0` renders through the point engine with object imaging and the base
+- In the legacy point presentation, `2.0` renders with object imaging and the base
   stereo downmix summed on top, which puts it about 1.8 dB above a plain core
   downmix on the music fixture by design. `22.2` now routes the presentation
   onto its floor speakers and leaves the fifteen speakers the stream never
@@ -49,17 +49,14 @@
   a direct and a quadrature weight per channel. Fitted weighting reproduces
   the fixtures' front channels and LFE (0.995-1.000) and holds on a later
   passage without retuning; the surround channels stay at 0.69-0.78 because
-  the fixtures carry a frequency-dependent quadrature phase. The profile is
-  selected explicitly, so the default panning and every fixture agreement stay
-  unchanged.
+  the fixtures carry a frequency-dependent quadrature phase.
 - Keep the phase profile opt-in. The fitted weighting fixes one
   object-lane-to-speaker map; on a phase-signaled music stream other than the
   one it was fitted on, it left the front right and centre channels 8 to 10 dB
   below the core and raised the surround pair by 3 to 4 dB, while bed-plane
   placement stayed within 0.2 dB of the core on every channel.
-  `OPENJOC_POINT_PANNING=phase` selects the profile; the default is bed-plane
-  placement for every stream.
-- Keep object rendering for `5.1` even though the fixture set emits the
+  `OPENJOC_POINT_PANNING=phase` selects the fitted profile.
+- Keep legacy point rendering for `5.1` even though the fixture set emits the
   5.1 core there: OpenJOC is a decoder that renders objects, so the core
   passthrough is deliberately not adopted. `5.1.2` also keeps the unity fold
   rather than the reference's layout-specific gain, so the fold rule stays
@@ -67,6 +64,15 @@
 
 ### Changed
 
+- Physical speaker renders now project bound JOC rows onto the requested
+  layout at their dynamic OAMD positions by default. They mix LFE separately
+  and drain the linked limiter's final 32 PCM frames. Other supported material
+  uses the compatibility renderer. Binaural output uses the virtual-speaker
+  HRTF path.
+- Set `OPENJOC_POINT_PANNING=objects` to require a supported object binding,
+  `legacy` to use the previous speaker renderer, or `phase` to select the
+  fitted Flat7 phase profile where supported. The phase profile now carries
+  its quadrature QMF state across access units.
 - The Flat7 point presentation maps its channels by speaker identity, so a
   Microsoft-ordered 7.1 bed and a side-first bed both receive their own
   side and rear rows. A stream that enters the point presentation and then

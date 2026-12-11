@@ -5,20 +5,7 @@
 
 本页说明当前 `render-joc` 渲染器、输出容器、时间线和输出电平的约定。当前支持状态请看[能力矩阵](../project/capabilities.md)；自定义 JSON/API 几何布局请看[自定义扬声器布局](custom-speaker-layouts.md)。
 
-`render-joc` 会从受支持的 E-AC-3 JOC 数据载体中提取带内 EMDF，解码支持范围内的 OAMD 前缀/时间线与 JOC 重建载荷，生成 carrier-local `ReconstructionBasis` PCM。随后它会对齐 Base 和重建 PCM，根据解码后的 JOC/OAMD 状态组装桥接控制信息，再渲染为一种语义扬声器布局或双耳虚拟扬声器输出：
-
-```text
-原始 EC-3 / 支持随机访问的普通 ISO BMFF
-  -> 受限的 E-AC-3 访问单元
-  -> Base + RcLfe + JOC/OAMD 解码
-  -> Base/RB 时间线对齐
-  -> 自动组装桥接控制信息
-  -> 持久化的 JocSpatialBridge
-  -> 扬声器 FinalLinkedGain 或 SOFA 双耳卷积
-  -> 事务式 WAV/CAF 输出
-```
-
-桥接层是受支持的普通域投影，目前仍是实验性功能。它不会解决原始创作对象身份；编解码器域算子 `T(t)` 只在声明的 legacy Flat7 范围内解析，范围外仍未解析。`ReconstructionBasis` 行仍然是解码器坐标，不是经过验证的对象分轨。
+`render-joc` 从 E-AC-3 JOC 音轨解码音频和对象音频元数据（OAMD）。输出到物理扬声器时，如果解码器能把重建音频行与 OAMD 动态位置对应起来，就按对象位置渲染到目标布局。其他受支持的素材走兼容渲染器。双耳输出通过头部相关传递函数（HRTF）将虚拟扬声器声场转换为耳机的左右声道。
 
 ## 输入内存与预检
 
@@ -31,13 +18,24 @@ CLI 按访问单元读取原始 EC-3 或支持随机访问的普通 ISO BMFF 文
 
 ## 普通扬声器流程
 
-普通渲染请使用预设：
+普通渲染只需指定布局和输出文件。文件扩展名决定容器。以下两条命令分别写入 12 声道和 16 声道 CAF。
 
 ```text
-openjoc render-joc input.m4a --layout 7.1.4 -o output.wav
+openjoc render-joc input.m4a --layout 7.1.4 -o speakers-714.caf
+openjoc render-joc input.m4a --layout 9.1.6 -o speakers-916.caf
 ```
 
-当前预设包括：
+默认渲染会根据目标布局和对象位置，将声音分配到水平层、前宽或高度扬声器。每条已绑定的全频音频行只混入一次，低频效果声道（LFE）单独处理。渲染摘要显示最后一帧使用的声像模式。原生 CLI 的峰值归一化和性能报告也使用同一扬声器渲染会话。
+
+如需指定渲染方式，在启动前设置环境变量 `OPENJOC_POINT_PANNING`。
+
+| 值 | 物理扬声器的渲染方式 |
+| --- | --- |
+| `objects` | 要求音频行与对象位置形成有效绑定。缺少绑定时，渲染停止并报告帧号。 |
+| `legacy` | 使用原有的扬声器渲染器，包括受支持的 Flat7 水平层点声像渲染。 |
+| `phase` | 对支持相位信令的 Flat7 素材使用拟合的相位矩阵。 |
+
+支持以下布局预设。
 
 - `2.0`；
 - `5.1`、`5.1.2`、`5.1.4`；
@@ -45,9 +43,9 @@ openjoc render-joc input.m4a --layout 7.1.4 -o output.wav
 - `9.1`、`9.1.2`、`9.1.4`、`9.1.6`；
 - `22.2`。
 
-所有预设使用同一个通用的全 XYZ、多层投影器。预设定义语义扬声器身份、几何布局、LFE 归属和 PCM 顺序，但不会选择另一套专用渲染器实现。
+布局预设定义扬声器名称、坐标、LFE 输出和 PCM 声道顺序。所有预设共用同一个 XYZ 对象位置投影器。
 
-`2.0` 表示物理上的 `FL, FR` 扬声器，不是双耳输出。Base 声道使用选定的 E-AC-3 立体声下混策略，重建声部则投影到物理立体声布局：
+`2.0` 表示左前、右前两个物理扬声器（FL、FR）。按对象位置渲染时，居中的声像等量送往左右两侧，LFE 使用码流指定的下混系数。兼容立体声渲染使用选定的 E-AC-3 下混策略。
 
 ```text
 openjoc render-joc input.m4a --layout 2.0 --downmix auto -o stereo.wav
@@ -55,7 +53,7 @@ openjoc render-joc input.m4a --layout 2.0 --downmix loro -o stereo-loro.wav
 openjoc render-joc input.m4a --layout 2.0 --downmix ltrt -o stereo-ltrt.wav
 ```
 
-普通流程会根据解码元数据和组件状态自动生成完整的桥接控制信息。`--topology bridge-control.json` 是高级的完整覆盖/测试输入。自动生成的控制信息和显式控制信息永远不会被隐式合并。
+使用 `--topology bridge-control.json` 可为诊断提供完整的桥接控制信息。此选项和单独输出声部的 `--diagnostic-contribution base-only|reconstruction-only` 都会选择诊断渲染器。使用这些参数前，请清除显式设置的 `objects` 模式。
 
 首次建立或重建的自动拓扑会安装事件发生前的状态。定时元数据在量化后的事件边界生效，帧结束时的元数据状态会保留到下一帧。重置渲染器不会使未来的事件提前生效。
 
@@ -137,11 +135,13 @@ Rust API 和 C ABI 还提供显式启用的实验性设备无关 3DoF 听音者�
 
 逻辑 PTS 始终位于解码后的 48 kHz 采样域，不会为了隐藏渲染器的可用性延迟而移动：
 
-- 扬声器输出报告 609 个采样点：577 个采样点的 QMF/Base-RB 对齐延迟，加上受支持的 32 采样点因果 FinalLinkedGain 块；
+- 物理扬声器的输出延迟包括当前重建滤波器组的延迟和限幅器预读的 32 个采样点。例如，滤波器组延迟为 577 个采样点时，输出延迟为 609 个采样点。
 - 双耳输出报告 577 个采样点；采样率不同时，还会计入 HRIR 转换的公共延迟。有限长度的 SOFA FIR 尾部会单独排空；
 - Dialnorm 和文件静态归一化不会增加音频采样延迟。
 
-排空会输出所有 QMF/重建、FinalLinkedGain 和双耳 FIR 尾部。Flush、reset 和不连续会在下一段数据前清除访问单元、解码器、时间线、增益和 HRTF 状态。集成层仍需负责容器跳转、预滚选择和丢弃输出策略。
+按对象位置渲染到扬声器时，文件结尾会写出联动限幅器预读的最后 32 个 PCM 帧。输出因此比重建音频多 32 帧，在 48 kHz 下约为 0.67 ms。原有的因果 Flat7 点声像渲染按输入帧数输出。双耳渲染会写出卷积尾音。
+
+Flush、reset 和不连续会在下一段数据前清除访问单元、解码器、时间线、增益和 HRTF 状态。集成层仍需负责容器跳转、预滚选择和丢弃输出策略。
 
 ## 进度、报告与输出安全
 
