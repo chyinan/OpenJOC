@@ -3793,3 +3793,66 @@ fn grouped_short_frames_calibrate_each_independent_dialnorm_interval() {
         }
     }
 }
+
+#[test]
+fn reads_spx_coordinates_when_a_later_block_reuses_the_strategy() {
+    let mut bits = Bits::default();
+    bits.push(0x0b77, 16);
+    bits.push(0, 2); // independent
+    bits.push(0, 3);
+    bits.push(63, 11); // 128 bytes
+    bits.push(0, 2); // 48 kHz
+    bits.push(1, 2); // two blocks
+    bits.push(1, 3); // mono
+    bits.push(0, 1); // no LFE
+    bits.push(16, 5);
+    bits.push(31, 5);
+    bits.push(0, 5); // no compression, mixing, info, convsync or addbsi
+    bits.push(0, 2); // frame SNR strategy
+    bits.push(0, 1); // transient processing
+    bits.push(0, 7); // compact block syntax
+    bits.push(1, 2); // block zero D15
+    bits.push(0, 2); // block one reuses exponents
+    bits.push(0, 1); // converter exponent strategy absent
+    bits.push(0, 10); // zero mantissa allocation
+    bits.push(0, 1); // no block start info
+    bits.push(0, 1); // block zero dynamic range absent
+    bits.push(1, 1); // SPX in use
+    bits.push(0, 2); // copy start
+    bits.push(0, 3); // begin subband 2
+    bits.push(0, 3); // end subband 5
+    bits.push(0, 1); // default band structure
+    bits.push(3, 5); // initial blend
+    bits.push(0, 2); // master coordinate
+    for _ in 0..3 {
+        bits.push(0, 6);
+    }
+    bits.push(12, 4);
+    for _ in 0..16 {
+        bits.push(62, 7); // 49 D15 exponents, including the absolute exponent
+    }
+    bits.push(0, 2); // gain range
+    bits.push(0, 1); // converter SNR absent
+
+    bits.push(0, 1); // block one dynamic range absent
+    bits.push(0, 1); // same SPX strategy
+    bits.push(1, 1); // new SPX coordinates
+    bits.push(17, 5); // updated blend
+    bits.push(1, 2); // updated master coordinate
+    for _ in 0..3 {
+        bits.push(9, 6); // (exponent 2, mantissa 1)
+    }
+    bits.push(0, 1); // converter SNR absent
+    let end = bits.0.len();
+    let frame = bits.bytes(128);
+    let blocks = decode_audio_blocks(&frame, &[0.5; 512]).expect("valid SPX coordinate update");
+    assert_eq!(blocks.len(), 2);
+    let first = blocks[0].prefix.spectral_extension.as_ref().unwrap();
+    let reused = blocks[1].prefix.spectral_extension.as_ref().unwrap();
+    assert_eq!(first.coordinates[0].as_ref().unwrap().blend, 3);
+    let updated = reused.coordinates[0].as_ref().unwrap();
+    assert_eq!((updated.blend, updated.master), (17, 1));
+    assert_eq!(updated.bands, vec![(2, 1); 3]);
+    assert_eq!(reused.band_structure, first.band_structure);
+    assert_eq!(blocks[1].mantissa_end_offset_bits, end);
+}
