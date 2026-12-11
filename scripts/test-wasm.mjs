@@ -27,9 +27,10 @@ function withBytes(bytes, allocator, action) {
   }
 }
 
-function decode(handle, input, expectedUnits, expectedSamples) {
+function decode(handle, input, expectedUnits, expectedSamples, checkPendingTail = false) {
   const pcm = [];
   const frames = [];
+  let checkedPendingTail = false;
   function collect() {
     for (let i = 0; i < 32; i++) {
       const status = api.openjoc_wasm_decoder_receive_pcm(handle);
@@ -45,6 +46,13 @@ function decode(handle, input, expectedUnits, expectedSamples) {
       assert(values.every(Number.isFinite));
       pcm.push(Buffer.from(new Uint8Array(api.memory.buffer, pointer, length * 4)));
       frames.push([samples, api.openjoc_wasm_decoder_pcm_pts_samples(handle)]);
+      if (checkPendingTail && samples === 32) {
+        assert.equal(api.openjoc_wasm_decoder_flush(handle), 2,
+          'repeated flush reports pending while the caller holds the final PCM frame');
+        assert.equal(api.openjoc_wasm_decoder_pcm_len(handle), length);
+        assert.equal(api.openjoc_wasm_decoder_pcm_ptr(handle), pointer);
+        checkedPendingTail = true;
+      }
       assert.equal(api.openjoc_wasm_decoder_consume_pcm(handle), 1);
     }
     assert.fail('PCM drain did not converge');
@@ -64,6 +72,7 @@ function decode(handle, input, expectedUnits, expectedSamples) {
     if (status === 3) { ended = true; break; }
   }
   assert(ended, 'EOS reached within a bounded number of drains');
+  if (checkPendingTail) assert(checkedPendingTail, 'Stereo final PCM frame exercised');
   assert.equal(api.openjoc_wasm_decoder_decoded_access_units(handle), expectedUnits);
   const bytes = Buffer.concat(pcm);
   assert(bytes.length > 0 && bytes.some(value => value !== 0), 'non-silent PCM');
@@ -81,7 +90,7 @@ function checkDecoder(label, tailSamples, create, expectedLatency = 577) {
     `${label} reports the complete processing delay`);
   let first;
   try {
-    first = decode(handle, fixture, 8, 1536 + tailSamples);
+    first = decode(handle, fixture, 8, 1536 + tailSamples, label === 'Stereo');
     assert.equal(api.openjoc_wasm_decoder_reset(handle), 0);
     assert.equal(api.openjoc_wasm_decoder_output_samples(handle), 0n);
     assert.equal(api.openjoc_wasm_decoder_total_mean_ms(handle), 0);
