@@ -1178,13 +1178,11 @@ timeline-ordering invariant, not an object/audio binding claim.
   LFE after all full-bandwidth channels, matching E.1.2.4 ordering. Public
   block records preserve the active `hebap` values and first-pass gain
   metadata.
-- Scalar bins: E.1.2.4 can be read as transmitting only `pre_chmant[0]`
-  when `chgaqbin == 0`, but E.2.4.4 defines the pre-mantissas of every AHT
-  bin as six values across one DCT block, and the inverse DCT of E.2.4.5
-  consumes all six. OpenJOC reads six scalar-quantized words for such a bin,
-  in transform-index order, using the same `hebap` quantizer as the GAQ path
-  with unity gain. The earlier one-word reading left the remaining payload
-  misaligned.
+- For an AHT channel with `hebap` 8–19, E.2.4.2 sets `chgaqbin` to 1 or −1.
+  Both values select the six-word loop in E.1.2.4. The coupling and LFE
+  helper variables follow the same rule. A zero helper selects one VQ index
+  for `hebap` 1–7 or consumes zero bits for `hebap` 0. E.2.4.4.2 specifies
+  the fixed-width unity-gain quantizer for scalar bins without a gain word.
 - Allocation reuse: the pre-mantissas of all six blocks are unpacked in block
   zero with block zero's `hebap` values (E.2.4.2). The element state retains
   those values, and later blocks reuse them for the AHT element even when the

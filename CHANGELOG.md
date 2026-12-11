@@ -81,11 +81,9 @@
 
 ### Fixed
 
-- AHT scalar bins (`hebap` 8–19 with `chgaqbin == 0`, and the coupling and
-  LFE equivalents) now read all six pre-mantissas, the bin's six transform
-  coefficients, as TS 102 366 clause E.2.4.4 describes for every DCT block.
-  Reading one word and zeroing the other five dropped five coefficients and
-  misaligned every later field of the frame.
+- AHT scalar bins (`hebap` 8–19) now read all six pre-mantissas even when
+  no gain word is transmitted for the bin. This keeps subsequent channel,
+  coupling, and LFE fields aligned.
 - An AHT element keeps the `hebap` allocation its pre-mantissas were unpacked
   with in block zero (clause E.2.4.2). A later block that transmits new SNR
   offsets or other allocation fields no longer fails the frame with
