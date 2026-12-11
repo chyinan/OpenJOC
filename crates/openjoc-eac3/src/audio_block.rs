@@ -355,7 +355,7 @@ pub struct AhtQuantizationInformation {
 
 #[derive(Clone, Debug)]
 struct AhtElementState {
-    information: AhtQuantizationInformation,
+    hebaps: Vec<u8>,
     coefficients: Vec<[f64; 6]>,
 }
 
@@ -959,6 +959,7 @@ fn consume_audio_block_mantissas(
             .ok_or(Eac3Error::FrameSizeOverflow)?
         {
             let baps = high_efficiency_element_baps(
+                state.channel_aht[channel].as_ref(),
                 &information,
                 parameter_codes,
                 fast_gain_code,
@@ -1025,6 +1026,7 @@ fn consume_audio_block_mantissas(
             let fast_gain_code = fast_gain.coupling.ok_or(Eac3Error::FrameSizeOverflow)?;
             if frame.coupling_aht_in_use {
                 let baps = high_efficiency_element_baps(
+                    state.coupling_aht.as_ref(),
                     &information,
                     parameter_codes,
                     fast_gain_code,
@@ -1078,6 +1080,7 @@ fn consume_audio_block_mantissas(
         let fast_gain_code = fast_gain.lfe.ok_or(Eac3Error::FrameSizeOverflow)?;
         if frame.lfe_aht_in_use {
             let baps = high_efficiency_element_baps(
+                state.lfe_aht.as_ref(),
                 &information,
                 parameter_codes,
                 fast_gain_code,
@@ -2229,6 +2232,7 @@ fn active_baps_and_exponents(
 }
 
 fn high_efficiency_element_baps(
+    retained: Option<&AhtElementState>,
     information: &ExponentInformation,
     parameter_codes: BitAllocationParameters,
     fast_gain_code: u8,
@@ -2239,6 +2243,11 @@ fn high_efficiency_element_baps(
     coupling_leaks: Option<(u8, u8)>,
     zero_bap: bool,
 ) -> Result<Vec<u8>, Eac3Error> {
+    // All six AHT coefficients were unpacked using the first block's allocation.
+    // Later allocation changes can affect other elements without changing it.
+    if let Some(retained) = retained {
+        return Ok(retained.hebaps.clone());
+    }
     let exponents = full_exponents(information)?;
     let baps = if zero_bap {
         vec![0; information.end_mantissa]
@@ -2277,7 +2286,7 @@ fn decode_aht_values(
             hebaps: hebaps.to_vec(),
         };
         *state = Some(AhtElementState {
-            information: information.clone(),
+            hebaps: information.hebaps.clone(),
             coefficients,
         });
         Some(information)
@@ -2285,7 +2294,7 @@ fn decode_aht_values(
         None
     };
     let element = state.as_ref().ok_or(Eac3Error::FrameSizeOverflow)?;
-    if element.information.hebaps != hebaps || element.coefficients.len() != exponents.len() {
+    if element.coefficients.len() != exponents.len() {
         return Err(Eac3Error::MantissaExponentLengthMismatch {
             baps: element.coefficients.len(),
             exponents: exponents.len(),
@@ -2633,6 +2642,7 @@ fn decode_channel_mantissas(
                 |timing| &mut timing.bit_allocation,
                 || {
                     high_efficiency_element_baps(
+                        state.channel_aht[channel].as_ref(),
                         &information,
                         parameter_codes,
                         *fast_gain
@@ -2811,6 +2821,7 @@ fn decode_channel_mantissas(
                     |timing| &mut timing.bit_allocation,
                     || {
                         high_efficiency_element_baps(
+                            state.coupling_aht.as_ref(),
                             &information,
                             parameter_codes,
                             fast_gain.coupling.ok_or(Eac3Error::FrameSizeOverflow)?,
@@ -2989,6 +3000,7 @@ fn decode_lfe_mantissas(
             |timing| &mut timing.bit_allocation,
             || {
                 high_efficiency_element_baps(
+                    state.lfe_aht.as_ref(),
                     &information,
                     parameter_codes,
                     fast_gain.lfe.ok_or(Eac3Error::FrameSizeOverflow)?,

@@ -2843,6 +2843,11 @@ pub fn extract_joc_addbsi_access_unit(
         let Some(addbsi) = bsi.addbsi else {
             continue;
         };
+        // Additional BSI also carries non-JOC data. Only a type-A extension
+        // declares the JOC-specific length and complexity fields.
+        if addbsi.first().is_none_or(|flags| flags & 1 == 0) {
+            continue;
+        }
         return parse_joc_addbsi(&addbsi).map(Some);
     }
     Ok(None)

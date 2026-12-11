@@ -1010,9 +1010,8 @@ pub fn decode_aht_vq_vector(hebap: u8, index: u16) -> Result<[f64; 6], Eac3Error
 /// Reads and dequantizes one AHT element's first-block syntax.
 ///
 /// The input is ordered by spectral bin. Each returned six-value array is in
-/// transform-index order; vector and GAQ bins carry all six coefficients,
-/// while the scalar fallback specified by E.1.2.4 carries its value in index
-/// zero and leaves the remaining transform coefficients at zero.
+/// transform-index order. A scalar bin carries six codewords even when
+/// adaptive gain is disabled for that bin.
 pub fn decode_aht_element_mantissas<R: BitRead>(
     bits: &mut R,
     hebaps: &[u8],
@@ -1121,10 +1120,9 @@ fn decode_aht_non_gaq_bin<R: BitRead>(bits: &mut R, hebap: u8) -> Result<[f64; 6
             values = decode_aht_vq_vector(hebap, index)?;
         }
         8..=19 => {
-            let width = aht_gaq_code_bits(hebap, 1, false)?;
-            let code =
-                u16::try_from(bits.read_bits(width)?).map_err(|_| Eac3Error::FrameSizeOverflow)?;
-            values[0] = decode_aht_gaq_mantissa(hebap, 1, false, code)?;
+            for value in &mut values {
+                *value = decode_aht_gaq_symbol(bits, hebap, 1)?;
+            }
         }
         actual => return Err(Eac3Error::InvalidAhtGaqHebap { actual }),
     }

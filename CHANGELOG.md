@@ -79,6 +79,24 @@
   stops matching the admitted metadata form fails closed instead of silently
   switching back to the general bridge.
 
+### Fixed
+
+- AHT scalar bins (`hebap` 8–19 with `chgaqbin == 0`, and the coupling and
+  LFE equivalents) now read all six pre-mantissas, the bin's six transform
+  coefficients, as TS 102 366 clause E.2.4.4 describes for every DCT block.
+  Reading one word and zeroing the other five dropped five coefficients and
+  misaligned every later field of the frame.
+- An AHT element keeps the `hebap` allocation its pre-mantissas were unpacked
+  with in block zero (clause E.2.4.2). A later block that transmits new SNR
+  offsets or other allocation fields no longer fails the frame with
+  `MantissaExponentLengthMismatch`; the new values still apply to the
+  frame's conventional elements.
+- `extract_joc_addbsi_access_unit` skips additional BSI whose type-A flag is
+  clear. TS 102 366 additional BSI also carries non-JOC data, and only the
+  TS 103 420 clause 8.3 type-A extension defines the JOC length and
+  complexity fields, so such a frame no longer fails JOC detection with
+  `InvalidAddbsiLength` or `MissingJocExtensionFlag`.
+
 ## [0.21.1] — 2026-12-06
 
 ### Added

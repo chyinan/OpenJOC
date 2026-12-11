@@ -23,13 +23,19 @@ fn packed(fields: &[(u16, u8)]) -> Vec<u8> {
 
 #[test]
 fn decodes_aht_vq_and_scalar_bins_in_transform_order() {
-    let bytes = packed(&[(2, 2), (0, 3)]);
+    let codes = [0, 1, 2, 3, 5, 6];
+    let mut words = vec![(2, 2)];
+    words.extend(codes.map(|code| (code, 3)));
+    let bytes = packed(&words);
     let mut bits = BitReader::new(&bytes);
     let values = decode_aht_element_mantissas(&mut bits, &[1, 8], 0).expect("AHT bins");
     assert_eq!(values.len(), 2);
     assert_eq!(values[0], decode_aht_vq_vector(1, 2).expect("VQ vector"));
-    assert_eq!(values[1][0], 0.0);
-    assert_eq!(values[1][1..], [0.0; 5]);
+    assert_eq!(
+        values[1],
+        codes.map(|code| decode_aht_gaq_mantissa(8, 1, false, code).unwrap())
+    );
+    assert_eq!(bits.bits_remaining(), 4);
 }
 
 #[test]
