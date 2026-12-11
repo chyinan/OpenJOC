@@ -345,10 +345,10 @@ fn one_object_joc_with_huffman_value(value: u16) -> Vec<u8> {
 }
 
 fn five_channel_audio_frame(emdf: &[u8]) -> Vec<u8> {
-    audio_frame_with_metadata(emdf, 1, false)
+    audio_frame_with_metadata(emdf, &[0x01, 1], false)
 }
 
-fn audio_frame_with_metadata(emdf: &[u8], complexity: u8, base_lfe: bool) -> Vec<u8> {
+fn audio_frame_with_metadata(emdf: &[u8], addbsi: &[u8], base_lfe: bool) -> Vec<u8> {
     let size = 4096;
     let mut bits = Bits::default();
     for (value, width) in [
@@ -362,15 +362,16 @@ fn audio_frame_with_metadata(emdf: &[u8], complexity: u8, base_lfe: bool) -> Vec
         (u64::from(base_lfe), 1),
         (16, 5),
         (31, 5),
-        (0, 1),    // no compression metadata
-        (0, 1),    // no mixing metadata
-        (0, 1),    // no informational metadata
-        (1, 1),    // addbsi exists
-        (1, 6),    // two addbsi bytes
-        (0x01, 8), // JOC extension flag
-        (u64::from(complexity), 8),
+        (0, 1), // no compression metadata
+        (0, 1), // no mixing metadata
+        (0, 1), // no informational metadata
+        (1, 1), // addbsi exists
     ] {
         bits.push(value, width);
+    }
+    bits.push(u64::try_from(addbsi.len() - 1).unwrap(), 6);
+    for &byte in addbsi {
+        bits.push(u64::from(byte), 8);
     }
 
     bits.push(1, 1); // per-block exponent strategies
@@ -434,12 +435,65 @@ fn audio_frame_with_metadata(emdf: &[u8], complexity: u8, base_lfe: bool) -> Vec
         u64::try_from(emdf.len() * 8).expect("EMDF bit length"),
         14,
     );
-    bits.set(auxdatae_position, 1, 1);
+    bits.set(auxdatae_position, u64::from(!emdf.is_empty()), 1);
     let start = length_position - emdf.len() * 8;
     for (index, byte) in emdf.iter().copied().enumerate() {
         bits.set(start + index * 8, u64::from(byte), 8);
     }
     bits.bytes(size)
+}
+
+#[test]
+fn census_distinguishes_generic_addbsi_from_valid_and_malformed_type_a() {
+    let root = std::env::temp_dir().join(format!("openjoc-census-addbsi-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let generic = audio_frame_with_metadata(&[], &[0, 0x7f, 0x42], false);
+    let malformed = audio_frame_with_metadata(&[], &[0x01], false);
+    let valid = audio_frame_with_metadata(&[], &[0x01, 2], false);
+    fs::write(root.join("generic.ec3"), &generic).unwrap();
+    fs::write(root.join("malformed.ec3"), [generic, malformed].concat()).unwrap();
+    fs::write(root.join("valid.ec3"), valid).unwrap();
+    fs::write(
+        root.join("manifest.json"),
+        r#"[
+        {"label":"generic","path":"generic.ec3"},
+        {"label":"malformed","path":"malformed.ec3"},
+        {"label":"valid","path":"valid.ec3"}
+    ]"#,
+    )
+    .unwrap();
+
+    let result = Command::new(env!("CARGO_BIN_EXE_openjoc"))
+        .current_dir(&root)
+        .args(["census", "manifest.json", "-o", "out"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("out/census.json")).unwrap()).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    let fixtures = report["fixtures"].as_array().unwrap();
+    let [generic, malformed, valid] = fixtures.as_slice() else {
+        panic!("expected three fixtures")
+    };
+    assert_eq!(generic["addbsi_presence_count"], 1);
+    assert_eq!(generic["type_a_addbsi_count"], 0);
+    assert_eq!(generic["addbsi_extension_distribution"]["00:7f:42"], 1);
+    assert_eq!(generic["carrier_state"], "joc_extension_not_signaled");
+    assert_eq!(generic["malformed_or_truncated_carrier_count"], 0);
+    assert!(generic["first_failure"].is_null());
+    assert_eq!(malformed["type_a_addbsi_count"], 1);
+    assert_ne!(malformed["carrier_state"], "joc_extension_not_signaled");
+    assert_eq!(malformed["malformed_or_truncated_carrier_count"], 1);
+    assert_eq!(malformed["first_failure"]["phase"], "bsi");
+    assert_eq!(malformed["first_failure"]["access_unit"], 1);
+    assert_eq!(valid["type_a_addbsi_count"], 1);
+    assert_eq!(valid["joc_complexity_distribution"]["2"], 1);
+    assert_eq!(valid["malformed_or_truncated_carrier_count"], 0);
 }
 
 fn adm_temp_roots() -> BTreeSet<PathBuf> {
@@ -492,7 +546,11 @@ fn normalized_speaker_output_scales_the_default_object_render_by_one_linked_gain
     }
     push_element(&mut prefix, 1, 8, &element);
     let metadata = joc_emdf(&pack(prefix), &one_object_joc());
-    fs::write(&input, audio_frame_with_metadata(&metadata, 2, true)).unwrap();
+    fs::write(
+        &input,
+        audio_frame_with_metadata(&metadata, &[0x01, 2], true),
+    )
+    .unwrap();
     let render = |label: &str, explicit_objects: bool, normalize: bool| {
         let output = root.join(format!("{label}.wav"));
         let mut command = Command::new(env!("CARGO_BIN_EXE_openjoc"));

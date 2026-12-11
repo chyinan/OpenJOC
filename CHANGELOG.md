@@ -96,7 +96,9 @@
   clear. TS 102 366 additional BSI also carries non-JOC data, and only the
   TS 103 420 clause 8.3 type-A extension defines the JOC length and
   complexity fields, so such a frame no longer fails JOC detection with
-  `InvalidAddbsiLength` or `MissingJocExtensionFlag`.
+  `InvalidAddbsiLength` or `MissingJocExtensionFlag`. The `census` command
+  counts type-A signals separately from general additional BSI and counts
+  each malformed type-A field once.
 
 ## [0.21.1] — 2026-12-06
 

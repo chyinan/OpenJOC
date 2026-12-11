@@ -4,9 +4,9 @@
 
 use openjoc_container::{InputMediaKind, load_eac3};
 use openjoc_eac3::{
-    Eac3Error, classify_skip_field_emdf, extract_auxdata, group_access_units, index_syncframes,
-    inspect_audio_block_carriers, parse_bsi, parse_joc_access_unit, parse_joc_addbsi,
-    validate_joc_access_unit,
+    Eac3Error, classify_skip_field_emdf, extract_auxdata, group_access_units,
+    has_joc_extension_flag, index_syncframes, inspect_audio_block_carriers, parse_bsi,
+    parse_joc_access_unit, parse_joc_addbsi, validate_joc_access_unit,
 };
 use openjoc_emdf::{
     CarrierClassification, EmdfError, JocProfileDeviation, JocValidationProfile,
@@ -265,6 +265,8 @@ pub struct FixtureReport {
     pub samples_per_access_unit: Vec<u16>,
     pub substream_topology: BTreeMap<String, usize>,
     pub addbsi_presence_count: usize,
+    /// Syncframes with the type-A flag, including malformed type-A payloads.
+    pub type_a_addbsi_count: usize,
     pub addbsi_extension_distribution: BTreeMap<String, usize>,
     pub joc_complexity_distribution: BTreeMap<u8, usize>,
     pub auxdatae_present_count: usize,
@@ -593,6 +595,7 @@ fn census_fixture(
         samples_per_access_unit: units.iter().map(|unit| unit.samples).collect(),
         substream_topology: BTreeMap::new(),
         addbsi_presence_count: 0,
+        type_a_addbsi_count: 0,
         addbsi_extension_distribution: BTreeMap::new(),
         joc_complexity_distribution: BTreeMap::new(),
         auxdatae_present_count: 0,
@@ -660,7 +663,7 @@ fn census_fixture(
             report.malformed_or_truncated_carrier_count += 1;
             record_failure(
                 &mut report,
-                0,
+                unit_index,
                 frame_index,
                 None,
                 None,
@@ -887,17 +890,13 @@ fn inspect_bsi(report: &mut FixtureReport, frame: &[u8]) -> Result<(), Eac3Error
         .collect::<Vec<_>>()
         .join(":");
     *report.addbsi_extension_distribution.entry(key).or_default() += 1;
-    match parse_joc_addbsi(&addbsi) {
-        Ok(extension) => {
-            *report
-                .joc_complexity_distribution
-                .entry(extension.complexity_index)
-                .or_default() += 1;
-        }
-        Err(error) => {
-            report.malformed_or_truncated_carrier_count += 1;
-            return Err(error);
-        }
+    if has_joc_extension_flag(&addbsi) {
+        report.type_a_addbsi_count += 1;
+        let extension = parse_joc_addbsi(&addbsi)?;
+        *report
+            .joc_complexity_distribution
+            .entry(extension.complexity_index)
+            .or_default() += 1;
     }
     Ok(())
 }
@@ -1464,7 +1463,7 @@ fn record_skip_failure(report: &mut FixtureReport, attempt: &CarrierAttempt) {
 }
 
 fn determine_state(report: &FixtureReport) -> CarrierState {
-    if report.addbsi_presence_count == 0 {
+    if report.type_a_addbsi_count == 0 {
         CarrierState::JocExtensionNotSignaled
     } else if report.complete_joc_profile_count > 0 {
         CarrierState::ValidProfileFound
@@ -1727,6 +1726,11 @@ fn render_text_report(report: &CensusReport) -> String {
             fixture.carrier_state.rank()
         );
         let _ = writeln!(text, "  addbsi present: {}", fixture.addbsi_presence_count);
+        let _ = writeln!(
+            text,
+            "  type-A addbsi frames: {}",
+            fixture.type_a_addbsi_count
+        );
         let _ = writeln!(
             text,
             "  frame-end auxdatae present/absent: {}/{}",
