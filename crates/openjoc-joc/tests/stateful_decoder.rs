@@ -643,6 +643,39 @@ fn phase_shift_indices_do_not_rotate_pcm_again() {
 }
 
 #[test]
+fn quadrature_pcm_preserves_history_until_a_splice_or_profile_change() {
+    let downmix: Vec<_> = single_timeslot_inputs(5)
+        .into_iter()
+        .map(|slots| vec![slots[0]; 24])
+        .collect();
+    let mut state = JocDecoderState::new();
+    let mut reference = ReferenceQmf64F64::new();
+    for (sequence, profile) in [(1, 3), (2, 3), (0, 3), (1, 0), (2, 3)] {
+        let (_, decoded) = state
+            .decode_payload(
+                &synthetic_payload(profile, 5, false, sequence, true),
+                &downmix,
+            )
+            .expect("valid access unit");
+        if sequence == 0 || profile == 0 {
+            reference = ReferenceQmf64F64::new();
+        }
+        if profile == 0 {
+            assert_eq!(decoded.quadrature_basis.rows.len(), 0);
+            continue;
+        }
+        let expected: Vec<_> = decoded.reconstruction_qmf[0]
+            .iter()
+            .flat_map(|slot| reference.synthesize(&openjoc_joc::quadrature_bands(slot)))
+            .collect();
+        assert!(
+            decoded.quadrature_basis.rows[0] == expected,
+            "quadrature PCM differs from continuous synthesis at sequence {sequence}"
+        );
+    }
+}
+
+#[test]
 fn idx234_payload_state_reuses_absent_objects_resets_and_resets_on_topology_change() {
     for (downmix_index, channel_count) in [(2, 7), (3, 5), (4, 7)] {
         let inputs = single_timeslot_inputs(channel_count);

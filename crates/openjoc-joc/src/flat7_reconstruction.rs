@@ -161,12 +161,9 @@ fn append_pcm(
     );
 }
 
-/// Rotates every QMF subband by 90 degrees.
+/// Multiplies each complex QMF subband by -j for the experimental phase renderer.
 ///
-/// A `5.X + Phase Signaling` stream renders its surround rows from the
-/// quadrature component of the same object signal, so a decoder that only
-/// synthesizes the in-phase rows loses that contribution. Rotating in the QMF
-/// domain is exact and adds no group delay, unlike a time-domain Hilbert FIR.
+/// The rotated bands feed a separate synthesis filterbank alongside the direct rows.
 #[must_use]
 pub fn quadrature_bands(bands: &[Complex64; QMF_BANDS]) -> [Complex64; QMF_BANDS] {
     bands.map(|band| Complex64::new(band.im, -band.re))
