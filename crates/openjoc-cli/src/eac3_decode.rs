@@ -12,7 +12,7 @@ use openjoc_eac3::{
 use openjoc_emdf::{JocValidationProfile, OAMD_PAYLOAD_ID};
 use openjoc_joc::{JocParseError, ReconstructionBasis, parse_joc_payload};
 use openjoc_oamd::{
-    OamdDecoderConfig, OamdError, OamdParseProfile, OamdPayload, ObjectAnchor, ParsedOamdProof,
+    OamdDecoderConfig, OamdError, OamdParseProfile, ObjectAnchor, ParsedOamdProof,
     parse_oamd_payload_with_config, parse_oamd_payload_with_profile,
 };
 use openjoc_scene::{
@@ -415,15 +415,6 @@ fn parse_oamd_for_profile(
     }
 }
 
-fn binding_codec_profile_for_frame(
-    metadata: &JocMetadataFrame,
-    parsed_oamd: &OamdPayload,
-    joc_profile: JocValidationProfile,
-    oamd_profile: OamdParseProfile,
-) -> BindingCodecProfile {
-    classify_binding_codec_profile_for_frame(metadata, parsed_oamd, joc_profile, oamd_profile)
-}
-
 /// Aligns five non-LFE JOC input channels with a separately supplied base LFE.
 /// The LFE is never sent to the JOC QMF matrix; it is bound to an OAMD
 /// speaker-anchored entry at the scene boundary.
@@ -433,63 +424,10 @@ pub fn decode_aligned_eac3_with_sink_and_lfe<S>(
     base_lfe: Option<&WavePcm>,
     config: PayloadDecoderConfig,
     validation_profile: JocValidationProfile,
-    sink: S,
+    mut sink: S,
 ) -> Result<ObjectScene, DecodeEac3Error>
 where
     S: FnMut(usize, &JocMetadataFrame, &DecodedPayloadFrame) -> Result<(), DecodeEac3Error>,
-{
-    decode_aligned_eac3_core(
-        stream,
-        downmix,
-        base_lfe,
-        config,
-        validation_profile,
-        false,
-        sink,
-        PayloadDecoder::finish,
-    )
-}
-
-/// Streaming variant of [`decode_aligned_eac3_with_sink_and_lfe`]. It emits
-/// frame results to the sink and retains only codec plus current-frame state.
-#[allow(dead_code)]
-pub fn decode_aligned_eac3_streaming_with_sink_and_lfe<S>(
-    stream: &[u8],
-    downmix: &WavePcm,
-    base_lfe: Option<&WavePcm>,
-    config: PayloadDecoderConfig,
-    validation_profile: JocValidationProfile,
-    sink: S,
-) -> Result<StreamingSceneSummary, DecodeEac3Error>
-where
-    S: FnMut(usize, &JocMetadataFrame, &DecodedPayloadFrame) -> Result<(), DecodeEac3Error>,
-{
-    decode_aligned_eac3_core(
-        stream,
-        downmix,
-        base_lfe,
-        config,
-        validation_profile,
-        true,
-        sink,
-        PayloadDecoder::finish_streaming,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn decode_aligned_eac3_core<S, R, F>(
-    stream: &[u8],
-    downmix: &WavePcm,
-    base_lfe: Option<&WavePcm>,
-    config: PayloadDecoderConfig,
-    validation_profile: JocValidationProfile,
-    streaming: bool,
-    mut sink: S,
-    finish: F,
-) -> Result<R, DecodeEac3Error>
-where
-    S: FnMut(usize, &JocMetadataFrame, &DecodedPayloadFrame) -> Result<(), DecodeEac3Error>,
-    F: FnOnce(PayloadDecoder) -> Result<R, PayloadDecodeError>,
 {
     let frame_index = index_syncframes(stream)?;
     let units = group_access_units(&frame_index)?;
@@ -529,11 +467,7 @@ where
         JocValidationProfile::EtsiStrict => OamdParseProfile::EtsiStrict,
         JocValidationProfile::ObservedVendorCompat => OamdParseProfile::ObservedVendorCompat,
     };
-    let mut decoder = if streaming {
-        PayloadDecoder::streaming_with_oamd_profile(config, oamd_profile)
-    } else {
-        PayloadDecoder::with_oamd_profile(config, oamd_profile)
-    };
+    let mut decoder = PayloadDecoder::with_oamd_profile(config, oamd_profile);
     let mut sample_offset = 0_usize;
     for (unit_index, unit) in units.into_iter().enumerate() {
         if unit.sample_rate != downmix.sample_rate {
@@ -546,7 +480,7 @@ where
             required_metadata(stream, &frame_index, unit, unit_index, validation_profile)?;
         let parsed_oamd = parse_oamd_for_profile(&metadata.oamd, config.oamd, validation_profile)?;
         validate_complexity_index(metadata.complexity_index, parsed_oamd.prefix.object_count)?;
-        let binding_profile = binding_codec_profile_for_frame(
+        let binding_profile = classify_binding_codec_profile_for_frame(
             &metadata,
             &parsed_oamd,
             validation_profile,
@@ -578,7 +512,7 @@ where
         )?;
         sample_offset = end;
     }
-    Ok(finish(decoder)?)
+    Ok(decoder.finish()?)
 }
 
 /// Explicit-policy variant of the internal base decoder. The policy is
@@ -610,79 +544,6 @@ where
         |_, _, _, _, _| Ok(()),
         PayloadDecoder::finish,
         None,
-    )
-}
-
-/// Streaming internal-base variant. The base sink receives each decoded AU;
-/// no programme PCM is retained by the decoder core.
-#[allow(dead_code)]
-pub fn decode_internal_eac3_streaming_with_base_sink_and_policy<S, B>(
-    stream: &[u8],
-    config: PayloadDecoderConfig,
-    validation_profile: JocValidationProfile,
-    dither_values: &[f64],
-    base_policy: InternalBasePolicy,
-    sink: S,
-    base_sink: B,
-) -> Result<StreamingSceneSummary, DecodeEac3Error>
-where
-    S: FnMut(usize, &JocMetadataFrame, &DecodedPayloadFrame) -> Result<(), DecodeEac3Error>,
-    B: FnMut(usize, &DecodedAccessUnitPcm) -> Result<(), DecodeEac3Error>,
-{
-    decode_internal_eac3_core(
-        stream,
-        config,
-        validation_profile,
-        dither_values,
-        base_policy,
-        DialnormMode::Default,
-        true,
-        sink,
-        base_sink,
-        |_, _, _, _, _| Ok(()),
-        PayloadDecoder::finish_streaming,
-        None,
-    )
-}
-
-/// Streaming internal-base decode with one combined frame sink.
-///
-/// The combined sink receives the decoded JOC frame and its matching Base/LFE
-/// access unit while both are still bounded to the current access unit. This
-/// is the integration boundary used by the speaker render command; it does
-/// not change the decoder or bridge mathematics.
-#[allow(dead_code)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn decode_internal_eac3_streaming_with_render_sink_and_policy<S, B>(
-    stream: &[u8],
-    config: PayloadDecoderConfig,
-    validation_profile: JocValidationProfile,
-    dither_values: &[f64],
-    base_policy: InternalBasePolicy,
-    sink: S,
-    base_sink: B,
-    timing: Option<&mut DecodeStageTiming>,
-) -> Result<(StreamingSceneSummary, ReconstructionBasis), DecodeEac3Error>
-where
-    S: FnMut(
-        usize,
-        &JocMetadataFrame,
-        &DecodedPayloadFrame,
-        &DecodedJocAccessUnitPcm,
-        Option<&ReconstructionBasis>,
-    ) -> Result<(), DecodeEac3Error>,
-    B: FnMut(usize, &DecodedAccessUnitPcm) -> Result<(), DecodeEac3Error>,
-{
-    decode_internal_eac3_streaming_with_render_sink_and_policy_and_dialnorm(
-        stream,
-        config,
-        validation_profile,
-        dither_values,
-        base_policy,
-        DialnormMode::Default,
-        sink,
-        base_sink,
-        timing,
     )
 }
 
@@ -724,47 +585,6 @@ where
         sink,
         PayloadDecoder::finish_streaming_with_reconstruction_tail,
         timing,
-    )
-}
-
-/// Direct sequential raw-E-AC-3 decode path.
-///
-/// Unlike the legacy slice API, this path owns only one bounded access unit at
-/// a time. The J1R18 `PayloadDecoder` and `JocAccessUnitPcmDecoder` remain the
-/// sole decoding implementations; this function only supplies their input
-/// from the incremental container consumer.
-#[allow(dead_code)]
-#[allow(clippy::too_many_arguments)]
-pub fn decode_internal_eac3_reader_with_base_sink_and_policy<R, S, B>(
-    reader: R,
-    max_frame_bytes: usize,
-    config: PayloadDecoderConfig,
-    validation_profile: JocValidationProfile,
-    dither_values: &[f64],
-    base_policy: InternalBasePolicy,
-    sink: S,
-    base_sink: B,
-) -> Result<StreamingSceneSummary, DecodeEac3Error>
-where
-    R: Read,
-    S: FnMut(usize, &JocMetadataFrame, &DecodedPayloadFrame) -> Result<(), DecodeEac3Error>,
-    B: FnMut(usize, &DecodedAccessUnitPcm) -> Result<(), DecodeEac3Error>,
-{
-    let request = match validation_profile {
-        JocValidationProfile::EtsiStrict => ValidationProfileRequest::EtsiStrict,
-        JocValidationProfile::ObservedVendorCompat => {
-            ValidationProfileRequest::ObservedVendorCompat
-        }
-    };
-    decode_internal_eac3_reader_with_base_sink_and_policy_request(
-        reader,
-        max_frame_bytes,
-        config,
-        request,
-        dither_values,
-        base_policy,
-        sink,
-        base_sink,
     )
 }
 
@@ -874,8 +694,12 @@ pub(crate) fn preflight_adm_reader<R: Read>(
         }
         anchors.get_or_insert(unit_anchors);
 
-        let codec_profile =
-            binding_codec_profile_for_frame(&metadata, &parsed_oamd, joc_profile, oamd_profile);
+        let codec_profile = classify_binding_codec_profile_for_frame(
+            &metadata,
+            &parsed_oamd,
+            joc_profile,
+            oamd_profile,
+        );
         let facts = DecodedJocBindingFacts::from_programme_layout_with_profile(
             codec_profile,
             rows,
@@ -1123,8 +947,12 @@ where
         pcm.validate_joc_downmix_topology(parsed_joc.header.downmix_index)?;
         let parsed_oamd = parse_oamd_for_profile(&metadata.oamd, config.oamd, selected_profile)?;
         validate_complexity_index(metadata.complexity_index, parsed_oamd.prefix.object_count)?;
-        let frame_binding_profile =
-            binding_codec_profile_for_frame(&metadata, &parsed_oamd, joc_profile, oamd_profile);
+        let frame_binding_profile = classify_binding_codec_profile_for_frame(
+            &metadata,
+            &parsed_oamd,
+            joc_profile,
+            oamd_profile,
+        );
         if expected_binding_profile.is_some_and(|expected| expected != frame_binding_profile) {
             return Err(DecodeEac3Error::Sink(
                 "decoded JOC binding profile changed during ADM export".to_owned(),
@@ -1255,7 +1083,7 @@ where
         }?;
         let parsed_oamd = oamd_proof.parsed();
         validate_complexity_index(metadata.complexity_index, parsed_oamd.prefix.object_count)?;
-        let binding_profile = binding_codec_profile_for_frame(
+        let binding_profile = classify_binding_codec_profile_for_frame(
             &metadata,
             parsed_oamd,
             validation_profile,
