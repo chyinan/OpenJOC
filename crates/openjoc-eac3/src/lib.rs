@@ -2851,8 +2851,10 @@ fn classify_skip_field_run(fields: &[(usize, Vec<u8>)]) -> (CarrierClassificatio
             && previous_len == MAX_SKIP_FIELD_BYTES
             && !fragment.is_empty()
             && joined.len() + fragment.len() <= total
+            // A competing container may itself span several fields. Each
+            // suffix is strictly shorter, with at most six blocks per frame.
             && !matches!(
-                classify_emdf_carrier(fragment),
+                classify_skip_field_run(&fields[consumed..]).0,
                 CarrierClassification::Parsed(_) | CarrierClassification::TrailingData { .. }
             );
         if !continues {

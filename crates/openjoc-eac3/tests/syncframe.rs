@@ -3353,7 +3353,7 @@ fn joc_emdf_for_profile(vendor_compat: bool) -> Vec<u8> {
 
 /// Appends one unrelated payload (ID 1) per entry of `filler`, each with that
 /// many zero bytes, after the OAMD/JOC pair.
-fn joc_emdf_with_filler(vendor_compat: bool, filler: &[u8]) -> Vec<u8> {
+fn joc_emdf_with_filler(vendor_compat: bool, filler: &[u16]) -> Vec<u8> {
     let mut container = Bits::default();
     container.push(0, 2);
     container.push(0, 3);
@@ -3388,7 +3388,11 @@ fn joc_emdf_with_filler(vendor_compat: bool, filler: &[u8]) -> Vec<u8> {
         container.push(0, 1); // retain unknown payload
         container.push(1, 1); // frame aligned
         container.push(0, 9); // duplicates, priority and proc_allowed
-        container.push(u64::from(len), 8);
+        if len > 255 {
+            container.push(u64::from((len >> 8) - 1), 8);
+            container.push(1, 1); // variable-bits continuation
+        }
+        container.push(u64::from(len & 0xff), 8);
         container.push(0, 1); // variable-bits stop
         for _ in 0..len {
             container.push(0, 8);
@@ -3520,18 +3524,19 @@ fn extracts_joc_profile_from_an_exact_audio_block_skip_field() {
     );
 }
 
-/// One 1,536-sample access unit of independent two-block mono frames. The
+/// One 1,536-sample access unit of independent short mono frames. The
 /// first frame's blocks carry `fields` as consecutive `skipfld` ranges (an
 /// empty slice omits that block's field).
-fn two_block_skip_field_frame(fields: [&[u8]; 2]) -> Vec<u8> {
-    let mut bytes = two_block_skip_field_frame_single(fields, true);
-    for _ in 1..3 {
-        bytes.extend(two_block_skip_field_frame_single([&[], &[]], false));
+fn skip_field_access_unit<const N: usize>(fields: [&[u8]; N]) -> Vec<u8> {
+    assert!(matches!(N, 2 | 3));
+    let mut bytes = skip_field_frame_single(&fields, true);
+    for _ in 1..6 / N {
+        bytes.extend(skip_field_frame_single(&[&[][..]; N], false));
     }
     bytes
 }
 
-fn two_block_skip_field_frame_single(fields: [&[u8]; 2], convsync: bool) -> Vec<u8> {
+fn skip_field_frame_single(fields: &[&[u8]], convsync: bool) -> Vec<u8> {
     let size = 2048;
     let mut bits = Bits::default();
     bits.push(0x0b77, 16);
@@ -3539,7 +3544,7 @@ fn two_block_skip_field_frame_single(fields: [&[u8]; 2], convsync: bool) -> Vec<
     bits.push(0, 3);
     bits.push(u64::try_from(size / 2 - 1).expect("frame words"), 11);
     bits.push(0, 2); // 48 kHz
-    bits.push(1, 2); // two blocks
+    bits.push((fields.len() - 1) as u64, 2); // numblkscod
     bits.push(1, 3); // mono
     bits.push(0, 1); // no LFE
     bits.push(16, 5);
@@ -3557,7 +3562,9 @@ fn two_block_skip_field_frame_single(fields: [&[u8]; 2], convsync: bool) -> Vec<
     bits.push(0, 1); // transient processing
     bits.push(2, 7); // skip-field syntax only
     bits.push(1, 2); // block 0: D15
-    bits.push(0, 2); // block 1: reuse
+    for _ in &fields[1..] {
+        bits.push(0, 2); // reuse
+    }
     bits.push(0, 1); // converter exponent strategy absent
     bits.push(0, 6); // frame coarse SNR offset
     bits.push(0, 4); // frame fine SNR offset
@@ -3574,10 +3581,12 @@ fn two_block_skip_field_frame_single(fields: [&[u8]; 2], convsync: bool) -> Vec<
     bits.push(0, 1); // converter SNR offset absent
     push_skip_field(&mut bits, fields[0]);
 
-    bits.push(0, 1); // dynamic range absent
-    bits.push(0, 1); // SPX strategy reused
-    bits.push(0, 1); // converter SNR offset absent
-    push_skip_field(&mut bits, fields[1]);
+    for field in &fields[1..] {
+        bits.push(0, 1); // dynamic range absent
+        bits.push(0, 1); // SPX strategy reused
+        bits.push(0, 1); // converter SNR offset absent
+        push_skip_field(&mut bits, field);
+    }
 
     bits.bytes(size)
 }
@@ -3598,7 +3607,7 @@ fn reassembles_an_emdf_container_that_overflows_a_full_skip_field() {
     let emdf = joc_emdf_with_filler(false, &[200, 200, 100]);
     assert!(emdf.len() > 511, "container must overflow one skipfld");
     let (head, tail) = emdf.split_at(511);
-    let bytes = two_block_skip_field_frame([head, tail]);
+    let bytes = skip_field_access_unit([head, tail]);
     let frames = index_syncframes(&bytes).expect("frame");
     let unit = group_access_units(&frames).expect("unit")[0];
 
@@ -3639,24 +3648,53 @@ fn does_not_reassemble_skip_fields_outside_the_exact_overflow_shape() {
 
     // The first field ends short of the 511-byte `skipl` limit.
     let (head, tail) = emdf.split_at(510);
-    assert!(truncated(&two_block_skip_field_frame([head, tail])));
+    assert!(truncated(&skip_field_access_unit([head, tail])));
     // The continuation stops short of the declared container length.
     let (head, tail) = emdf.split_at(511);
-    assert!(truncated(&two_block_skip_field_frame([
+    assert!(truncated(&skip_field_access_unit([
         head,
         &tail[..tail.len() - 1]
     ])));
     // No continuation field follows.
-    assert!(truncated(&two_block_skip_field_frame([head, &[]])));
+    assert!(truncated(&skip_field_access_unit([head, &[]])));
+    assert!(truncated(&skip_field_access_unit([head, &[], tail])));
     // A continuation that starts its own complete container is a separate
     // candidate, not a fragment.
     let other = joc_emdf();
-    let mut padded = other.clone();
-    padded.resize(tail.len(), 0);
-    let frames_bytes = two_block_skip_field_frame([head, &padded]);
-    let frames = index_syncframes(&frames_bytes).expect("frame");
-    let unit = group_access_units(&frames).expect("unit")[0];
-    assert!(parse_joc_access_unit(&frames_bytes, &frames, unit).is_err());
+    assert_eq!(other.len(), tail.len());
+    assert!(truncated(&skip_field_access_unit([head, &other])));
+}
+
+#[test]
+fn rejects_a_continuation_that_starts_another_fragmented_container() {
+    let inner = joc_emdf_with_filler(false, &[200, 200, 100]);
+    // Align the end of the last opaque payload with the inner container's
+    // protection syntax. Both interpretations are then individually valid.
+    let mut outer = joc_emdf_with_filler(false, &[90, 90, 90, 90, 90, 549]);
+    let parse = |fields: [&[u8]; 3]| {
+        let bytes = skip_field_access_unit(fields);
+        let frames = index_syncframes(&bytes).unwrap();
+        let unit = group_access_units(&frames).unwrap()[0];
+        extract_joc_access_unit(&bytes, &frames, unit)
+    };
+    assert!(
+        parse([&outer[..511], &outer[511..1022], &outer[1022..]])
+            .unwrap()
+            .is_some()
+    );
+    let (middle, tail) = inner.split_at(511);
+    assert!(parse([&[], middle, tail]).unwrap().is_some());
+    outer[511..].copy_from_slice(&inner);
+    openjoc_emdf::parse_emdf_sync(&outer).expect("also valid as a single container");
+    assert!(matches!(
+        parse([&outer[..511], middle, tail]),
+        Err(Eac3Error::Emdf(
+            openjoc_emdf::EmdfError::TruncatedContainer {
+                declared: 1037,
+                available: 507
+            }
+        ))
+    ));
 }
 
 #[test]

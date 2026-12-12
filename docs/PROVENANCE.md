@@ -1356,25 +1356,21 @@ timeline-ordering invariant, not an object/audio binding claim.
   The inspected specifications do not state that one E-AC-3 `skipfld` may
   carry multiple concatenated containers or nonzero user padding after a
   container, and OpenJOC does not implement those interpretations.
-- Overflow across consecutive blocks. The 9-bit `skipl` bounds one `skipfld`
-  at 511 bytes, while the Annex H 16-bit length allows a container well past
-  that, so a container longer than 507 bytes cannot be carried by a single
-  field. A downstream player met legacy Annex J I0 + D0 streams whose D0
-  continues such a container in the next block's `skipfld`; previously the
-  first field failed as a truncated container and the access unit lost its
-  objects. The inspected pages neither describe nor forbid this, so it is accepted as a
-  bounded compatibility recovery, not a normative carriage rule, and only
-  when every condition holds: the first field starts with the EMDF syncword,
-  fills `skipl` exactly (511 bytes) and its declared container is truncated
-  by the field end; each continuation comes from the immediately following
-  block of the same syncframe; every fragment but the last is exactly 511
-  bytes; no continuation is itself a complete container; and the fragments
-  end exactly at the declared length. The joined bytes then go through the
-  same bounded classifier. Any other shape keeps the single-field result, so
-  a short first field, a missing or short continuation, a gap between blocks,
-  or a continuation that starts its own container is still reported as a
-  truncated container. Fragments are never joined across syncframes or
-  substreams.
+- Overflow across consecutive blocks. The 9-bit `skipl` limits one `skipfld`
+  to 511 bytes. The four-byte EMDF sync header leaves 507 bytes for the
+  container body declared by the Annex H 16-bit length. A downstream player
+  encountered legacy Annex J I0 + D0 streams where D0 continues a longer
+  body in the next block's `skipfld`. The inspected pages leave this case
+  unspecified. OpenJOC supports it as a bounded compatibility recovery.
+  The first field must start with the EMDF syncword and end before the
+  declared container ends. Every field except the last must contain exactly
+  511 bytes. All fragments must occupy consecutive blocks of one syncframe
+  and together exhaust the declared length exactly. Each continuation is
+  checked as a possible container start, including containers that would
+  themselves span subsequent blocks. A competing container or a field layout
+  that violates these bounds preserves the first field's
+  `TruncatedContainer` error. Otherwise the joined bytes go through the same
+  bounded classifier.
   Whether a `skipfld` dummy-data field is an authorized JOC/EMDF carrier is an
   unresolved carriage-semantic question, not an implementation license to
   search for magic bytes.
