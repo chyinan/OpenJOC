@@ -39,8 +39,5 @@ serde_json = "1"
 sha2 = "0.10"
 terminal_size = "0.4"
 
-[dev-dependencies]
-openjoc-wave = { version = "0.21.1", path = "../openjoc-wave" }
-
 [lints]
 workspace = true

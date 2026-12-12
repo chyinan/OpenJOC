@@ -11,10 +11,10 @@ rust-version.workspace = true
 openjoc-scene = { version = "0.21.1", path = "../openjoc-scene" }
 roxmltree = "0.21.1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 
 [dev-dependencies]
 openjoc-joc = { version = "0.21.1", path = "../openjoc-joc" }
+serde_json = "1"
 
 [lints]
 workspace = true
