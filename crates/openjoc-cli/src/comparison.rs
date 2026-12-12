@@ -3,8 +3,6 @@
 //! These types describe how decoded samples are measured. They never alter
 //! decoding, trimming, presentation, or stateful decoder behavior.
 
-#![allow(dead_code)]
-
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

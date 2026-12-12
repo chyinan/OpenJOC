@@ -1,6 +1,7 @@
 // pattern: Imperative Shell
 
 mod banner;
+#[cfg(test)]
 mod comparison;
 mod eac3_decode;
 mod fixture_census;

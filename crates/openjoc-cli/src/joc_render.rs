@@ -439,7 +439,6 @@ impl RenderControl {
         Ok(())
     }
 
-    #[allow(dead_code)]
     fn reset(&mut self) {
         self.consumed_updates.fill(false);
     }
@@ -730,7 +729,7 @@ impl PeakNormalization {
     }
 
     /// Measures sample peak across every physical output channel and sample.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn sample_peak(block: &RenderedBlock) -> Result<f64, JocRenderError> {
         let mut peak = 0.0_f64;
         for channel in &block.channels {
@@ -1120,9 +1119,9 @@ impl JocSpeakerRenderer {
 
     /// Compatibility entry point for already aligned/synthetic bridge frames.
     /// The normal `render-joc` path uses
-    /// [`Self::render_frame_aligned_with_pcm_planes`] so raw causal QMF output
+    /// [`Self::render_frame_aligned_with_splice_tail`] so raw causal QMF output
     /// cannot bypass reconstruction timeline ownership.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn render_frame(
         &mut self,
         frame_index: usize,
@@ -1136,6 +1135,7 @@ impl JocSpeakerRenderer {
         self.render_frame_with_pcm_planes(frame_index, frame, &planes)
     }
 
+    #[cfg(test)]
     fn render_frame_with_pcm_planes(
         &mut self,
         frame_index: usize,
@@ -1154,8 +1154,8 @@ impl JocSpeakerRenderer {
     /// intervals available after the declared QMF delay.
     /// This legacy/synthetic adapter owns two non-aliasing clones of the
     /// caller's single-plane PCM. Production compressed-media paths use
-    /// [`Self::render_frame_aligned_with_pcm_planes`] instead.
-    #[allow(dead_code)]
+    /// [`Self::render_frame_aligned_with_splice_tail`] instead.
+    #[cfg(test)]
     pub fn render_frame_aligned(
         &mut self,
         frame_index: usize,
@@ -1169,6 +1169,7 @@ impl JocSpeakerRenderer {
         self.render_frame_aligned_with_pcm_planes(frame_index, frame, &planes)
     }
 
+    #[cfg(test)]
     pub fn render_frame_aligned_with_pcm_planes(
         &mut self,
         frame_index: usize,
@@ -1814,7 +1815,7 @@ impl JocSpeakerRenderer {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn diagnostics(
         &self,
         requested_layout: &str,
@@ -2299,7 +2300,7 @@ impl JocBinauralRenderer {
     /// Partitioned rendering may return several fixed-size blocks because the
     /// decoder frame size need not equal the selected convolution partition.
     /// Compatibility entry point for already aligned/synthetic bridge frames.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn render_frame(
         &mut self,
         frame_index: usize,
@@ -2322,33 +2323,6 @@ impl JocBinauralRenderer {
             self.stage_timings.binaural_render += start.elapsed();
         }
         Ok(result)
-    }
-
-    /// Queues raw reconstruction output and renders all complete aligned
-    /// intervals available after the declared QMF delay.
-    /// This is retained only for legacy/synthetic single-plane callers;
-    /// production compressed-media paths supply explicit PCM planes.
-    #[allow(dead_code)]
-    pub fn render_frame_aligned(
-        &mut self,
-        frame_index: usize,
-        frame: &DecodedPayloadFrame,
-        base: &DecodedAccessUnitPcm,
-    ) -> Result<Vec<BinauralRenderedBlock>, JocRenderError> {
-        let planes = DecodedJocAccessUnitPcm {
-            compatibility_pcm: base.clone(),
-            joc_input_pcm: base.clone(),
-        };
-        self.render_frame_aligned_with_pcm_planes(frame_index, frame, &planes)
-    }
-
-    pub fn render_frame_aligned_with_pcm_planes(
-        &mut self,
-        frame_index: usize,
-        frame: &DecodedPayloadFrame,
-        pcm_planes: &DecodedJocAccessUnitPcm,
-    ) -> Result<Vec<BinauralRenderedBlock>, JocRenderError> {
-        self.render_frame_aligned_with_splice_tail(frame_index, frame, pcm_planes, None)
     }
 
     pub fn render_frame_aligned_with_splice_tail(
@@ -2423,7 +2397,7 @@ impl JocBinauralRenderer {
     }
 
     /// Finishes bridge validation and drains the complete binaural FIR tail.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn finish(&mut self) -> Result<Vec<BinauralRenderedBlock>, JocRenderError> {
         if self.finished {
             return Err(JocRenderError::BinauralOutput(
@@ -2555,7 +2529,7 @@ impl JocBinauralRenderer {
     }
 
     /// Returns the user-facing diagnostic summary for this mode.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn diagnostics(
         &self,
         sofa_file: &Path,
