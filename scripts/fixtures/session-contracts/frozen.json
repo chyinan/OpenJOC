@@ -38,9 +38,10 @@
   "inputs": {
     "Cargo.lock": "2fd7b9fc700c35411fd5a824aefb38c3ec8e2651394479ba30de89cb0ff5d5c7",
     "crates/openjoc-wasm/testdata/joc.lifecycle.ec3": "b860509a1613134931e1e39b9d2b6d4d31687b1a6586d8e2bcf5fe99e7da14f8",
-    "crates/openjoc-api/tests/session_constructors.rs": "c8c6afe1400b73468313d43796c3bfa004864cdfe1be9e5948f56e6e77972d9e",
-    "crates/openjoc-api/src/terminal_error_contract.rs": "4b93ed26d6e5d38675ab7c5729c78377caa5f78d8c293e4fa94e4e9ff9cf7d47",
-    "crates/openjoc-api/src/session_lifecycle_contract.rs": "55d923cbd8af5b34e770f7f0a5d09ec06ff49c6c1a598cd1c35f77742ddacb96"
+    "crates/openjoc-api/tests/fixtures/joc.lifecycle.ec3": "b860509a1613134931e1e39b9d2b6d4d31687b1a6586d8e2bcf5fe99e7da14f8",
+    "crates/openjoc-api/tests/session_constructors.rs": "07a6424701ae577c9a855fe87a47bb9e981a924b1470738ae39eab8bc9221317",
+    "crates/openjoc-api/src/terminal_error_contract.rs": "797b318e023a611130bcf9e79a3f6ccb517c67e6b066433622c6473a6635f2e6",
+    "crates/openjoc-api/src/session_lifecycle_contract.rs": "ec10db2d113f5abb40ca677e29d69d3b55ea3fe5ee09665b55e3ac76b8a25f59"
   },
   "suites": {
     "constructors": {

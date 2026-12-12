@@ -2522,7 +2522,7 @@ mod stream_lifecycle_tests {
             openjoc_stream_decoder_create(&raw const config, &raw mut stream),
             openjoc_status::OPENJOC_STATUS_OK
         );
-        let fixture = include_bytes!("../../openjoc-wasm/testdata/joc.lifecycle.ec3");
+        let fixture = include_bytes!("../tests/fixtures/joc.lifecycle.ec3");
         // SAFETY: successful creation returned a live exclusively owned handle.
         let decoder = unsafe { &mut (*stream).decoder };
         for cycle in 0..2 {

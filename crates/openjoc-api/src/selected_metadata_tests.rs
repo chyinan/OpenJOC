@@ -1,6 +1,6 @@
 use super::*;
 
-const FIXTURE: &[u8] = include_bytes!("../../openjoc-wasm/testdata/joc.lifecycle.ec3");
+const FIXTURE: &[u8] = include_bytes!("../tests/fixtures/joc.lifecycle.ec3");
 
 #[test]
 fn selected_metadata_retains_identical_ordinary_payload_for_all_profiles() {

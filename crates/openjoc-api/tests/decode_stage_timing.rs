@@ -8,7 +8,7 @@ use openjoc_api::{
 };
 use openjoc_eac3::{group_access_units, index_syncframes};
 
-const FIXTURE: &[u8] = include_bytes!("../../openjoc-wasm/testdata/joc.lifecycle.ec3");
+const FIXTURE: &[u8] = include_bytes!("fixtures/joc.lifecycle.ec3");
 
 #[derive(Clone, Copy)]
 struct FixtureAu {

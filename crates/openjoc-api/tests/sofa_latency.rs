@@ -1,5 +1,5 @@
 #[allow(dead_code)]
-#[path = "../../openjoc-wasm/tests/support/sofa.rs"]
+#[path = "support/sofa.rs"]
 mod sofa_fixture;
 
 use openjoc_api::{

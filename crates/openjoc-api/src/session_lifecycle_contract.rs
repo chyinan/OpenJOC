@@ -41,7 +41,7 @@ fn session(mode: Mode, epoch: u64) -> OpenJocSession {
 }
 
 fn packet(index: usize, origin: i64, discontinuity: bool) -> OpenJocPacket<'static> {
-    let bytes = include_bytes!("../../openjoc-wasm/testdata/joc.lifecycle.ec3");
+    let bytes = include_bytes!("../tests/fixtures/joc.lifecycle.ec3");
     let frames = index_syncframes(bytes).unwrap();
     let units = group_access_units(&frames).unwrap();
     let unit = units[index];

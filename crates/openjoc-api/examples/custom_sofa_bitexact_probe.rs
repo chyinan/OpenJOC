@@ -1,7 +1,7 @@
 //! Evidence-only public-API custom-SOFA capture.
 //! Output uses the existing pcm_regression_probe manifest/PCM representation.
 #[allow(dead_code)]
-#[path = "../../openjoc-wasm/tests/support/sofa.rs"]
+#[path = "../tests/support/sofa.rs"]
 mod sofa_fixture;
 
 use openjoc_api::{
