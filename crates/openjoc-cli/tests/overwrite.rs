@@ -203,11 +203,7 @@ fn assert_overwrite_refuses_directory(directory_name: &str) {
     let marker = directory.join("existing.txt");
     fs::create_dir_all(&directory).expect("directory occupying destination");
     fs::write(&marker, b"keep this file").expect("existing directory contents");
-    fs::write(
-        &input,
-        include_bytes!("../../openjoc-wasm/testdata/joc.ec3"),
-    )
-    .expect("synthetic input");
+    fs::write(&input, include_bytes!("fixtures/joc.ec3")).expect("synthetic input");
     let other = if directory == output {
         &report
     } else {

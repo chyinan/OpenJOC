@@ -4378,7 +4378,7 @@ mod tests {
         // Concatenate complete, unchanged public synthetic AUs. Their sequence
         // counts 1..=6, 1..=6 naturally reset the decoder at AU 6, under strict
         // validation. No compressed metadata or decoded PCM is modified.
-        let input = include_bytes!("../../openjoc-api/tests/fixtures/timestamps.ec3").repeat(2);
+        let input = include_bytes!("../tests/fixtures/timestamps.ec3").repeat(2);
         let dither = crate::deterministic_dither_values();
         let mut renderer = JocSpeakerRenderer::new(layout, control(false, 6)).unwrap();
         // Repeat after a complete drain and explicit reset to cover stream reuse.
@@ -6653,7 +6653,7 @@ mod tests {
     #[test]
     fn custom_caf_fixture_faces_front_and_presets_keep_existing_metadata() {
         let layout = openjoc_scene::SpeakerLayout::from_json_str(include_str!(
-            "../../../fixtures/speaker-layouts/studio-irregular.json"
+            "../tests/fixtures/studio-irregular.json"
         ))
         .unwrap();
         for (index, label) in layout.channel_labels().iter().enumerate().take(3) {

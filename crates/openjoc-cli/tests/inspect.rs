@@ -1025,7 +1025,7 @@ fn render_reader_errors_keep_programme_frame_and_byte_offsets() {
         std::process::id()
     ));
     fs::create_dir_all(&root).unwrap();
-    let original = include_bytes!("../../openjoc-wasm/testdata/joc.ec3");
+    let original = include_bytes!("fixtures/joc.ec3");
     let frames = openjoc_eac3::index_syncframes(original).unwrap();
     assert_eq!(frames.len(), 8);
     let mut dependent = original[..frames[0].header.frame_size].to_vec();

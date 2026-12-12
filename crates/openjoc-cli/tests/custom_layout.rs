@@ -28,11 +28,7 @@ impl Fixture {
         let input = root.join("input.ec3");
         // Complete, unchanged public AUs with ordinary sequence counts 1..=6.
         // No compressed metadata, decoded PCM, or reference oracle is modified.
-        fs::write(
-            &input,
-            include_bytes!("../../openjoc-api/tests/fixtures/timestamps.ec3"),
-        )
-        .unwrap();
+        fs::write(&input, include_bytes!("fixtures/timestamps.ec3")).unwrap();
         let topology = root.join("topology.json");
         let records: Vec<_> = ["FL", "FR", "FC", "Ls", "Rs", "FC"]
             .into_iter()
@@ -194,10 +190,7 @@ fn caf_chunk(bytes: &[u8], name: [u8; 4]) -> &[u8] {
 }
 
 fn irregular() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../fixtures/speaker-layouts/studio-irregular.json"
-    ))
-    .unwrap()
+    serde_json::from_str(include_str!("fixtures/studio-irregular.json")).unwrap()
 }
 
 fn six_channels() -> Value {
