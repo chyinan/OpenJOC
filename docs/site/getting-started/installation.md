@@ -98,4 +98,7 @@ openjoc --help
 openjoc self-test
 ```
 
-`self-test` reports a missing optional public fixture as `NOT_APPLICABLE`; that result is not silent success for a fixture-dependent check.
+The ADM check uses a small scene built into the CLI and runs from any directory.
+`C_ABI` is `NOT_APPLICABLE` because the CLI does not link or test the C ABI.
+Without an optional public JOC fixture, the fixture-dependent checks also report
+`NOT_APPLICABLE`, not a pass.

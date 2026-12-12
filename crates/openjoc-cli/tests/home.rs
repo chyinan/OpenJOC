@@ -5,6 +5,25 @@ fn openjoc() -> Command {
 }
 
 #[test]
+fn self_test_runs_without_checkout_files_and_reports_only_exercised_checks() {
+    let result = openjoc()
+        .arg("self-test")
+        .env_remove("OPENJOC_PUBLIC_JOC_FIXTURE")
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+        .output()
+        .expect("run installed self-test");
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        result.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(stdout.contains("ADM_EXPORT   PASS"));
+    assert!(stdout.contains("C_ABI        NOT_APPLICABLE"));
+    assert!(stdout.contains("FIXTURE      NOT_APPLICABLE"));
+}
+
+#[test]
 fn redirected_root_help_is_plain_and_lists_real_commands() {
     let result = openjoc().arg("--help").output().expect("run openjoc");
     assert!(

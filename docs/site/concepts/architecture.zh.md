@@ -7,7 +7,9 @@
 
 OpenJOC 直接实现空间渲染 DSP，而不是把对象渲染交给平台专用的空间音频引擎。操作系统音频 API 可以用于集成和 I/O，但不会决定 OpenJOC 的空间渲染结果。所有平台使用同一个渲染器和同一套空间语义。
 
-CLI、GStreamer 插件和 FFmpeg 外部桥接都只是同一个 `OpenJocSession` 之上的传输前端，不包含各自独立的渲染流程。GStreamer 负责自己的 buffer/caps/segment 生命周期；FFmpeg 桥接使用 libavformat 完成解复用，并使用公开的 libavutil AVFrame 分配方式。在这两条路径中，E-AC-3/JOC 解码、场景构建、DRC/Dialnorm、扬声器渲染、双耳 HRTF 渲染、延迟和排空状态都由 OpenJOC 保持负责。
+GStreamer 插件、FFmpeg 外部桥接和普通的 `render-joc` 命令都使用 `OpenJocSession`。指定拓扑、单独输出某类诊断贡献，或在双耳渲染中选择分区卷积、生成性能报告或启用峰值归一化时，CLI 会直接调用共享渲染组件。这些路径复用底层 DSP，但不经过同一套会话管理。
+
+GStreamer 负责自己的 buffer/caps/segment 生命周期；FFmpeg 桥接使用 libavformat 完成解复用，并使用公开的 libavutil AVFrame 分配方式。在这两条路径中，E-AC-3/JOC 解码、场景构建、DRC/Dialnorm、扬声器渲染、双耳 HRTF 渲染、延迟和排空状态都由 OpenJOC 保持负责。
 
 ## 数据流
 

@@ -11,8 +11,15 @@ class PackagedFixturesTests(unittest.TestCase):
     def test_api_and_capi_mirrors(self):
         api = CRATES / "openjoc-api/tests"
         capi = CRATES / "openjoc-capi/tests"
+        cli = CRATES / "openjoc-cli/tests/fixtures"
         lifecycle = CRATES / "openjoc-wasm/testdata/joc.lifecycle.ec3"
         mirrors = [
+            (api / "fixtures/timestamps.ec3", cli / "timestamps.ec3"),
+            (CRATES / "openjoc-wasm/testdata/joc.ec3", cli / "joc.ec3"),
+            (CRATES.parent / "fixtures/speaker-layouts/studio-irregular.json",
+             cli / "studio-irregular.json"),
+            (CRATES.parent / "fixtures/adm/reconstructed-scene.json",
+             CRATES / "openjoc-cli/fixtures/adm/reconstructed-scene.json"),
             (lifecycle, api / "fixtures/joc.lifecycle.ec3"),
             (lifecycle, capi / "fixtures/joc.lifecycle.ec3"),
             (CRATES / "openjoc-wasm/tests/support/sofa.rs", api / "support/sofa.rs"),

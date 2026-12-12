@@ -814,13 +814,15 @@ def normalize_hrtf_distribution_lock(lock: dict) -> None:
 
 
 def validate_versioned_dependencies(baseline_root: Path, candidate_root: Path) -> None:
-    """Compare Cargo metadata with exact release, parser and native-layout allowances.
+    """Compare Cargo metadata with exact, audited manifest allowances.
 
     The oracle files are never rewritten. Workspace identities and paths come from
     its pinned manifest, not a name prefix or the candidate's dependency claims.
     The scene parser may enable only float_roundtrip on the same serde_json version.
     Only the native plugin may add the optional scene dependency, its gstreamer
     feature activation and the matching lock edge, together as one exact variant.
+    ADM may move the unchanged serde_json requirement to dev-only, and CLI may
+    remove a duplicate openjoc-wave dev edge. Neither changes the lock comparison.
     External package records, dependency edges and every other TOML field stay exact.
     """
     def read(path: Path) -> dict:
@@ -899,7 +901,7 @@ def validate_versioned_dependencies(baseline_root: Path, candidate_root: Path) -
                         raise GateError(f"wrong internal dependency version: {member}:{alias}")
                     dependency["version"] = old
         # Correct scene JSON parsing without rewriting the frozen oracle or
-        # relaxing any PCM comparison. Reject every other dependency change.
+        # relaxing any PCM comparison.
         if member == "crates/openjoc-scene":
             baseline_json = baseline.get("dependencies", {}).get("serde_json")
             candidate_json = candidate.get("dependencies", {}).get("serde_json")
@@ -917,6 +919,27 @@ def validate_versioned_dependencies(baseline_root: Path, candidate_root: Path) -
                 native_scene_dependency = True
                 baseline = native_layout
         normalize_hrtf_distribution_manifest(member, candidate, old, new)
+        # Accept only full manifests matching the audited ADM/CLI cleanup.
+        dependencies = baseline.get("dependencies", {})
+        dev_dependencies = baseline.get("dev-dependencies", {})
+        if (member == "crates/openjoc-adm"
+                and dependencies.get("serde_json") == "1"
+                and "serde_json" not in dev_dependencies):
+            adm_example_only = copy.deepcopy(baseline)
+            adm_example_only.setdefault("dev-dependencies", {})["serde_json"] = (
+                adm_example_only["dependencies"].pop("serde_json")
+            )
+            if same_metadata(candidate, adm_example_only):
+                candidate = baseline
+        if (member == "crates/openjoc-cli"
+                and "openjoc-wave" in dev_dependencies
+                and same_metadata(dev_dependencies["openjoc-wave"], dependencies.get("openjoc-wave"))):
+            cli_without_duplicate = copy.deepcopy(baseline)
+            cli_without_duplicate["dev-dependencies"].pop("openjoc-wave")
+            if not cli_without_duplicate["dev-dependencies"]:
+                cli_without_duplicate.pop("dev-dependencies")
+            if same_metadata(candidate, cli_without_duplicate):
+                candidate = baseline
         if candidate != baseline:
             raise GateError(f"package manifest differs beyond audited allowances: {member}")
         normalized_manifests.append((candidate, baseline))

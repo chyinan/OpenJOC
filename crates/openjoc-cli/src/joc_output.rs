@@ -2,7 +2,9 @@
 //! Serialization and publication are kept separate from speaker/binaural DSP.
 
 use super::{JocRenderError, RenderedBlock};
-use openjoc_scene::{SemanticChannelLayout, SpeakerLayout, SpeakerLayoutPreset};
+#[cfg(test)]
+use openjoc_scene::SpeakerLayoutPreset;
+use openjoc_scene::{SemanticChannelLayout, SpeakerLayout};
 use openjoc_wave::{
     CafChannelDescription, CafWriter, Clipping, Dither, SampleFormat, WaveEncodeOptions, WaveWriter,
 };
@@ -165,7 +167,7 @@ impl JocWavOutput {
     /// Creates transactional output for one of the admitted speaker layouts.
     /// The WAV header carries the standard speaker mask matching the preset's
     /// explicit public channel identities and order.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn new_for_speaker_layout(
         output: &Path,
         format: SampleFormat,
@@ -418,7 +420,7 @@ pub enum JocPcmOutput {
 }
 
 impl JocPcmOutput {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn new_for_speaker_layout(
         output: &Path,
         format: SampleFormat,

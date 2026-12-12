@@ -153,7 +153,7 @@ fn export_adm_refuses_existing_sidecar_without_overwrite() {
     let report = root.join("new.adm-report.json");
     fs::write(&report, b"keep this report").unwrap();
     let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/adm/reconstructed-scene.json");
+        .join("fixtures/adm/reconstructed-scene.json");
     let result = Command::new(env!("CARGO_BIN_EXE_openjoc"))
         .arg("export-adm")
         .arg(input)
@@ -203,11 +203,7 @@ fn assert_overwrite_refuses_directory(directory_name: &str) {
     let marker = directory.join("existing.txt");
     fs::create_dir_all(&directory).expect("directory occupying destination");
     fs::write(&marker, b"keep this file").expect("existing directory contents");
-    fs::write(
-        &input,
-        include_bytes!("../../openjoc-wasm/testdata/joc.ec3"),
-    )
-    .expect("synthetic input");
+    fs::write(&input, include_bytes!("fixtures/joc.ec3")).expect("synthetic input");
     let other = if directory == output {
         &report
     } else {
