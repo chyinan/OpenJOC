@@ -4,9 +4,9 @@
 
 use openjoc_container::{InputMediaKind, load_eac3};
 use openjoc_eac3::{
-    Eac3Error, classify_skip_field_emdf, extract_auxdata, group_access_units,
-    has_joc_extension_flag, index_syncframes, inspect_audio_block_carriers, parse_bsi,
-    parse_joc_access_unit, parse_joc_addbsi, validate_joc_access_unit,
+    Eac3Error, SkipFieldFragment, extract_auxdata, group_access_units, has_joc_extension_flag,
+    index_syncframes, inspect_skip_field_carriers, parse_bsi, parse_joc_access_unit,
+    parse_joc_addbsi, validate_joc_access_unit,
 };
 use openjoc_emdf::{
     CarrierClassification, EmdfError, JocProfileDeviation, JocValidationProfile,
@@ -1126,19 +1126,26 @@ fn inspect_first_audio_block(
     entry: openjoc_eac3::SyncframeIndexEntry,
     frame: &[u8],
 ) {
-    let examined_before = report.audio_block_skip_field_examined_count;
-    let result = inspect_audio_block_carriers(frame, |carrier| {
-        report.audio_block_skip_field_examined_count += 1;
-        if let Some(skip) = carrier.skip_field.clone() {
+    let inspection = inspect_skip_field_carriers(frame);
+    report.audio_block_skip_field_examined_count += inspection.examined_blocks;
+    for (fields, classification) in inspection.carriers() {
+        for field in fields {
             report.audio_block_skip_field_presence_count += 1;
             *report
                 .skip_field_byte_lengths
-                .entry(skip.bytes.len())
+                .entry(field.bytes.len())
                 .or_default() += 1;
-            inspect_skip_field_carrier(report, access_unit, frame_index, entry, carrier, &skip);
         }
-    });
-    match result {
+        inspect_skip_field_carrier(
+            report,
+            access_unit,
+            frame_index,
+            entry,
+            fields,
+            classification,
+        );
+    }
+    match inspection.traversal {
         Ok(summary) => {
             report.audio_block_skip_field_unresolved_count += summary.unresolved_blocks;
             report.audio_block_malformed_mantissa_count += summary.malformed_mantissa_count;
@@ -1186,11 +1193,8 @@ fn inspect_first_audio_block(
             }
         }
         Err(error) => {
-            let examined_in_frame = report
-                .audio_block_skip_field_examined_count
-                .saturating_sub(examined_before);
             report.audio_block_skip_field_unresolved_count +=
-                usize::from(entry.header.audio_blocks).saturating_sub(examined_in_frame);
+                usize::from(entry.header.audio_blocks).saturating_sub(inspection.examined_blocks);
             record_failure(
                 report,
                 access_unit,
@@ -1209,30 +1213,23 @@ fn inspect_skip_field_carrier(
     access_unit: usize,
     frame_index: usize,
     entry: openjoc_eac3::SyncframeIndexEntry,
-    carrier: &openjoc_eac3::AudioBlockCarrier,
-    skip: &openjoc_eac3::AuxiliaryData,
+    fields: &[SkipFieldFragment],
+    classification: CarrierClassification,
 ) {
     report.skip_field_examined_as_carrier_candidate_count += 1;
-    let start_bit = entry
-        .offset
-        .checked_mul(8)
-        .and_then(|offset| {
-            carrier
-                .skip_field_start_offset_bits
-                .and_then(|start| offset.checked_add(start))
-        })
-        .unwrap_or(0);
-    let frame_relative_start_bit = carrier.skip_field_start_offset_bits.unwrap_or(0);
-    let length_bits = skip.bit_len;
-    let mut attempt = CarrierAttempt {
+    let physical_field = |field: &SkipFieldFragment| CarrierAttempt {
         location: "audio_block_skipfld".to_owned(),
         access_unit,
         syncframe: frame_index,
         substream_id: entry.header.substream_id,
-        audio_block: Some(carrier.block_index),
-        frame_relative_start_bit,
-        start_bit,
-        length_bits,
+        audio_block: Some(field.block_index),
+        frame_relative_start_bit: field.start_offset_bits,
+        start_bit: entry
+            .offset
+            .checked_mul(8)
+            .and_then(|start| start.checked_add(field.start_offset_bits))
+            .unwrap_or(0),
+        length_bits: field.bytes.len() * 8,
         result: String::new(),
         payload_ids: Vec::new(),
         payload_sizes: Vec::new(),
@@ -1241,7 +1238,8 @@ fn inspect_skip_field_carrier(
         profile_validations: Vec::new(),
         error: None,
     };
-    match classify_skip_field_emdf(skip) {
+    let mut attempt = physical_field(&fields[0]);
+    match classification {
         CarrierClassification::NonEmdf => {
             report.skip_field_non_emdf_count += 1;
             "non_emdf".clone_into(&mut attempt.result);
@@ -1321,6 +1319,12 @@ fn inspect_skip_field_carrier(
         }
     }
     report.emdf_attempts.push(attempt);
+    // Keep one row per physical range so gaps between blocks remain explicit.
+    for field in &fields[1..] {
+        let mut continuation = physical_field(field);
+        "emdf_continuation".clone_into(&mut continuation.result);
+        report.emdf_attempts.push(continuation);
+    }
 }
 
 fn is_unsupported_emdf(error: &EmdfError) -> bool {

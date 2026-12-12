@@ -2568,6 +2568,65 @@ pub fn classify_skip_field_emdf(auxdata: &AuxiliaryData) -> CarrierClassificatio
     classify_emdf_carrier(&auxdata.bytes)
 }
 
+/// One physical `skipfld` in a syncframe, in audio-block order.
+#[derive(Debug)]
+pub struct SkipFieldFragment {
+    pub block_index: usize,
+    /// Frame-relative bit offset of the first data byte, after `skipl`.
+    pub start_offset_bits: usize,
+    pub bytes: Vec<u8>,
+}
+
+/// Reached fields remain available to diagnostics if traversal later fails.
+#[derive(Debug)]
+pub struct SkipFieldInspection {
+    pub examined_blocks: usize,
+    pub traversal: Result<AudioBlockCarrierReport, Eac3Error>,
+    fields: Vec<SkipFieldFragment>,
+}
+
+impl SkipFieldInspection {
+    /// Yields each logical carrier once together with its nonempty slice of
+    /// physical fields. Concatenating the field bytes gives the classified range.
+    pub fn carriers(&self) -> impl Iterator<Item = (&[SkipFieldFragment], CarrierClassification)> {
+        let mut remaining = self.fields.as_slice();
+        std::iter::from_fn(move || {
+            if remaining.is_empty() {
+                return None;
+            }
+            let (classification, consumed) = classify_skip_field_run(remaining);
+            let (fields, rest) = remaining.split_at(consumed);
+            remaining = rest;
+            Some((fields, classification))
+        })
+    }
+}
+
+/// Walks a single syncframe and retains the physical ranges of its EMDF
+/// candidates. Check `traversal` before treating the inventory as complete.
+#[must_use]
+pub fn inspect_skip_field_carriers(frame: &[u8]) -> SkipFieldInspection {
+    let mut fields = Vec::new();
+    let mut examined_blocks = 0;
+    let traversal = inspect_audio_block_carriers(frame, |carrier| {
+        examined_blocks += 1;
+        if let (Some(skip), Some(start_offset_bits)) =
+            (&carrier.skip_field, carrier.skip_field_start_offset_bits)
+        {
+            fields.push(SkipFieldFragment {
+                block_index: carrier.block_index,
+                start_offset_bits,
+                bytes: skip.bytes.clone(),
+            });
+        }
+    });
+    SkipFieldInspection {
+        examined_blocks,
+        traversal,
+        fields,
+    }
+}
+
 /// Parses one TS 103 420 candidate carried through frame-end auxiliary data.
 ///
 /// # Errors
@@ -2599,7 +2658,10 @@ pub fn extract_aux_joc_access_unit(
 /// `skipfld` diagnostic candidate.
 ///
 /// This parser never combines
-/// payloads from separate carriers; a duplicate or incomplete placement is a
+/// payloads from separate carriers; the one exception is an EMDF container
+/// that overflows a full 511-byte `skipfld` into the next blocks' fields,
+/// which is reassembled only under the exact rules documented in
+/// `docs/PROVENANCE.md`; a duplicate or incomplete placement is a
 /// structured parse error. It does not apply table 55/56 profile validation.
 pub fn parse_joc_access_unit(
     stream: &[u8],
@@ -2774,38 +2836,25 @@ fn inspect_skip_joc_carriers(
     if !parsed_frame.syntax.skip_field() {
         return Ok(());
     }
-    let mut carrier_error = None;
-    let report = inspect_audio_block_carriers(frame, |carrier| {
-        let Some(skip) = carrier.skip_field.as_ref() else {
-            return;
-        };
-        match classify_skip_field_emdf(skip) {
+    let inspection = inspect_skip_field_carriers(frame);
+    let report = inspection.traversal.as_ref().map_err(Clone::clone)?;
+    for (_, classification) in inspection.carriers() {
+        match classification {
             CarrierClassification::NonEmdf => {}
             CarrierClassification::Parsed(parsed) => {
-                if carrier_error.is_none() {
-                    carrier_error = register_joc_carrier(found, frame_index, parsed).err();
-                }
+                register_joc_carrier(found, frame_index, parsed)?;
             }
-            CarrierClassification::Malformed(error) => {
-                if carrier_error.is_none() {
-                    carrier_error = Some(Eac3Error::Emdf(error));
-                }
-            }
+            CarrierClassification::Malformed(error) => return Err(Eac3Error::Emdf(error)),
             CarrierClassification::TrailingData {
                 container_bytes,
                 carrier_bytes,
             } => {
-                if carrier_error.is_none() {
-                    carrier_error = Some(Eac3Error::EmdfCarrierTrailingData {
-                        container_bytes,
-                        carrier_bytes,
-                    });
-                }
+                return Err(Eac3Error::EmdfCarrierTrailingData {
+                    container_bytes,
+                    carrier_bytes,
+                });
             }
         }
-    })?;
-    if let Some(error) = carrier_error {
-        return Err(error);
     }
     if report.unresolved_blocks != 0 {
         return Err(Eac3Error::AudioBlockCarrierTraversalUnresolved {
@@ -2814,6 +2863,62 @@ fn inspect_skip_joc_carriers(
         });
     }
     Ok(())
+}
+
+/// Largest `skipfld` the 9-bit `skipl` count can declare (TS 102 366 V1.4.1
+/// p.44 and p.124).
+const MAX_SKIP_FIELD_BYTES: usize = (1 << 9) - 1;
+
+/// Classifies the `skipfld` that starts `fields`, returning how many
+/// consecutive fields the classification consumed.
+///
+/// One `skipfld` holds at most 511 bytes, so an EMDF container longer than
+/// that cannot fit one field. When a sync-start field fills `skipl` exactly
+/// and its container is truncated by the field end, the container is
+/// reassembled from the following blocks' fields, but only if every
+/// intermediate fragment is also exactly 511 bytes, the blocks are
+/// consecutive, no continuation fragment starts its own EMDF container, and
+/// the fragments end exactly at the declared container length. Any other
+/// shape keeps the single-field classification.
+fn classify_skip_field_run(fields: &[SkipFieldFragment]) -> (CarrierClassification, usize) {
+    let first = &fields[0].bytes;
+    let single = classify_emdf_carrier(first);
+    let CarrierClassification::Malformed(EmdfError::TruncatedContainer {
+        declared,
+        available,
+    }) = single
+    else {
+        return (single, 1);
+    };
+    if first.len() != MAX_SKIP_FIELD_BYTES || available + 4 != first.len() {
+        return (single, 1);
+    }
+    let Some(total) = declared.checked_add(4) else {
+        return (single, 1);
+    };
+    let mut joined = first.clone();
+    for (consumed, field) in fields.iter().enumerate().skip(1) {
+        let fragment = &field.bytes;
+        let previous = &fields[consumed - 1];
+        let continues = field.block_index == previous.block_index + 1
+            && previous.bytes.len() == MAX_SKIP_FIELD_BYTES
+            && !fragment.is_empty()
+            && joined.len() + fragment.len() <= total
+            // A competing container may itself span several fields. Each
+            // suffix is strictly shorter, with at most six blocks per frame.
+            && !matches!(
+                classify_skip_field_run(&fields[consumed..]).0,
+                CarrierClassification::Parsed(_) | CarrierClassification::TrailingData { .. }
+            );
+        if !continues {
+            break;
+        }
+        joined.extend_from_slice(fragment);
+        if joined.len() == total {
+            return (classify_emdf_carrier(&joined), consumed + 1);
+        }
+    }
+    (single, 1)
 }
 
 /// Extracts the TS 103 420 `addbsi` extension from one E-AC-3 access unit.

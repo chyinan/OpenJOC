@@ -81,6 +81,12 @@
 
 ### Fixed
 
+- The decoder, `inspect`, `census` and `diagnose-oamd` now recognize an EMDF
+  container split across consecutive audio-block `skipfld` fields in one
+  syncframe. Every field except the last must fill the 511-byte limit, and
+  the fragments must exactly match the declared length. A continuation
+  that starts another complete container, even across several blocks, keeps
+  the original `TruncatedContainer` error (see `docs/PROVENANCE.md`).
 - AHT scalar bins (`hebap` 8–19) now read all six pre-mantissas even when
   no gain word is transmitted for the bin. This keeps subsequent channel,
   coupling, and LFE fields aligned.

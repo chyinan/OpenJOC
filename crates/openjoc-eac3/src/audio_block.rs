@@ -1203,7 +1203,7 @@ where
         let zero_bap = snr_offsets_are_zero(snr.coarse_code, &fine_codes)?;
         callback(&AudioBlockCarrier {
             block_index,
-            skip_field: prefix.skip_field.clone(),
+            skip_field: prefix.skip_field,
             skip_field_start_offset_bits: prefix.skip_field_start_offset_bits,
             prefix_start_offset_bits,
             dynamic_range: state.dynamic_range,

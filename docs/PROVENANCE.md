@@ -1318,8 +1318,9 @@ timeline-ordering invariant, not an object/audio binding claim.
   frame-relative/elementary-stream offsets are recorded, and each declared
   range is classified by the bounded Annex H parser as a diagnostic candidate.
   The classifier accepts only an exact `0x5838` start and the complete declared
-  container; it never scans later bytes, concatenates fields, or assumes
-  undeclared carrier padding. In the four fixtures, one exact range per access
+  container; it never scans later bytes or assumes undeclared carrier
+  padding, and concatenates fields only in the overflow shape described under
+  "Skip-field carriage audit and bounded candidate rule". In the four fixtures, one exact range per access
   unit parses as an Annex H candidate with payload IDs 11, 14, 2, and 1. The
   ID-11 configuration fails TS 103 420 Table 56 (`codecdatae=0` and
   `payload_frame_aligned=0`), so this is not a valid JOC profile and is not
@@ -1349,13 +1350,27 @@ timeline-ordering invariant, not an object/audio binding claim.
   does not begin with the syncword is classified as ordinary non-EMDF data; a
   sync-start range whose bounded syntax fails is a malformed candidate; a
   complete container followed by undeclared bytes is a trailing-data
-  candidate. No sliding offset search, padding invention, or cross-range
-  concatenation is performed.
+  candidate. No sliding offset search or padding invention is performed, and
+  ranges are concatenated only in the one overflow shape below.
 - Annex H permits one declared container in the range examined by this API.
   The inspected specifications do not state that one E-AC-3 `skipfld` may
-  carry multiple concatenated containers, nonzero user padding after a
-  container, or fragments that may be reassembled across blocks, syncframes,
-  or substreams. OpenJOC therefore does not implement those interpretations.
+  carry multiple concatenated containers or nonzero user padding after a
+  container, and OpenJOC does not implement those interpretations.
+- Overflow across consecutive blocks. The 9-bit `skipl` limits one `skipfld`
+  to 511 bytes. The four-byte EMDF sync header leaves 507 bytes for the
+  container body declared by the Annex H 16-bit length. A downstream player
+  encountered legacy Annex J I0 + D0 streams where D0 continues a longer
+  body in the next block's `skipfld`. The inspected pages leave this case
+  unspecified. OpenJOC supports it as a bounded compatibility recovery.
+  The first field must start with the EMDF syncword and end before the
+  declared container ends. Every field except the last must contain exactly
+  511 bytes. All fragments must occupy consecutive blocks of one syncframe
+  and together exhaust the declared length exactly. Each continuation is
+  checked as a possible container start, including containers that would
+  themselves span subsequent blocks. A competing container or a field layout
+  that violates these bounds preserves the first field's
+  `TruncatedContainer` error. Otherwise the joined bytes go through the same
+  bounded classifier.
   Whether a `skipfld` dummy-data field is an authorized JOC/EMDF carrier is an
   unresolved carriage-semantic question, not an implementation license to
   search for magic bytes.
@@ -1378,7 +1393,8 @@ timeline-ordering invariant, not an object/audio binding claim.
   require one complete table-55/56 OAMD/JOC pair; require the type-A `addbsi`
   in that same syncframe; and, whenever dependent substreams exist, require
   that carrier to be the last dependent frame. Never combine payloads from
-  separate carriers. The `skipfld` path is deliberately a bounded diagnostic
+  separate carriers (one container overflowing a full `skipfld` into the next
+  blocks is one carrier, reassembled under the rule above). The `skipfld` path is deliberately a bounded diagnostic
   candidate path, not a normative assertion that dummy bytes carry JOC. Return
   owned OAMD/JOC bytes together with exact frame rate/sample timing and
   complexity.

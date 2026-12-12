@@ -77,6 +77,38 @@ fn strict_failure_does_not_hide_joc_or_define_carriage() {
 }
 
 #[test]
+fn counts_split_skip_fields_once_for_profiles_payloads_and_admission() {
+    let emdf = support::emdf_payloads(
+        &[
+            (1, &[0; 250]),
+            (2, &[0; 240]),
+            (11, &inactive_oamd()),
+            (14, &absent_joc()),
+        ],
+        false,
+    );
+    let (head, tail) = emdf.split_at(511);
+    let bytes = support::five_channel_frame(None, &[&[], head, tail, &[0x55]]);
+    let report = inspect_reader(bytes.as_slice(), InspectionOptions::default());
+    assert_eq!(
+        report.validation.stream_parse, "pass",
+        "{:?}",
+        report.diagnostics
+    );
+    assert_eq!(report.validation.decoder_admissible, Some(true));
+    assert_eq!(report.validation.etsi_strict.tested_aus, 1);
+    assert_eq!(report.emdf.containers, 1);
+    assert_eq!(report.emdf.payload_orders[0].value, [1, 2, 11, 14]);
+    assert_eq!(report.scene.parsed_payloads, 1);
+    assert_eq!(report.joc.parsed_payloads, 1);
+    assert_eq!(report.carriage.skip_observed, 3);
+    assert_eq!(report.carriage.skip_continuations, 1);
+    assert_eq!(report.carriage.skip_parsed, 1);
+    assert_eq!(report.carriage.skip_non_emdf, 1);
+    assert_eq!(report.carriage.skip_malformed, 0);
+}
+
+#[test]
 fn truncated_tail_preserves_complete_preceding_census() {
     let frame = five_channel_audio_frame(&joc_emdf(&inactive_oamd(), &absent_joc()));
     let bytes = [frame.as_slice(), frame.as_slice(), &frame[..31]].concat();

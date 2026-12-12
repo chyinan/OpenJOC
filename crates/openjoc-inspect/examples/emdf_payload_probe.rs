@@ -2,8 +2,8 @@
 //!
 //! Usage: `emdf_payload_probe FILE.ec3 [AU_INDEX]`
 
-use openjoc_eac3::{InternalBasePolicy, decode_audio_blocks_with_policy, index_syncframes};
-use openjoc_emdf::{parse_emdf_sync, parse_emdf_sync_with_bit_trace};
+use openjoc_eac3::{group_access_units, index_syncframes, inspect_skip_field_carriers};
+use openjoc_emdf::{CarrierClassification, parse_emdf_sync_with_bit_trace};
 use openjoc_oamd::{OamdDecoderConfig, OamdParseProfile, parse_oamd_payload_with_profile};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -15,38 +15,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(0);
     let bytes = std::fs::read(&path)?;
     let entries = index_syncframes(&bytes)?;
-    let dither = vec![0.5_f64; 16_384];
-    let entry = entries.get(au * 2 + 1).ok_or("access unit out of range")?;
+    let units = group_access_units(&entries)?;
+    let unit = units.get(au).ok_or("access unit out of range")?;
+    let entry = &entries[unit.first_frame + unit.frame_count - 1];
     let frame = &bytes[entry.offset..entry.offset + entry.header.frame_size];
-    let blocks = decode_audio_blocks_with_policy(
-        frame,
-        &dither,
-        InternalBasePolicy::DynamicRange(openjoc_eac3::DynamicRangeControl::Line),
-    )?;
-    let skip = blocks
-        .iter()
-        .find_map(|block| block.prefix.skip_field.as_ref())
-        .ok_or("no skip field in this frame")?;
-    if let Ok(trace) = parse_emdf_sync_with_bit_trace(&skip.bytes) {
-        for span in &trace.payloads {
-            println!(
-                "  trace id={} body={}..{} size_field={}..{}",
-                span.payload_id,
-                span.payload_body_start_bit,
-                span.payload_body_end_bit,
-                span.payload_size_start_bit,
-                span.payload_size_end_bit
-            );
-        }
+    let inspection = inspect_skip_field_carriers(frame);
+    inspection.traversal.as_ref().map_err(Clone::clone)?;
+    let (fields, classification) = inspection
+        .carriers()
+        .find(|(_, class)| !matches!(class, CarrierClassification::NonEmdf))
+        .ok_or("no EMDF skip field in this frame")?;
+    match classification {
+        CarrierClassification::Malformed(error) => return Err(error.into()),
+        CarrierClassification::TrailingData { .. } => return Err("trailing data after EMDF".into()),
+        _ => {}
     }
-    let parsed = parse_emdf_sync(&skip.bytes)?;
-    let container = parsed.container;
+    let bytes: Vec<_> = fields
+        .iter()
+        .flat_map(|field| field.bytes.iter().copied())
+        .collect();
+    let trace = parse_emdf_sync_with_bit_trace(&bytes)?;
+    for span in &trace.payloads {
+        println!(
+            "  trace id={} body={}..{} size_field={}..{}",
+            span.payload_id,
+            span.payload_body_start_bit,
+            span.payload_body_end_bit,
+            span.payload_size_start_bit,
+            span.payload_size_end_bit
+        );
+    }
+    let container = trace.parsed.container;
     println!(
         "container version={} key_id={} payloads={} bytes={}",
         container.version,
         container.key_id,
         container.payloads.len(),
-        skip.bytes.len()
+        bytes.len()
     );
     for payload in &container.payloads {
         println!(

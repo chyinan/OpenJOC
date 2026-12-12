@@ -338,14 +338,10 @@ impl InspectionAccumulator {
                 Ok(None) => self.report.carriage.aux_absent += 1,
                 Err(error) => self.issue("MALFORMED_AUXDATA", error.to_string()),
             }
-            let mut carriers = Vec::new();
-            let traversal = eac3::inspect_audio_block_carriers(frame, |block| {
-                if let Some(skip) = &block.skip_field {
-                    carriers.push(eac3::classify_skip_field_emdf(skip));
-                }
-            });
-            self.report.carriage.skip_observed += carriers.len() as u64;
-            for classification in carriers {
+            let inspection = eac3::inspect_skip_field_carriers(frame);
+            for (fields, classification) in inspection.carriers() {
+                self.report.carriage.skip_observed += fields.len() as u64;
+                self.report.carriage.skip_continuations += (fields.len() - 1) as u64;
                 self.carrier(
                     classification,
                     &name,
@@ -358,7 +354,7 @@ impl InspectionAccumulator {
                     entry.header.sample_rate,
                 );
             }
-            match traversal {
+            match inspection.traversal {
                 Ok(report) => {
                     self.report.carriage.skip_examined += report.examined_blocks as u64;
                     self.report.carriage.skip_unresolved += report.unresolved_blocks as u64;
