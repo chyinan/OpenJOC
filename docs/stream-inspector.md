@@ -94,6 +94,8 @@ JOC coded-row counts and OAMD programme object counts are reported separately. C
 
 The census examines exact frame-end `auxdatae` and audio-block `skipfld` carrier ranges through the existing parsers. It never scans arbitrary bytes for a favorable syncword. Additional payload IDs are retained even when the container is not a JOC profile candidate.
 
+For an EMDF container split across consecutive full-size skip fields and a final fragment, `carriage.skip_observed` counts all physical fields and `carriage.skip_continuations` counts those consumed after the first. The container, payloads and profile validation are counted once under the [bounded reassembly rules](PROVENANCE.md#skip-field-carriage-audit-and-bounded-candidate-rule). In `diagnose-oamd` reports, logical offsets count concatenated data bits. A split source span lists its exact `fragments` in order, with `length_bits` excluding intervening audio syntax.
+
 Every payload has occurrence count, affected-AU count, first AU, minimum/maximum length, and a length histogram. Payload orders retain counts and first occurrences. Public configuration includes sample offset, duration, group ID, `codecdatae`, frame alignment, duplicate controls, priority, processing permission, and discard-unknown behavior. A payload can occur more than once per AU: occurrences and affected AUs intentionally differ.
 
 **ETSI Strict** and **Deployed Compatibility** are independent evaluations of parsed EMDF signaling. Strict FAIL does not mean “not JOC.” Compatibility PASS does not make the input ETSI-conformant. Both may pass on strict signaling. These are EMDF profile results; separate JOC/OAMD syntax failures remain visible in stream validation.

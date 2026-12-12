@@ -2568,6 +2568,65 @@ pub fn classify_skip_field_emdf(auxdata: &AuxiliaryData) -> CarrierClassificatio
     classify_emdf_carrier(&auxdata.bytes)
 }
 
+/// One physical `skipfld` in a syncframe, in audio-block order.
+#[derive(Debug)]
+pub struct SkipFieldFragment {
+    pub block_index: usize,
+    /// Frame-relative bit offset of the first data byte, after `skipl`.
+    pub start_offset_bits: usize,
+    pub bytes: Vec<u8>,
+}
+
+/// Reached fields remain available to diagnostics if traversal later fails.
+#[derive(Debug)]
+pub struct SkipFieldInspection {
+    pub examined_blocks: usize,
+    pub traversal: Result<AudioBlockCarrierReport, Eac3Error>,
+    fields: Vec<SkipFieldFragment>,
+}
+
+impl SkipFieldInspection {
+    /// Yields each logical carrier once together with its nonempty slice of
+    /// physical fields. Concatenating the field bytes gives the classified range.
+    pub fn carriers(&self) -> impl Iterator<Item = (&[SkipFieldFragment], CarrierClassification)> {
+        let mut remaining = self.fields.as_slice();
+        std::iter::from_fn(move || {
+            if remaining.is_empty() {
+                return None;
+            }
+            let (classification, consumed) = classify_skip_field_run(remaining);
+            let (fields, rest) = remaining.split_at(consumed);
+            remaining = rest;
+            Some((fields, classification))
+        })
+    }
+}
+
+/// Walks a single syncframe and retains the physical ranges of its EMDF
+/// candidates. Check `traversal` before treating the inventory as complete.
+#[must_use]
+pub fn inspect_skip_field_carriers(frame: &[u8]) -> SkipFieldInspection {
+    let mut fields = Vec::new();
+    let mut examined_blocks = 0;
+    let traversal = inspect_audio_block_carriers(frame, |carrier| {
+        examined_blocks += 1;
+        if let (Some(skip), Some(start_offset_bits)) =
+            (&carrier.skip_field, carrier.skip_field_start_offset_bits)
+        {
+            fields.push(SkipFieldFragment {
+                block_index: carrier.block_index,
+                start_offset_bits,
+                bytes: skip.bytes.clone(),
+            });
+        }
+    });
+    SkipFieldInspection {
+        examined_blocks,
+        traversal,
+        fields,
+    }
+}
+
 /// Parses one TS 103 420 candidate carried through frame-end auxiliary data.
 ///
 /// # Errors
@@ -2777,16 +2836,9 @@ fn inspect_skip_joc_carriers(
     if !parsed_frame.syntax.skip_field() {
         return Ok(());
     }
-    let mut fields = Vec::new();
-    let report = inspect_audio_block_carriers(frame, |carrier| {
-        if let Some(skip) = carrier.skip_field.as_ref() {
-            fields.push((carrier.block_index, skip.bytes.clone()));
-        }
-    })?;
-    let mut next = 0;
-    while next < fields.len() {
-        let (classification, consumed) = classify_skip_field_run(&fields[next..]);
-        next += consumed;
+    let inspection = inspect_skip_field_carriers(frame);
+    let report = inspection.traversal.as_ref().map_err(Clone::clone)?;
+    for (_, classification) in inspection.carriers() {
         match classification {
             CarrierClassification::NonEmdf => {}
             CarrierClassification::Parsed(parsed) => {
@@ -2828,8 +2880,8 @@ const MAX_SKIP_FIELD_BYTES: usize = (1 << 9) - 1;
 /// consecutive, no continuation fragment starts its own EMDF container, and
 /// the fragments end exactly at the declared container length. Any other
 /// shape keeps the single-field classification.
-fn classify_skip_field_run(fields: &[(usize, Vec<u8>)]) -> (CarrierClassification, usize) {
-    let (first_block, first) = &fields[0];
+fn classify_skip_field_run(fields: &[SkipFieldFragment]) -> (CarrierClassification, usize) {
+    let first = &fields[0].bytes;
     let single = classify_emdf_carrier(first);
     let CarrierClassification::Malformed(EmdfError::TruncatedContainer {
         declared,
@@ -2845,10 +2897,11 @@ fn classify_skip_field_run(fields: &[(usize, Vec<u8>)]) -> (CarrierClassificatio
         return (single, 1);
     };
     let mut joined = first.clone();
-    let (mut previous_block, mut previous_len) = (*first_block, first.len());
-    for (consumed, (block, fragment)) in fields.iter().enumerate().skip(1) {
-        let continues = *block == previous_block + 1
-            && previous_len == MAX_SKIP_FIELD_BYTES
+    for (consumed, field) in fields.iter().enumerate().skip(1) {
+        let fragment = &field.bytes;
+        let previous = &fields[consumed - 1];
+        let continues = field.block_index == previous.block_index + 1
+            && previous.bytes.len() == MAX_SKIP_FIELD_BYTES
             && !fragment.is_empty()
             && joined.len() + fragment.len() <= total
             // A competing container may itself span several fields. Each
@@ -2861,7 +2914,6 @@ fn classify_skip_field_run(fields: &[(usize, Vec<u8>)]) -> (CarrierClassificatio
             break;
         }
         joined.extend_from_slice(fragment);
-        (previous_block, previous_len) = (*block, fragment.len());
         if joined.len() == total {
             return (classify_emdf_carrier(&joined), consumed + 1);
         }

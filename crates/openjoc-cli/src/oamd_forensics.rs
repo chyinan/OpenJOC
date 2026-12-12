@@ -2,10 +2,12 @@
 
 use openjoc_container::{InputMediaKind, load_eac3};
 use openjoc_eac3::{
-    AccessUnitIndex, Eac3Error, SyncframeIndexEntry, classify_skip_field_emdf, group_access_units,
-    index_syncframes, inspect_audio_block_carriers,
+    AccessUnitIndex, Eac3Error, SyncframeIndexEntry, group_access_units, index_syncframes,
+    inspect_skip_field_carriers,
 };
-use openjoc_emdf::{EmdfPayload, EmdfPayloadBitTrace, parse_emdf_sync_with_bit_trace};
+use openjoc_emdf::{
+    CarrierClassification, EmdfPayload, EmdfPayloadBitTrace, parse_emdf_sync_with_bit_trace,
+};
 use openjoc_joc::{JocPayloadData, parse_joc_payload};
 use openjoc_oamd::{
     OamdBitTrace, OamdDecoderConfig, OamdElement, OamdParseProfile, OpaqueObservedKnownElement,
@@ -27,6 +29,9 @@ struct BitSpan {
     start_bit: usize,
     end_bit: usize,
     length_bits: usize,
+    /// For a split range, only these pieces contribute to length_bits.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    fragments: Vec<BitSpan>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -40,9 +45,9 @@ struct IsoPacket {
 struct OamdTraceContext<'a> {
     stream: &'a [u8],
     original_file: &'a [u8],
-    emdf_start_stream: usize,
-    unit_start_stream: usize,
-    original_file_bit_offset: Option<usize>,
+    elementary_stream: BitSpan,
+    access_unit: BitSpan,
+    file: Option<BitSpan>,
 }
 
 struct ForensicInput<'a> {
@@ -423,7 +428,7 @@ pub fn run(values: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let report = ForensicReport {
         input: input.display().to_string(),
         input_media: media_kind_name(media.kind).to_owned(),
-        coordinate_convention: "All bit spans are MSB-first and half-open [start,end). PayloadEvidence.coordinate_spans names bounded skip-field, elementary-stream, access-unit, and original-file coordinates. OamdEvidence payload spans use the same coordinates; OamdEvidence warp_mode_span_oamd is relative to the OAMD payload start, while its other warp spans name the parent coordinate directly.".to_owned(),
+        coordinate_convention: "Bit spans are MSB-first and half-open [start,end). Skip-field coordinates count concatenated data bits. For split physical spans, fragments lists the exact ranges in order and length_bits excludes gaps. OAMD warp_mode_span_oamd is relative to the OAMD payload start.".to_owned(),
         syncframe_count: frames.len(),
         access_unit_count: units.len(),
         selected_access_units: selected,
@@ -610,10 +615,9 @@ fn iso_packet_for_stream_offset(
     stream_offset_bits: usize,
 ) -> Option<&IsoPacket> {
     let stream_offset_byte = stream_offset_bits / 8;
-    packets.iter().find(|packet| {
-        stream_offset_byte >= packet.stream_start_byte
-            && stream_offset_byte < packet.stream_start_byte + packet.size_bytes
-    })
+    let index = packets.partition_point(|packet| packet.stream_start_byte <= stream_offset_byte);
+    let packet = packets.get(index.checked_sub(1)?)?;
+    (stream_offset_byte - packet.stream_start_byte < packet.size_bytes).then_some(packet)
 }
 
 fn original_file_bit_offset(packet: &IsoPacket, stream_offset_bits: usize) -> Option<usize> {
@@ -642,72 +646,46 @@ fn observe_access_unit(
         .take(unit.frame_count)
     {
         let frame = frame_slice(input.stream, &entry)?;
-        let mut callback_error = None;
-        inspect_audio_block_carriers(frame, |carrier| {
-            if found.is_some() || callback_error.is_some() {
-                return;
-            }
-            let Some(skip) = carrier.skip_field.as_ref() else {
-                return;
+        let inspection = inspect_skip_field_carriers(frame);
+        inspection.traversal.as_ref().map_err(Clone::clone)?;
+        for (fields, classification) in inspection.carriers() {
+            let CarrierClassification::Parsed(parsed) = classification else {
+                continue;
             };
-            let Some(_skip_start) = carrier.skip_field_start_offset_bits else {
-                return;
-            };
-            if !matches!(
-                classify_skip_field_emdf(skip),
-                openjoc_emdf::CarrierClassification::Parsed(_)
-            ) {
-                return;
+            if !parsed
+                .container
+                .payloads
+                .iter()
+                .any(|payload| payload.id == 11)
+            {
+                continue;
             }
-            match parse_emdf_sync_with_bit_trace(&skip.bytes) {
-                Ok(trace)
-                    if trace
-                        .parsed
-                        .container
-                        .payloads
-                        .iter()
-                        .any(|payload| payload.id == 11) =>
-                {
-                    found = Some((frame_index, entry, carrier.clone(), trace));
-                }
-                Ok(_) => {}
-                Err(error) => callback_error = Some(error.to_string()),
+            let mut bytes = Vec::with_capacity(parsed.bytes_consumed);
+            let mut ranges = Vec::with_capacity(fields.len());
+            for field in fields {
+                bytes.extend_from_slice(&field.bytes);
+                let start = field.start_offset_bits;
+                ranges.push(span(start, start + field.bytes.len() * 8));
             }
-        })?;
-        if let Some(error) = callback_error {
-            return Err(error.into());
+            let trace = parse_emdf_sync_with_bit_trace(&bytes)?;
+            found = Some((frame_index, entry, BitSpan::from_fragments(ranges), trace));
+            break;
         }
         if found.is_some() {
             break;
         }
     }
-    let Some((carrier_frame, entry, carrier, emdf_trace)) = found else {
+    let Some((carrier_frame, entry, frame_span, emdf_trace)) = found else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("no payload-11 skip-field candidate in access unit {unit_index}"),
         )
         .into());
     };
-    let skip_start_frame = carrier.skip_field_start_offset_bits.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "candidate lost skip-field start",
-        )
-    })?;
-    let skip_len = carrier
-        .skip_field
-        .as_ref()
-        .map(|skip| skip.bit_len)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "candidate lost skip-field bytes",
-            )
-        })?;
-    let skip_start_stream = entry
+    let frame_start_stream = entry
         .offset
         .checked_mul(8)
-        .and_then(|value| value.checked_add(skip_start_frame))
+        .filter(|start| start.checked_add(frame_span.end_bit).is_some())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "skip offset overflow"))?;
     let unit_start_stream = unit_start_offset
         .checked_mul(8)
@@ -738,27 +716,17 @@ fn observe_access_unit(
     };
     let payload_11_sha256 = Some(sha256_hex(&payload.data));
     let oamd_parse_stage = classify_oamd_parse_stage(trim_config_count, &validator_result);
-    let emdf_start_stream = skip_start_stream;
-    let emdf_end_stream = emdf_start_stream
-        .checked_add(
-            emdf_trace
-                .parsed
-                .bytes_consumed
-                .checked_mul(8)
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "EMDF length overflow")
-                })?,
-        )
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "EMDF end overflow"))?;
+    let elementary_stream = shift_span(&frame_span, frame_start_stream);
+    let emdf_start_stream = elementary_stream.start_bit;
     let iso_packet = input
         .iso_packets
         .and_then(|packets| iso_packet_for_stream_offset(packets, emdf_start_stream));
     let mp4_sample_index = iso_packet.map(|packet| packet.sample_index);
-    let source_file_bit_offset = match input.input_media {
-        InputMediaKind::RawEac3 => Some(emdf_start_stream),
-        InputMediaKind::IsoBmff => {
-            iso_packet.and_then(|packet| original_file_bit_offset(packet, emdf_start_stream))
-        }
+    let file = match input.input_media {
+        InputMediaKind::RawEac3 => Some(elementary_stream.clone()),
+        InputMediaKind::IsoBmff => input
+            .iso_packets
+            .and_then(|packets| elementary_stream.in_file(packets)),
         InputMediaKind::Unknown => None,
     };
     let source_file_coordinate_note = match input.input_media {
@@ -772,9 +740,9 @@ fn observe_access_unit(
     let trace_context = OamdTraceContext {
         stream: input.stream,
         original_file: input.original_file,
-        emdf_start_stream,
-        unit_start_stream,
-        original_file_bit_offset: source_file_bit_offset,
+        elementary_stream,
+        access_unit: shift_span(&frame_span, frame_start_stream - unit_start_stream),
+        file,
     };
     let oamd = oamd_trace.as_ref().map(|trace| {
         build_oamd_evidence(
@@ -807,23 +775,8 @@ fn observe_access_unit(
     let payload_evidence = emdf_trace
         .payloads
         .iter()
-        .filter_map(|trace| {
-            emdf_trace
-                .parsed
-                .container
-                .payloads
-                .iter()
-                .find(|payload| payload.id == trace.payload_id)
-                .map(|payload| {
-                    payload_evidence(
-                        trace,
-                        payload,
-                        emdf_start_stream,
-                        unit_start_stream,
-                        source_file_bit_offset,
-                    )
-                })
-        })
+        .zip(&emdf_trace.parsed.container.payloads)
+        .map(|(trace, payload)| payload_evidence(trace, payload, &trace_context))
         .collect();
     Ok(ForensicObservation {
         mp4_sample_index,
@@ -832,28 +785,18 @@ fn observe_access_unit(
         carrier_frame_index: carrier_frame,
         substream_id: entry.header.substream_id,
         input_media: media_kind_name(input.input_media).to_owned(),
-        original_file_bit_offset: source_file_bit_offset,
+        original_file_bit_offset: trace_context.file.as_ref().map(|range| range.start_bit),
         original_file_coordinate_note: source_file_coordinate_note,
         elementary_stream_bit_offset: emdf_start_stream,
-        access_unit_relative_bit_offset: emdf_start_stream
-            .checked_sub(unit_start_stream)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "AU offset underflow"))?,
-        skip_field_span_frame: span(skip_start_frame, skip_start_frame + skip_len),
-        skip_field_span_original_file: source_file_bit_offset
-            .map(|start| span(start, start + skip_len)),
-        skip_field_span_elementary_stream: span(skip_start_stream, skip_start_stream + skip_len),
-        skip_field_span_access_unit: span(
-            skip_start_stream - unit_start_stream,
-            skip_start_stream - unit_start_stream + skip_len,
-        ),
+        access_unit_relative_bit_offset: trace_context.access_unit.start_bit,
+        skip_field_span_frame: frame_span,
+        skip_field_span_original_file: trace_context.file.clone(),
+        skip_field_span_elementary_stream: trace_context.elementary_stream.clone(),
+        skip_field_span_access_unit: trace_context.access_unit.clone(),
         emdf_span_skip_field: span(0, emdf_trace.parsed.bytes_consumed * 8),
-        emdf_span_elementary_stream: span(emdf_start_stream, emdf_end_stream),
-        emdf_span_access_unit: span(
-            emdf_start_stream - unit_start_stream,
-            emdf_end_stream - unit_start_stream,
-        ),
-        emdf_span_original_file: source_file_bit_offset
-            .map(|start| span(start, start + emdf_trace.parsed.bytes_consumed * 8)),
+        emdf_span_elementary_stream: trace_context.elementary_stream,
+        emdf_span_access_unit: trace_context.access_unit,
+        emdf_span_original_file: trace_context.file,
         emdf_container_bytes: emdf_trace.parsed.bytes_consumed,
         emdf_payloads: payload_evidence,
         oamd,
@@ -1239,18 +1182,12 @@ fn build_oamd_evidence(
         payload_trace.payload_body_end_bit,
     );
     let payload_span_skip_field = payload_span_emdf.clone();
-    let payload_span_elementary_stream = shift_span(&payload_span_emdf, context.emdf_start_stream);
-    let payload_span_access_unit = span(
-        payload_span_elementary_stream
-            .start_bit
-            .saturating_sub(context.unit_start_stream),
-        payload_span_elementary_stream
-            .end_bit
-            .saturating_sub(context.unit_start_stream),
-    );
+    let payload_span_elementary_stream = context.elementary_stream.project(&payload_span_emdf);
+    let payload_span_access_unit = context.access_unit.project(&payload_span_emdf);
     let payload_span_original_file = context
-        .original_file_bit_offset
-        .map(|start| shift_span(&payload_span_emdf, start));
+        .file
+        .as_ref()
+        .map(|file| file.project(&payload_span_emdf));
     let (window_start, window_end, before, after, bits, bytes_start, bytes_hex) = warp.map_or(
         (None, None, None, None, None, None, None),
         |(warp_start, _)| {
@@ -1267,55 +1204,19 @@ fn build_oamd_evidence(
             )
         },
     );
-    let (es_window_start_byte, es_window_hex) = warp.map_or((None, None), |(warp_start, _)| {
-        let start_bit = payload_trace
-            .payload_body_start_bit
-            .checked_add(warp_start.saturating_sub(64))
-            .and_then(|value| context.emdf_start_stream.checked_add(value));
-        let end_bit = payload_trace
-            .payload_body_start_bit
-            .checked_add((warp_start + 2 + 64).min(trace.payload_bits))
-            .and_then(|value| context.emdf_start_stream.checked_add(value));
-        let (Some(start_bit), Some(end_bit)) = (start_bit, end_bit) else {
-            return (None, None);
-        };
-        let start_byte = start_bit / 8;
-        let end_byte = end_bit.saturating_add(7) / 8;
-        (
-            Some(start_byte),
-            Some(hex_bytes(
-                context.stream.get(start_byte..end_byte).unwrap_or_default(),
-            )),
-        )
-    });
-    let (original_window_start_byte, original_window_hex) =
-        warp.map_or((None, None), |(warp_start, _)| {
-            let Some(original_start) = context.original_file_bit_offset else {
-                return (None, None);
-            };
-            let start_bit = payload_trace
-                .payload_body_start_bit
-                .checked_add(warp_start.saturating_sub(64))
-                .and_then(|value| original_start.checked_add(value));
-            let end_bit = payload_trace
-                .payload_body_start_bit
-                .checked_add((warp_start + 2 + 64).min(trace.payload_bits))
-                .and_then(|value| original_start.checked_add(value));
-            let (Some(start_bit), Some(end_bit)) = (start_bit, end_bit) else {
-                return (None, None);
-            };
-            let start_byte = start_bit / 8;
-            let end_byte = end_bit.saturating_add(7) / 8;
-            (
-                Some(start_byte),
-                Some(hex_bytes(
-                    context
-                        .original_file
-                        .get(start_byte..end_byte)
-                        .unwrap_or_default(),
-                )),
-            )
-        });
+    let window = window_start
+        .zip(window_end)
+        .map(|(start, end)| shift_span(&span(start, end), payload_trace.payload_body_start_bit));
+    let (es_window_start_byte, es_window_hex) = source_window(
+        context.stream,
+        Some(&context.elementary_stream),
+        window.as_ref(),
+    );
+    let (original_window_start_byte, original_window_hex) = source_window(
+        context.original_file,
+        context.file.as_ref(),
+        window.as_ref(),
+    );
     let warp_mode_span_oamd = warp.map(|(start, _)| span(start, start + 2));
     let warp_mode_span_emdf = warp_mode_span_oamd
         .as_ref()
@@ -1323,17 +1224,15 @@ fn build_oamd_evidence(
     let warp_mode_span_skip_field = warp_mode_span_emdf.clone();
     let warp_mode_span_elementary_stream = warp_mode_span_emdf
         .as_ref()
-        .map(|value| shift_span(value, context.emdf_start_stream));
-    let warp_mode_span_access_unit = warp_mode_span_elementary_stream.as_ref().map(|value| {
-        span(
-            value.start_bit.saturating_sub(context.unit_start_stream),
-            value.end_bit.saturating_sub(context.unit_start_stream),
-        )
-    });
+        .map(|value| context.elementary_stream.project(value));
+    let warp_mode_span_access_unit = warp_mode_span_emdf
+        .as_ref()
+        .map(|value| context.access_unit.project(value));
     let warp_mode_span_original_file = context
-        .original_file_bit_offset
+        .file
+        .as_ref()
         .zip(warp_mode_span_emdf.as_ref())
-        .map(|(start, value)| shift_span(value, start));
+        .map(|(file, value)| file.project(value));
     OamdEvidence {
         payload_span_emdf,
         payload_span_skip_field,
@@ -1373,24 +1272,53 @@ fn build_oamd_evidence(
     }
 }
 
+// A window with a gap has no single source byte range. The packed payload
+// window and the individual physical fragment offsets remain available.
+fn source_window(
+    bytes: &[u8],
+    carrier: Option<&BitSpan>,
+    window: Option<&BitSpan>,
+) -> (Option<usize>, Option<String>) {
+    let Some((carrier, window)) = carrier.zip(window) else {
+        return (None, None);
+    };
+    let range = carrier.project(window);
+    if !range.fragments.is_empty() {
+        return (None, None);
+    }
+    let start = range.start_bit / 8;
+    let Some(data) = bytes.get(start..range.end_bit.div_ceil(8)) else {
+        return (None, None);
+    };
+    (Some(start), Some(hex_bytes(data)))
+}
+
 fn payload_evidence(
     trace: &EmdfPayloadBitTrace,
     payload: &EmdfPayload,
-    emdf_start_stream: usize,
-    unit_start_stream: usize,
-    original_file_bit_offset: Option<usize>,
+    context: &OamdTraceContext<'_>,
 ) -> PayloadEvidence {
-    let emdf = payload_field_spans(trace, 0);
-    let elementary_stream = payload_field_spans(trace, emdf_start_stream);
-    let access_unit =
-        payload_field_spans(trace, emdf_start_stream.saturating_sub(unit_start_stream));
-    let original_file = original_file_bit_offset.map(|base| payload_field_spans(trace, base));
+    let emdf = PayloadFieldSpans {
+        id: span(trace.payload_id_start_bit, trace.payload_id_end_bit),
+        config: span(trace.config_start_bit, trace.config_end_bit),
+        size: span(trace.payload_size_start_bit, trace.payload_size_end_bit),
+        body: span(trace.payload_body_start_bit, trace.payload_body_end_bit),
+    };
+    let project = |carrier: &BitSpan| PayloadFieldSpans {
+        id: carrier.project(&emdf.id),
+        config: carrier.project(&emdf.config),
+        size: carrier.project(&emdf.size),
+        body: carrier.project(&emdf.body),
+    };
+    let elementary_stream = project(&context.elementary_stream);
+    let access_unit = project(&context.access_unit);
+    let original_file = context.file.as_ref().map(project);
     PayloadEvidence {
         payload_id: trace.payload_id,
-        id_span_emdf: span(trace.payload_id_start_bit, trace.payload_id_end_bit),
-        config_span_emdf: span(trace.config_start_bit, trace.config_end_bit),
-        size_span_emdf: span(trace.payload_size_start_bit, trace.payload_size_end_bit),
-        body_span_emdf: span(trace.payload_body_start_bit, trace.payload_body_end_bit),
+        id_span_emdf: emdf.id.clone(),
+        config_span_emdf: emdf.config.clone(),
+        size_span_emdf: emdf.size.clone(),
+        body_span_emdf: emdf.body.clone(),
         coordinate_spans: PayloadCoordinateSpans {
             bounded_skip_field: emdf,
             elementary_stream,
@@ -1414,27 +1342,6 @@ fn payload_evidence(
     }
 }
 
-fn payload_field_spans(trace: &EmdfPayloadBitTrace, base_bit: usize) -> PayloadFieldSpans {
-    PayloadFieldSpans {
-        id: shift_span(
-            &span(trace.payload_id_start_bit, trace.payload_id_end_bit),
-            base_bit,
-        ),
-        config: shift_span(
-            &span(trace.config_start_bit, trace.config_end_bit),
-            base_bit,
-        ),
-        size: shift_span(
-            &span(trace.payload_size_start_bit, trace.payload_size_end_bit),
-            base_bit,
-        ),
-        body: shift_span(
-            &span(trace.payload_body_start_bit, trace.payload_body_end_bit),
-            base_bit,
-        ),
-    }
-}
-
 fn frame_slice<'a>(stream: &'a [u8], entry: &SyncframeIndexEntry) -> Result<&'a [u8], Eac3Error> {
     let end = entry
         .offset
@@ -1454,14 +1361,89 @@ fn span(start_bit: usize, end_bit: usize) -> BitSpan {
         start_bit,
         end_bit,
         length_bits: end_bit.saturating_sub(start_bit),
+        fragments: Vec::new(),
+    }
+}
+
+impl BitSpan {
+    // The bounded parser emits at least one field for each candidate.
+    fn from_fragments(mut fragments: Vec<Self>) -> Self {
+        if fragments.len() == 1 {
+            return fragments.remove(0);
+        }
+        Self {
+            start_bit: fragments[0].start_bit,
+            end_bit: fragments[fragments.len() - 1].end_bit,
+            length_bits: fragments.iter().map(|piece| piece.length_bits).sum(),
+            fragments,
+        }
+    }
+
+    /// Map a bounded logical EMDF range to the physical bits that carry it.
+    fn project(&self, logical: &Self) -> Self {
+        debug_assert!(logical.end_bit <= self.length_bits);
+        if self.fragments.is_empty() {
+            return shift_span(logical, self.start_bit);
+        }
+        let mut offset = logical.start_bit;
+        let mut remaining = logical.length_bits;
+        let mut pieces = Vec::new();
+        for (index, piece) in self.fragments.iter().enumerate() {
+            // A zero-length payload at a boundary belongs to the next field,
+            // except at the very end of the container.
+            if offset >= piece.length_bits && index + 1 < self.fragments.len() {
+                offset -= piece.length_bits;
+                continue;
+            }
+            let start = piece.start_bit + offset;
+            let take = remaining.min(piece.length_bits - offset);
+            pieces.push(span(start, start + take));
+            remaining -= take;
+            if remaining == 0 {
+                break;
+            }
+            offset = 0;
+        }
+        Self::from_fragments(pieces)
+    }
+
+    /// Map each stream range through the packet that owns its bytes.
+    fn in_file(&self, packets: &[IsoPacket]) -> Option<Self> {
+        let fields = if self.fragments.is_empty() {
+            std::slice::from_ref(self)
+        } else {
+            &self.fragments
+        };
+        let mut ranges = Vec::new();
+        for field in fields {
+            let mut start = field.start_bit;
+            while start < field.end_bit {
+                let packet = iso_packet_for_stream_offset(packets, start)?;
+                let file_start = original_file_bit_offset(packet, start)?;
+                let packet_end = packet
+                    .stream_start_byte
+                    .checked_add(packet.size_bytes)?
+                    .checked_mul(8)?;
+                let end = field.end_bit.min(packet_end);
+                ranges.push(span(file_start, file_start.checked_add(end - start)?));
+                start = end;
+            }
+        }
+        Some(Self::from_fragments(ranges))
     }
 }
 
 fn shift_span(value: &BitSpan, base_bit: usize) -> BitSpan {
-    span(
-        base_bit.saturating_add(value.start_bit),
-        base_bit.saturating_add(value.end_bit),
-    )
+    BitSpan {
+        start_bit: base_bit + value.start_bit,
+        end_bit: base_bit + value.end_bit,
+        length_bits: value.length_bits,
+        fragments: value
+            .fragments
+            .iter()
+            .map(|piece| shift_span(piece, base_bit))
+            .collect(),
+    }
 }
 
 fn bit_window(bytes: &[u8], start_bit: usize, end_bit: usize) -> String {
@@ -1885,8 +1867,46 @@ fn usage_error() -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{changed_spans, ensure_report_targets_available, parse_access_unit_range, span};
+    use super::{
+        BitSpan, IsoPacket, changed_spans, ensure_report_targets_available,
+        parse_access_unit_range, source_window, span,
+    };
     use std::fs;
+
+    #[test]
+    fn projects_payload_bits_across_skip_fields_and_mp4_packets() {
+        let carrier = BitSpan::from_fragments(vec![span(13, 4101), span(4203, 4235)]);
+        assert_eq!(carrier.project(&span(10, 20)), span(23, 33));
+        assert_eq!(carrier.project(&span(4088, 4088)), span(4203, 4203));
+        assert_eq!(carrier.project(&span(4090, 4097)), span(4205, 4212));
+        let body = span(4084, 4096);
+        let physical = carrier.project(&body);
+        assert_eq!(physical.length_bits, 12);
+        assert_eq!(physical.fragments, [span(4097, 4101), span(4203, 4211)]);
+        assert_eq!(
+            source_window(&[0; 600], Some(&carrier), Some(&body)),
+            (None, None)
+        );
+        let packets = [
+            IsoPacket {
+                sample_index: 0,
+                file_start_byte: 100,
+                stream_start_byte: 0,
+                size_bytes: 520,
+            },
+            IsoPacket {
+                sample_index: 1,
+                file_start_byte: 900,
+                stream_start_byte: 520,
+                size_bytes: 100,
+            },
+        ];
+        let file = carrier.in_file(&packets).unwrap();
+        assert_eq!(
+            file.project(&body).fragments,
+            [span(4897, 4901), span(7243, 7251)]
+        );
+    }
 
     #[test]
     fn parses_inclusive_access_unit_ranges() {

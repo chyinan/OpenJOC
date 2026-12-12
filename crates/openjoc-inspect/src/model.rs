@@ -127,6 +127,8 @@ pub struct CarriageSummary {
     pub aux_non_emdf: u64,
     pub aux_malformed: u64,
     pub skip_observed: u64,
+    /// Physical fields consumed by a carrier starting in an earlier block.
+    pub skip_continuations: u64,
     pub skip_examined: u64,
     pub skip_unresolved: u64,
     pub skip_parsed: u64,

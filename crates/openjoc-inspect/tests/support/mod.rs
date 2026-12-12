@@ -255,6 +255,10 @@ pub fn active_object_oamd(active: bool) -> Vec<u8> {
 }
 
 pub fn five_channel_audio_frame(emdf: &[u8]) -> Vec<u8> {
+    five_channel_frame(Some(emdf), &[])
+}
+
+pub fn five_channel_frame(aux: Option<&[u8]>, skip_fields: &[&[u8]]) -> Vec<u8> {
     let size = 4096;
     let mut bits = Bits::default();
     for (value, width) in [
@@ -283,7 +287,7 @@ pub fn five_channel_audio_frame(emdf: &[u8]) -> Vec<u8> {
     bits.push(0, 1); // no AHT syntax
     bits.push(0, 2); // frame SNR strategy
     bits.push(0, 1); // no transient processing
-    bits.push(0, 7); // all optional frame syntax disabled
+    bits.push(if skip_fields.is_empty() { 0 } else { 2 }, 7);
     bits.push(0, 1); // coupling strategy absent in block 0
     for _ in 1..6 {
         bits.push(0, 1); // coupling strategy absent
@@ -316,14 +320,26 @@ pub fn five_channel_audio_frame(emdf: &[u8]) -> Vec<u8> {
     }
     bits.push(0, 1); // converter SNR offset absent
 
-    // Following blocks reuse exponents and all optional state. They contain no
-    // mantissa words because the zero-SNR special case keeps every BAP zero.
-    for _ in 1..6 {
-        bits.push(0, 1); // dynamic range absent
-        bits.push(0, 1); // SPX strategy reused
-        bits.push(0, 1); // converter SNR offset absent
+    for block in 0..6 {
+        if block > 0 {
+            bits.push(0, 3); // no dynamic range, SPX update or converter SNR
+        }
+        if !skip_fields.is_empty() {
+            let field = skip_fields.get(block).copied().unwrap_or_default();
+            bits.push(u64::from(!field.is_empty()), 1);
+            if !field.is_empty() {
+                assert!(field.len() <= 511);
+                bits.push(field.len() as u64, 9);
+                for byte in field {
+                    bits.push(u64::from(*byte), 8);
+                }
+            }
+        }
     }
 
+    let Some(emdf) = aux else {
+        return bits.bytes(size);
+    };
     bits.0.resize(size * 8, false);
     let auxdatae_position = size * 8 - 18;
     let length_position = auxdatae_position - 14;
