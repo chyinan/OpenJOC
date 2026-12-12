@@ -153,7 +153,7 @@ fn export_adm_refuses_existing_sidecar_without_overwrite() {
     let report = root.join("new.adm-report.json");
     fs::write(&report, b"keep this report").unwrap();
     let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/adm/reconstructed-scene.json");
+        .join("fixtures/adm/reconstructed-scene.json");
     let result = Command::new(env!("CARGO_BIN_EXE_openjoc"))
         .arg("export-adm")
         .arg(input)

@@ -13,6 +13,8 @@ class PackagedFixturesTests(unittest.TestCase):
         capi = CRATES / "openjoc-capi/tests"
         lifecycle = CRATES / "openjoc-wasm/testdata/joc.lifecycle.ec3"
         mirrors = [
+            (CRATES.parent / "fixtures/adm/reconstructed-scene.json",
+             CRATES / "openjoc-cli/fixtures/adm/reconstructed-scene.json"),
             (lifecycle, api / "fixtures/joc.lifecycle.ec3"),
             (lifecycle, capi / "fixtures/joc.lifecycle.ec3"),
             (CRATES / "openjoc-wasm/tests/support/sofa.rs", api / "support/sofa.rs"),

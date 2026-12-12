@@ -101,4 +101,4 @@ openjoc --help
 openjoc self-test
 ```
 
-如果缺少可选的公开测试样例，`self-test` 会报告 `NOT_APPLICABLE`；对于依赖测试样例的检查，这不代表它被静默判定为成功。
+ADM 检查使用 CLI 内置的小型场景，可在任意目录运行。CLI 不链接也不测试 C ABI，所以 `C_ABI` 显示为 `NOT_APPLICABLE`。如果没有提供可选的公开 JOC 样例，依赖它的检查也会显示为 `NOT_APPLICABLE`，不代表已通过。

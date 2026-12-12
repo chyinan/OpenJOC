@@ -483,13 +483,17 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
     let report_stage = unique_adm_sibling(&report_path, "partial")?;
     let progress_enabled = terminal.progress_is_tty() && !no_progress;
     let result = (|| -> Result<_, Box<dyn Error>> {
-        let (report, streaming_stats) = if input.is_dir()
-            || input
-                .extension()
-                .is_some_and(|extension| extension == "json")
+        let scene = if input.is_dir() {
+            Some(load_scene_directory(&input)?)
+        } else if input
+            .extension()
+            .is_some_and(|extension| extension == "json")
         {
-            let (scene, cleanup) = load_scene_for_adm(&input)?;
-            debug_assert!(cleanup.is_none());
+            Some(ObjectScene::from_json(&fs::read_to_string(&input)?)?)
+        } else {
+            None
+        };
+        let (report, streaming_stats) = if let Some(scene) = scene {
             (write_adm_bwf(&output_stage, &scene, policy)?, None)
         } else {
             let kind = compressed_input_kind(&input)?;
@@ -870,17 +874,9 @@ fn self_test(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     }
     let mut failed = false;
     println!("VERSION      PASS ({})", package_metadata().version);
-    println!("C_ABI        PASS (1.4-experimental)");
+    println!("C_ABI        NOT_APPLICABLE (CLI does not link the C ABI)");
 
-    let stage_root = create_adm_temp_root()?;
-    let adm_path = stage_root.join("self-test.wav");
-    match load_scene_for_adm(Path::new("fixtures/adm/reconstructed-scene.json")).and_then(
-        |(scene, _)| {
-            write_adm_bwf(&adm_path, &scene, AdmPolicy::BestEffort)?;
-            validate_adm_bwf(&adm_path)?;
-            Ok(())
-        },
-    ) {
+    match self_test_adm() {
         Ok(()) => println!("ADM_EXPORT   PASS"),
         Err(error) => {
             failed = true;
@@ -899,7 +895,6 @@ fn self_test(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         ] {
             println!("{label:<12} NOT_APPLICABLE");
         }
-        let _ = fs::remove_dir_all(&stage_root);
         return if failed {
             Err(io::Error::other("OpenJOC self-test failed").into())
         } else {
@@ -964,7 +959,6 @@ fn self_test(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             println!("HRTF         FAIL");
         }
     }
-    let _ = fs::remove_dir_all(&stage_root);
     if failed {
         Err(io::Error::other("OpenJOC self-test failed").into())
     } else {
@@ -1025,24 +1019,6 @@ struct ObjectManifestDisk {
     class: openjoc_scene::ObjectClass,
 }
 
-fn load_scene_for_adm(input: &Path) -> Result<(ObjectScene, Option<PathBuf>), Box<dyn Error>> {
-    if input.is_dir() {
-        return Ok((load_scene_directory(input)?, None));
-    }
-    if input
-        .extension()
-        .is_some_and(|extension| extension == "json")
-    {
-        let scene = ObjectScene::from_json(&fs::read_to_string(input)?)?;
-        return Ok((scene, None));
-    }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "compressed ADM inputs must use the production streaming path",
-    )
-    .into())
-}
-
 fn load_scene_directory(directory: &Path) -> Result<ObjectScene, Box<dyn Error>> {
     let manifest: SceneManifestDisk =
         serde_json::from_slice(&fs::read(directory.join("scene.json"))?)?;
@@ -1094,14 +1070,21 @@ fn load_scene_directory(directory: &Path) -> Result<ObjectScene, Box<dyn Error>>
     Ok(scene)
 }
 
-fn create_adm_temp_root() -> Result<PathBuf, Box<dyn Error>> {
+fn self_test_adm() -> Result<(), Box<dyn Error>> {
+    let scene = ObjectScene::from_json(include_str!("../fixtures/adm/reconstructed-scene.json"))?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| io::Error::other("system clock is before UNIX epoch"))?
         .as_nanos();
     let root = env::temp_dir().join(format!("openjoc-adm-{}-{stamp}", std::process::id()));
     fs::create_dir(&root)?;
-    Ok(root)
+    let output = root.join("self-test.wav");
+    let result = write_adm_bwf(&output, &scene, AdmPolicy::BestEffort)
+        .and_then(|_| validate_adm_bwf(&output));
+    let cleanup = fs::remove_dir_all(root);
+    result?;
+    cleanup?;
+    Ok(())
 }
 
 fn append_heading(output: &mut String, heading: &str, color: bool) -> Result<(), std::fmt::Error> {
