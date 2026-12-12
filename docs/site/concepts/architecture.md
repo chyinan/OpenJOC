@@ -10,8 +10,12 @@ audio APIs may be used for integration and I/O, but they do not define
 OpenJOC's spatial rendering result. One renderer. Same spatial semantics across
 platforms.
 
-The CLI, GStreamer plugin, and external FFmpeg bridge are transport frontends
-over the same `OpenJocSession`; they do not contain separate render pipelines.
+The GStreamer plugin, external FFmpeg bridge and ordinary `render-joc` commands
+use `OpenJocSession`. The CLI also drives the shared rendering components
+directly for explicit topology or isolated diagnostic contributions, and for
+binaural runs with partitioned convolution, a performance report or peak
+normalization. These paths share the underlying DSP, not the session lifecycle.
+
 GStreamer owns its buffer/caps/segment lifecycle. The FFmpeg bridge uses
 libavformat for demux and public libavutil AVFrame allocation. In both cases
 OpenJOC retains E-AC-3/JOC decode, scene construction, DRC/dialnorm, speaker
