@@ -1,0 +1,28 @@
+"""Keep crate-local test assets identical to their repository sources."""
+
+from pathlib import Path
+import unittest
+
+
+CRATES = Path(__file__).resolve().parents[2] / "crates"
+
+
+class PackagedFixturesTests(unittest.TestCase):
+    def test_api_and_capi_mirrors(self):
+        api = CRATES / "openjoc-api/tests"
+        capi = CRATES / "openjoc-capi/tests"
+        lifecycle = CRATES / "openjoc-wasm/testdata/joc.lifecycle.ec3"
+        mirrors = [
+            (lifecycle, api / "fixtures/joc.lifecycle.ec3"),
+            (lifecycle, capi / "fixtures/joc.lifecycle.ec3"),
+            (CRATES / "openjoc-wasm/tests/support/sofa.rs", api / "support/sofa.rs"),
+        ]
+        for name in ("legacy_interpolation.rs", "sparse.rs"):
+            mirrors.append((CRATES / "openjoc-sofa/tests/support" / name, api / "support" / name))
+        for rate in (24000, 44100, 48000, 96000):
+            path = f"fixtures/sofa-latency/{rate}.sofa"
+            mirrors.append((CRATES / "openjoc-ffmpeg/tests" / path, capi / path))
+        for original, mirror in mirrors:
+            with self.subTest(mirror=mirror):
+                self.assertFalse(mirror.is_symlink(), "Cargo needs a portable, crate-local file")
+                self.assertTrue(mirror.read_bytes() == original.read_bytes(), f"copy from {original}")

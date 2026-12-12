@@ -1,7 +1,7 @@
 // Functional Core: sparse SOFA preparation must reject an entire uncovered pose.
-#[path = "../../openjoc-sofa/tests/support/legacy_interpolation.rs"]
+#[path = "support/legacy_interpolation.rs"]
 mod legacy_interpolation;
-#[path = "../../openjoc-sofa/tests/support/sparse.rs"]
+#[path = "support/sparse.rs"]
 mod sparse;
 
 use openjoc_api::{

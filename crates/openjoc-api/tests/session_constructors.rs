@@ -73,7 +73,7 @@ fn capture(name: &str, mut session: OpenJocSession, pull: bool) -> Capture {
         pcm: Vec::new(),
     };
     // Use complete, already-admitted access units, without synthetic codec input.
-    let bytes = include_bytes!("../../openjoc-wasm/testdata/joc.lifecycle.ec3");
+    let bytes = include_bytes!("fixtures/joc.lifecycle.ec3");
     let frames = index_syncframes(bytes).unwrap();
     let units = group_access_units(&frames).unwrap();
     assert!(units.len() >= 6);

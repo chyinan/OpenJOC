@@ -19,7 +19,7 @@ use std::num::NonZeroU8;
 // Intended destination: crates/openjoc-api/tests/oamd_proof_handoff.rs.
 // Use only complete, unchanged existing lifecycle AUs. These comparisons supplement,
 // and do not replace, the independent frozen pristine/candidate raw-PCM gates.
-const FIXTURE: &[u8] = include_bytes!("../../openjoc-wasm/testdata/joc.lifecycle.ec3");
+const FIXTURE: &[u8] = include_bytes!("fixtures/joc.lifecycle.ec3");
 const ORDINARY: BindingCodecProfile = BindingCodecProfile::EAc3JocObservedOrdinary;
 const PROFILES: [OamdParseProfile; 2] = [
     OamdParseProfile::EtsiStrict,

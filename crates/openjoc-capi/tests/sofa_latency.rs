@@ -8,22 +8,22 @@ fn stream_output_info_includes_custom_sofa_resampling_latency() {
         (
             24_000,
             610,
-            include_bytes!("../../openjoc-ffmpeg/tests/fixtures/sofa-latency/24000.sofa"),
+            include_bytes!("fixtures/sofa-latency/24000.sofa"),
         ),
         (
             44_100,
             596,
-            include_bytes!("../../openjoc-ffmpeg/tests/fixtures/sofa-latency/44100.sofa"),
+            include_bytes!("fixtures/sofa-latency/44100.sofa"),
         ),
         (
             48_000,
             577,
-            include_bytes!("../../openjoc-ffmpeg/tests/fixtures/sofa-latency/48000.sofa"),
+            include_bytes!("fixtures/sofa-latency/48000.sofa"),
         ),
         (
             96_000,
             594,
-            include_bytes!("../../openjoc-ffmpeg/tests/fixtures/sofa-latency/96000.sofa"),
+            include_bytes!("fixtures/sofa-latency/96000.sofa"),
         ),
     ] {
         for pull in [0, 128] {

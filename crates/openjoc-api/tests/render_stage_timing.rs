@@ -12,7 +12,7 @@ use std::time::Duration;
 
 // Intended destination: crates/openjoc-api/tests/render_stage_timing.rs.
 // Keep this existing fixture unchanged. No byte-prefix or synthetic codec probes.
-const FIXTURE: &[u8] = include_bytes!("../../openjoc-wasm/testdata/joc.lifecycle.ec3");
+const FIXTURE: &[u8] = include_bytes!("fixtures/joc.lifecycle.ec3");
 
 #[derive(Clone, Copy)]
 struct FixtureAu {
