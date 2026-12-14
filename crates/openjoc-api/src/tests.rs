@@ -263,7 +263,7 @@ fn dependent_lfe_uses_decoded_channels_once_without_unbound_rows_or_object_ramps
             element.timing.sample_offset = start % 32;
             element.timing.blocks[0].start_sample = start;
             element.timing.blocks[0].ramp_duration = ramp;
-            assert!(flat7_speaker::point_event(&frame).is_some());
+            assert_eq!(flat7_speaker::point_event(&frame).is_some(), ramp == 1536);
             let layout = SpeakerLayout::preset("7.1.4").unwrap();
             let mut renderer =
                 SpeakerRenderer::new_with_linked_gain(layout, DownmixPolicy::Auto, false, true);
