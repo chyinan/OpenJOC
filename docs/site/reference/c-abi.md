@@ -190,7 +190,10 @@ fragmented AUs and multiple AUs per chunk without exposing any framework type.
 `openjoc_stream_decoder_receive_frame()` returns packed float PCM in the order
 reported by its semantic channel labels. Output semantics, the exact shared
 configuration descriptor/fingerprint, and current bounded staging size are
-available before or during decoding. `OPENJOC_STATUS_NOT_JOC` distinguishes a
+available before or during decoding. Both output-info getters report the
+configured baseline delay before the first decoded AU and after reset. Query
+again after decoding: Flat7 QMF adds 640 samples to `latency_samples`
+without shifting PCM timestamps. `OPENJOC_STATUS_NOT_JOC` distinguishes a
 positive ordinary-E-AC-3 rejection; out-of-memory and external-library
 categories have dedicated numeric statuses for host error mapping.
 
