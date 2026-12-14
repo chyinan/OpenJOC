@@ -250,7 +250,13 @@ fn dependent_lfe_uses_decoded_channels_once_without_unbound_rows_or_object_ramps
         let stereo = base_stereo_reference(base);
         // The source timing may be within the AU even when the object
         // bridge's 32-sample grid would put it at the start of the next AU.
-        for (start, ramp) in [(0, 1536), (0, 512), (1520, 1536), (1528, 1536), (1535, 1536)] {
+        for (start, ramp) in [
+            (0, 1536),
+            (0, 512),
+            (1520, 1536),
+            (1528, 1536),
+            (1535, 1536),
+        ] {
             let OamdElement::Objects(element) = &mut frame.oamd.elements[0].element else {
                 unreachable!();
             };
