@@ -6,6 +6,7 @@ use openjoc_api::{BinauralConfig, OpenJocConfig, OpenJocPacket, OpenJocSession, 
 
 const FIXTURE: &[u8] = include_bytes!("../../openjoc-api/tests/fixtures/timestamps.ec3");
 const AU_BYTES: usize = 4096;
+const DEFAULT_STREAM: (&[u8], usize) = (FIXTURE, AU_BYTES);
 const AU_SAMPLES: u64 = 1536;
 const AU_NS: u64 = 32_000_000;
 
@@ -13,7 +14,12 @@ fn sample_time(samples: u64) -> u64 {
     (samples * 1_000_000_000 + 24_000) / 48_000
 }
 
-fn reference_pcm_from(first: usize, count: usize, binaural: bool) -> Vec<u8> {
+fn reference_pcm_from(
+    first: usize,
+    count: usize,
+    binaural: bool,
+    (fixture, au_bytes): (&[u8], usize),
+) -> Vec<u8> {
     let config = if binaural {
         OpenJocConfig {
             render_mode: RenderMode::Binaural,
@@ -32,7 +38,7 @@ fn reference_pcm_from(first: usize, count: usize, binaural: bool) -> Vec<u8> {
         } else {
             session
                 .push_packet(OpenJocPacket {
-                    data: &FIXTURE[(first + index) * AU_BYTES..(first + index + 1) * AU_BYTES],
+                    data: &fixture[(first + index) * au_bytes..(first + index + 1) * au_bytes],
                     pts_samples: Some(i64::try_from(index as u64 * AU_SAMPLES).unwrap()),
                     discontinuity: false,
                     preroll: false,
@@ -75,7 +81,15 @@ enum Boundary {
 }
 
 fn check_pipeline(origin_ns: u64, count: usize, reset: Boundary, stop_samples: Option<u64>) {
-    run_pipeline(origin_ns, count, reset, stop_samples, false);
+    run_pipeline(
+        origin_ns,
+        count,
+        reset,
+        stop_samples,
+        false,
+        DEFAULT_STREAM,
+        12_687_500,
+    );
 }
 
 fn run_pipeline(
@@ -84,7 +98,10 @@ fn run_pipeline(
     reset: Boundary,
     stop_samples: Option<u64>,
     binaural: bool,
+    stream: (&[u8], usize),
+    expected_latency_ns: u64,
 ) {
+    let (fixture, au_bytes) = stream;
     let bytes_per_sample = if binaural { 8 } else { 24 };
     gst::init().unwrap();
     gstopenjoc::register_static_plugin().unwrap();
@@ -125,7 +142,7 @@ fn run_pipeline(
         // reached OpenJOC and is delayed when appsrc asks for more data.
         for index in 0..2 {
             let mut buffer =
-                gst::Buffer::from_slice(FIXTURE[index * AU_BYTES..(index + 1) * AU_BYTES].to_vec());
+                gst::Buffer::from_slice(fixture[index * au_bytes..(index + 1) * au_bytes].to_vec());
             buffer
                 .get_mut()
                 .unwrap()
@@ -174,7 +191,7 @@ fn run_pipeline(
             index
         };
         let mut buffer = gst::Buffer::from_slice(
-            FIXTURE[fixture_index * AU_BYTES..(fixture_index + 1) * AU_BYTES].to_vec(),
+            fixture[fixture_index * au_bytes..(fixture_index + 1) * au_bytes].to_vec(),
         );
         let writable = buffer.get_mut().unwrap();
         writable.set_pts(gst::ClockTime::from_nseconds(
@@ -214,8 +231,7 @@ fn run_pipeline(
         .unwrap()
         .latency();
     pipeline.set_state(gst::State::Null).unwrap();
-    let expected_latency =
-        gst::ClockTime::from_nseconds(if binaural { 12_020_833 } else { 12_687_500 });
+    let expected_latency = gst::ClockTime::from_nseconds(expected_latency_ns);
     assert_eq!(latency, (expected_latency, Some(expected_latency)));
     assert!(error.is_none(), "pipeline error: {error:?}");
     assert!(eos, "pipeline timed out before EOS");
@@ -260,9 +276,10 @@ fn run_pipeline(
         usize::from(reset == Boundary::CapsChange),
         expected_count,
         binaural,
+        stream,
     );
     if reset == Boundary::Discontinuity {
-        assert_eq!(old_pcm, reference_pcm_from(0, 2, binaural));
+        assert_eq!(old_pcm, reference_pcm_from(0, 2, binaural, stream));
     }
     if let Some(stop) = stop_samples {
         expected.truncate(stop as usize * bytes_per_sample as usize);
@@ -316,5 +333,28 @@ fn single_au_drain_anchors_first_pcm_and_preserves_tail() {
 
 #[test]
 fn binaural_eos_preserves_fir_tail_pcm_and_timestamps() {
-    run_pipeline(2_000_000_000, 3, Boundary::None, None, true);
+    run_pipeline(
+        2_000_000_000,
+        3,
+        Boundary::None,
+        None,
+        true,
+        DEFAULT_STREAM,
+        12_020_833,
+    );
+}
+
+#[test]
+fn annex_j_legacy_core_with_dependent_joc_preserves_pcm_and_pts() {
+    let au = include_bytes!("../../openjoc-api/tests/fixtures/admission/legacy-flat7x.ec3");
+    run_pipeline(
+        2_000_000_000,
+        1,
+        Boundary::None,
+        None,
+        false,
+        (au, au.len()),
+        // 577 QMF + 10 * 64 Flat7 carrier + 32 linked gain = 1,249 samples at 48 kHz.
+        26_020_833,
+    );
 }
