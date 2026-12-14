@@ -909,7 +909,7 @@ impl FfmpegDecoder {
                 "cannot send input after drain; reset the wrapper first",
             ));
         }
-        if self.classification == JocClassification::ConfirmedNonJoc {
+        if self.classification == JocClassification::ConfirmedNonJoc && !packet.discontinuity {
             return Ok(BridgeStatus::NotJoc);
         }
         if !self.output.is_empty() {
@@ -5324,6 +5324,33 @@ mod tests {
         assert_eq!(decoder.queued_frames(), 0);
         assert_eq!(decoder.classification(), JocClassification::Unknown);
         assert!(matches!(decoder.timeline, Timeline::Unset));
+    }
+
+    #[test]
+    fn discontinuity_restarts_admission_after_non_joc() {
+        let mut decoder = FfmpegDecoder::new(OpenJocConfig::default()).unwrap();
+        let ordinary = ordinary_eac3_frame().repeat(2);
+        for pts in [0, 3072] {
+            assert_eq!(
+                decoder.send_packet(packet(&ordinary, Some(pts))),
+                Ok(BridgeStatus::NotJoc)
+            );
+        }
+        let before = decoder.live_inspection_snapshot();
+        assert_eq!(before.observed_au_count, 1);
+        assert!(!before.joc_present);
+
+        let joc = synthetic_joc_lifecycle_stream_with_count(4);
+        let mut next = packet(&joc, Some(480_000));
+        next.discontinuity = true;
+        assert_eq!(decoder.send_packet(next), Ok(BridgeStatus::FrameAvailable));
+        let after = decoder.live_inspection_snapshot();
+        assert_eq!(after.observation_epoch, before.observation_epoch + 1);
+        assert!(after.joc_present);
+        let ReceiveOutcome::Frame(frame) = decoder.receive_frame().unwrap() else {
+            panic!("new JOC segment must yield PCM");
+        };
+        assert_eq!(frame.pts, Some(480_000));
     }
 
     #[test]
