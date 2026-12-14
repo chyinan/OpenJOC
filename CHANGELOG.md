@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-12-14
+
 ### Added
 
 - Resolve the codec-domain JOC operator `T(t)` inside the legacy Flat7 point
@@ -84,6 +86,12 @@
 
 ### Fixed
 
+- Keep direct binaural renders on the same session path when using
+  `--normalize-peak` or `--performance-report`. Profiling no longer shifts the
+  audio, and normalization applies a single gain to the same waveform.
+- Reserve the legacy Flat7 floor mapping for the built-in `22.2` preset.
+  A custom layout named `22.2` now uses its declared speakers instead of
+  silently dropping its second LFE channel.
 - The decoder, `inspect`, `census` and `diagnose-oamd` now recognize an EMDF
   container split across consecutive audio-block `skipfld` fields in one
   syncframe. Every field except the last must fill the 511-byte limit, and

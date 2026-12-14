@@ -354,12 +354,21 @@ class VersionedDependenciesTests(unittest.TestCase):
         with self.assertRaisesRegex(gate.GateError, "unsupported workspace version transition"):
             self.validate_without_rewriting_metadata()
 
+    def test_v0220_rejects_mixed_workspace_versions(self):
+        for root, version in ((self.baseline, "0.20.1"), (self.candidate, "0.22.0")):
+            for path in [root / "Cargo.lock", *root.rglob("Cargo.toml")]:
+                path.write_text(path.read_text().replace('"0.18.0"', f'"{version}"'))
+        self.validate_without_rewriting_metadata()
+        self.mutate("crates/openjoc-cli/Cargo.toml", 'version = "0.22.0"', 'version = "0.21.1"')
+        with self.assertRaisesRegex(gate.GateError, "wrong internal dependency version"):
+            self.validate_without_rewriting_metadata()
+
     def test_v0211_metadata_preserves_exact_dependency_contract(self):
         for root, version in ((self.baseline, "0.20.1"), (self.candidate, "0.21.1")):
             for path in [root / "Cargo.lock", *root.rglob("Cargo.toml")]:
                 path.write_text(path.read_text().replace('"0.18.0"', f'"{version}"'))
         self.validate_without_rewriting_metadata()
-        self.mutate("Cargo.toml", 'version = "0.21.1"', 'version = "0.22.0"')
+        self.mutate("Cargo.toml", 'version = "0.21.1"', 'version = "0.22.1"')
         with self.assertRaisesRegex(gate.GateError, "unsupported workspace version transition"):
             self.validate_without_rewriting_metadata()
 
@@ -368,7 +377,7 @@ class VersionedDependenciesTests(unittest.TestCase):
             for path in [root / "Cargo.lock", *root.rglob("Cargo.toml")]:
                 path.write_text(path.read_text().replace('"0.18.0"', f'"{version}"'))
         self.validate_without_rewriting_metadata()
-        self.mutate("Cargo.toml", 'version = "0.21.0"', 'version = "0.22.0"')
+        self.mutate("Cargo.toml", 'version = "0.21.0"', 'version = "0.22.1"')
         with self.assertRaisesRegex(gate.GateError, "unsupported workspace version transition"):
             self.validate_without_rewriting_metadata()
 

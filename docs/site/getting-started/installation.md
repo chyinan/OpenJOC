@@ -4,7 +4,7 @@ You can install from crates.io, use a release archive, or build the CLI from the
 
 ## crates.io
 
-Release 0.21.1 publishes the CLI and the library crates. Every published package carries the same version number, so one version pins the whole stack.
+The CLI and its library crates use the same release version. Check [crates.io](https://crates.io/crates/openjoc-cli) for the available versions; a GitHub Release can precede registry publication.
 
 ### Install the CLI
 
@@ -13,11 +13,11 @@ cargo install openjoc-cli --locked
 openjoc --version
 ```
 
-`openjoc-cli` is the crates.io package and `openjoc` is the installed command. `openjoc --version` prints `OpenJOC 0.21.1`.
+`openjoc-cli` is the crates.io package and `openjoc` is the installed command. `openjoc --version` prints the installed version.
 
 A default installation embeds both SADIE II presets, D1/KU100 and D2/KEMAR, so binaural rendering does not download an HRTF. `--locked` uses the `Cargo.lock` shipped inside the published package, which is the dependency set the release was verified against.
 
-To install an exact version, or to replace an existing build:
+To pin a published version (for example, 0.21.1) or replace an existing build:
 
 ```sh
 cargo install openjoc-cli --version 0.21.1 --locked
@@ -40,7 +40,7 @@ cargo add openjoc-api
 
 `openjoc-api` is the headless session interface documented in [Rust API](../reference/rust-api.md) and on [docs.rs](https://docs.rs/openjoc-api). It declares two optional features: `orientation-profile` for the opt-in 3DoF control path, and `allocation-profile`, which enables allocation-timing instrumentation in the repository probe and adds no dependency.
 
-The crates the CLI builds on are published at 0.21.1 as well:
+The CLI uses the following library crates:
 
 | Crate | Role |
 | --- | --- |
@@ -64,7 +64,7 @@ If `cargo install` finishes but the shell cannot find `openjoc`, add `$HOME/.car
 
 Download the matching platform asset from the [OpenJOC releases page](https://github.com/chyinan/OpenJOC/releases). Extract it into a directory you control and put the CLI on your `PATH`, or invoke it by its full path.
 
-The v0.21.1 release workflow targets macOS arm64, Windows x86_64, and GNU/Linux x86_64. Ecosystem packages have their own runtime and licensing boundaries; use the package quick-start material that ships with each archive.
+The v0.22.0 release workflow targets macOS arm64, Windows x86_64, and GNU/Linux x86_64. Ecosystem packages have their own runtime and licensing boundaries; use the package quick-start material that ships with each archive.
 
 ## Build from source
 

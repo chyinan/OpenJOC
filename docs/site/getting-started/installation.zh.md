@@ -7,7 +7,7 @@
 
 ## crates.io
 
-0.21.1 已经把 CLI 和库 crate 发布到 crates.io。所有已发布的包版本号一致，指定一个版本就能固定整条依赖链。
+CLI 与库 crate 使用相同的发布版本号。GitHub Release 可能早于 crate 上架，可安装版本请以 [crates.io](https://crates.io/crates/openjoc-cli) 为准。
 
 ### 安装 CLI
 
@@ -16,11 +16,11 @@ cargo install openjoc-cli --locked
 openjoc --version
 ```
 
-crates.io 上的包名是 `openjoc-cli`，安装后的命令是 `openjoc`。`openjoc --version` 输出 `OpenJOC 0.21.1`。
+crates.io 上的包名是 `openjoc-cli`，安装后的命令是 `openjoc`。`openjoc --version` 输出已安装的版本号。
 
 默认安装包含 SADIE II 的 D1/KU100 和 D2/KEMAR 两套 HRTF，双耳渲染不需要再下载 HRTF。`--locked` 使用发布包里附带的 `Cargo.lock`，也就是这个版本验证时用的依赖集合。
 
-安装指定版本，或者覆盖已有的旧版本：
+安装已发布的指定版本（以 0.21.1 为例），或者覆盖已有的旧版本：
 
 ```sh
 cargo install openjoc-cli --version 0.21.1 --locked
@@ -43,7 +43,7 @@ cargo add openjoc-api
 
 `openjoc-api` 是无头会话接口，说明见 [Rust API](../reference/rust-api.md) 和 [docs.rs](https://docs.rs/openjoc-api)。它有两个可选 feature：`orientation-profile` 提供 opt-in 的 3DoF 控制路径；`allocation-profile` 打开仓库探针里的分配计时，不引入额外依赖。
 
-CLI 依赖的 crate 同样以 0.21.1 发布：
+CLI 依赖下列库 crate：
 
 | crate | 用途 |
 | --- | --- |
@@ -67,7 +67,7 @@ cargo build -p openjoc-capi --release
 
 从 [OpenJOC 发行版页面](https://github.com/chyinan/OpenJOC/releases)下载与你的平台匹配的软件包。把它解压到自己有权限管理的目录，然后将 CLI 加入 `PATH`，或者直接使用完整路径调用。
 
-v0.21.1 提供 macOS arm64、Windows x86_64 和 GNU/Linux x86_64 版本。不同平台的软件包有各自的运行时和许可要求；请参考压缩包附带的快速开始说明。
+v0.22.0 发布工作流的目标平台是 macOS arm64、Windows x86_64 和 GNU/Linux x86_64。不同平台的软件包有各自的运行时和许可要求；请参考压缩包附带的快速开始说明。
 
 ## 从源代码构建
 
