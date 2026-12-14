@@ -193,8 +193,9 @@ On a fresh physical speaker or stereo timeline, a programme with a leading
 RcLfe followed only by dynamic slots can have LFE in the assembled JOC input
 but not in the independent I0 mix. If neither binding is available, the
 automatic renderer then uses the decoded channels without summing the
-unbound reconstruction rows. This preserves actual front-height channels;
-a floor-only input does not acquire heights from the unbound positions.
+unbound reconstruction rows or applying their object updates. This preserves
+actual front-height channels; a floor-only input does not acquire heights
+from the unbound positions.
 This path uses the aligned timeline and drains the same 32-frame linked
 limiter tail. It does not change an already-running causal presentation
 before a splice, or redefine the no-LFE-anchor compatibility profile.
