@@ -748,9 +748,12 @@ impl FfmpegDecoder {
         &self.config_fingerprint
     }
 
+    /// Returns the active session delay, falling back to preflight before admission.
     #[must_use]
     pub fn latency_samples(&self) -> usize {
-        self.latency_samples
+        self.session
+            .as_ref()
+            .map_or(self.latency_samples, OpenJocSession::latency_samples)
     }
 
     #[must_use]
@@ -4793,6 +4796,11 @@ mod tests {
                 })
                 .is_ok()
         );
+        // A new timeline must not inherit the previous Flat7 carrier delay.
+        assert_eq!(session.output_info().latency_samples, 1249);
+        session.reset();
+        assert_eq!(session.qmf_latency_samples(), 577);
+        assert_eq!(session.output_info().latency_samples, 609);
     }
 
     #[test]
@@ -5590,13 +5598,18 @@ mod tests {
             ..OpenJocConfig::default()
         };
         let direct = collect_direct(config.clone(), &first, &second);
-        let (wrapper, bridged) = collect_wrapper(config, &first, &second);
+        let (mut wrapper, bridged) = collect_wrapper(config, &first, &second);
         assert_eq!(wrapper.classification(), JocClassification::ConfirmedJoc);
         let direct_pcm = direct
             .iter()
             .map(|frame| (frame.pts_samples, frame.interleaved_f32.clone()))
             .collect::<Vec<_>>();
         assert_eq!(wrapper_in_openjoc_order(&bridged), direct_pcm);
+        // 577 QMF + ten 64-sample Flat7 carrier slots + 32 linked gain.
+        assert_eq!(wrapper.latency_samples(), 1249);
+        assert_eq!(wrapper.latency_time(), (1249, Rational::SAMPLE_TIME_BASE));
+        wrapper.reset();
+        assert_eq!(wrapper.latency_samples(), 609);
     }
 
     #[test]

@@ -261,10 +261,14 @@ impl OpenJocSession {
         }
     }
 
-    /// Returns the active QMF reconstruction latency in samples.
+    /// Returns the active QMF latency, or the baseline before the first AU.
     #[must_use]
     pub fn qmf_latency_samples(&self) -> usize {
-        self.speaker.qmf_latency_samples()
+        if self.core_stream_type.is_some() {
+            self.speaker.qmf_latency_samples()
+        } else {
+            super::QMF_LATENCY_SAMPLES
+        }
     }
 
     /// Returns the declared scope of the codec-domain spatial operator.
@@ -287,13 +291,13 @@ impl OpenJocSession {
     #[must_use]
     pub fn latency_samples(&self) -> usize {
         if self.config.render_mode == RenderMode::Binaural {
-            self.speaker.qmf_latency_samples()
+            self.qmf_latency_samples()
                 + self
                     .binaural
                     .as_ref()
                     .map_or(0, |state| state.lfe_delay.delay_samples())
         } else {
-            self.speaker.qmf_latency_samples() + FINAL_LINKED_GAIN_LATENCY_SAMPLES
+            self.qmf_latency_samples() + FINAL_LINKED_GAIN_LATENCY_SAMPLES
         }
     }
 

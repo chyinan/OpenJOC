@@ -286,9 +286,12 @@ The demux helper exposes `seek` in stream-time-base units through
 then `decoder.reset()`, then delivery of preroll packets. Seeking the demuxer
 without resetting the wrapper is an application error.
 
-The verified steady-state latency is 609 samples for physical speaker output
+The baseline latency is 609 samples for physical speaker output
 (577 QMF + 32 FinalLinkedGain) and 577 samples for built-in or 48 kHz custom
-binaural HRIRs. A custom SOFA at another rate adds the resampler's common
+binaural HRIRs. The Rust bridge reports this baseline before admission and
+after reset. Query it again after decoding the first AU: active Flat7 QMF
+adds 640 carrier samples (1,249 speaker or 1,217 binaural at 48 kHz).
+A custom SOFA at another rate adds the resampler's common
 causal filter delay; source `Data.Delay` remains part of the HRIR and is not
 added to the reported latency. The delay is
 reported separately as samples with a `1/48000` rational, never hidden in PTS.
