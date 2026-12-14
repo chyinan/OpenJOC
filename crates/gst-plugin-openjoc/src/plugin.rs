@@ -519,7 +519,13 @@ impl AudioDecoderImpl for OpenJocDecImp {
             );
             gst::FlowError::Error
         })?;
-        if header.stream_type != StreamType::Independent || header.substream_id != 0 {
+        // Annex J uses an original-syntax AC-3 I0. The complete AU must
+        // still pass JOC admission below, including its dependent substream.
+        if !matches!(
+            header.stream_type,
+            StreamType::Independent | StreamType::LegacyIndependent
+        ) || header.substream_id != 0
+        {
             gst::error!(category(), "access unit is not independent substream zero");
             return Err(gst::FlowError::Error);
         }
