@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.22.1] — 2026-12-14
+
+### Fixed
+
+- Preserve decoded dependent front-height channels and LFE in the automatic speaker
+  fallback when the programme has a leading LFE anchor but no usable object
+  binding. A ground-only input stays ground-only; this does not recreate
+  missing object positions or switch an already-running causal presentation
+  to a different clock midstream.
+- Report the OpenJOC build version in `render-scene` version output.
+
 ## [0.22.0] — 2026-12-14
 
 ### Added

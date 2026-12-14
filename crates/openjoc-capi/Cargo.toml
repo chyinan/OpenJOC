@@ -15,9 +15,9 @@ default = ["embedded-builtin-hrtf"]
 embedded-builtin-hrtf = ["openjoc-api/embedded-builtin-hrtf"]
 
 [dependencies]
-openjoc-api = { version = "0.22.0", path = "../openjoc-api", default-features = false }
-openjoc-ffmpeg = { version = "0.22.0", path = "../openjoc-ffmpeg" }
-openjoc-scene = { version = "0.22.0", path = "../openjoc-scene" }
+openjoc-api = { version = "0.22.1", path = "../openjoc-api", default-features = false }
+openjoc-ffmpeg = { version = "0.22.1", path = "../openjoc-ffmpeg" }
+openjoc-scene = { version = "0.22.1", path = "../openjoc-scene" }
 serde_json = "1"
 
 [lints]

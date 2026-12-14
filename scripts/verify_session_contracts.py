@@ -136,7 +136,7 @@ def release_lock_matches(path, expected):
     versions = {
         version
         for name in RELEASE_WORKSPACE_PACKAGES
-        for version in ("0.20.0", "0.20.1", "0.20.2", "0.21.0", "0.21.1", "0.22.0")
+        for version in ("0.20.0", "0.20.1", "0.20.2", "0.21.0", "0.21.1", "0.22.0", "0.22.1")
         if f'name = "{name}"\nversion = "{version}"'.encode() in data
     }
     if len(versions) != 1:

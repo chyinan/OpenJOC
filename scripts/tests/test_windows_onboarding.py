@@ -62,7 +62,7 @@ class WindowsOnboardingTemplateTests(unittest.TestCase):
         )
         combined = "\n".join(path.read_text(encoding="utf-8") for path in current_files)
         for path in current_files:
-            self.assertIn("0.22.0", path.read_text(encoding="utf-8"))
+            self.assertIn("0.22.1", path.read_text(encoding="utf-8"))
         self.assertNotIn("0.21.1", combined)
         self.assertNotIn("0.11.0", combined)
 
