@@ -2100,3 +2100,91 @@ fn canonical_file_format_flags_preserve_legacy_render_bytes() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn direct_binaural_profile_and_normalize_preserve_session_pcm_and_tail() {
+    let root = std::env::temp_dir().join(format!("openjoc-binaural-level-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let input = root.join("input.ec3");
+    fs::write(&input, synthetic_joc_compressed_input()).unwrap();
+    let render = |name: &str, profile: bool, normalize: bool| {
+        let output = root.join(format!("{name}.wav"));
+        let report = root.join(format!("{name}.json"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_openjoc"));
+        command
+            .env_remove("OPENJOC_POINT_PANNING")
+            .arg("render-joc")
+            .arg(&input)
+            .args([
+                "--binaural",
+                "--output-format",
+                "f64",
+                "--no-progress",
+                "--overwrite",
+                "-o",
+            ])
+            .arg(&output);
+        if profile {
+            command.arg("--performance-report").arg(&report);
+        }
+        if normalize {
+            command.args(["--normalize-peak", "-10"]);
+        }
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let bytes = fs::read(output).unwrap();
+        if profile {
+            let timing: serde_json::Value =
+                serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+            assert_eq!(timing["processed_access_units"], 8);
+            assert_eq!(timing["rendered_frames"], 8);
+            assert_eq!(
+                timing["output_frames"],
+                decode(&bytes).unwrap().channels[0].len()
+            );
+            assert_eq!(timing["output_bytes"], bytes.len());
+            for stage in [
+                "bridge_control_assembly",
+                "spatial_bridge_render",
+                "binaural_render",
+            ] {
+                assert!(timing["stage_timings_ms"][stage].as_f64().unwrap() > 0.0);
+            }
+        }
+        bytes
+    };
+    let plain = render("plain", false, false);
+    assert!(
+        plain == render("report", true, false),
+        "profiling changed PCM"
+    );
+    let normal = render("normal", false, true);
+    assert!(
+        normal == render("both", true, true),
+        "profiling changed normalized PCM"
+    );
+    let plain = decode(&plain).unwrap();
+    let normal = decode(&normal).unwrap();
+    let peak = plain
+        .channels
+        .iter()
+        .flatten()
+        .copied()
+        .map(f64::abs)
+        .fold(0.0, f64::max);
+    assert!(peak > 0.0);
+    let gain = 10.0_f64.powf(-10.0 / 20.0) / peak;
+    assert_eq!(plain.channels.len(), 2);
+    assert_eq!(normal.channels.len(), 2);
+    for (original, normalized) in plain.channels.iter().zip(&normal.channels) {
+        assert_eq!(original.len(), normalized.len());
+        for (&before, &after) in original.iter().zip(normalized) {
+            assert_eq!(after.to_bits(), (before * gain).to_bits());
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}

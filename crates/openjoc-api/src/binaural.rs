@@ -123,6 +123,7 @@ impl BinauralState {
                 channel_index,
                 source_id,
                 hrir_entry: HrirEntryId::new(source_id.get()),
+                interpolated: false,
             })
             .collect::<Vec<_>>();
         let dynamic_engine = DynamicBinauralRenderer::new(

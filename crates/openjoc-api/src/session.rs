@@ -271,6 +271,18 @@ impl OpenJocSession {
         }
     }
 
+    /// Exact and interpolated virtual speaker counts for the static binaural CLI report.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn static_hrir_coverage(&self) -> Option<(usize, usize)> {
+        let state = self.binaural.as_ref()?;
+        if state.listener_orientation_enabled() {
+            return None;
+        }
+        let interpolated = state.mappings.iter().filter(|m| m.interpolated).count();
+        Some((state.mappings.len() - interpolated, interpolated))
+    }
+
     /// Returns the declared scope of the codec-domain spatial operator.
     ///
     /// A speaker session that rendered through the Flat7 point presentation
