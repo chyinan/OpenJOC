@@ -145,11 +145,33 @@ setup step prevents the paired runner from starting.
 Releases are human-authorized by pushing a stable `vMAJOR.MINOR.PATCH` tag.
 The release workflow validates the tag against Cargo metadata, checks the tag
 commit and `Cargo.lock`, runs the configured platform/package verification,
-and publishes only the generated artifact set. It does not create tags,
-rewrite an existing release, or imply signing/notarization that was not
-performed. Configure branch protection only after hosted CI job names have
-stabilized; recommended required checks are `quality`, `msrv-1.89`,
+and publishes the verified assets to GitHub Releases. It does not create
+tags or imply signing/notarization that was not performed. Configure branch
+protection only after hosted CI job names have stabilized; recommended required checks are `quality`, `msrv-1.89`,
 `platform-windows`, and `platform-macos-arm64`.
+
+### Automatic crates.io releases
+
+The optional `publish-crates` job runs **after** the stable GitHub Release
+succeeds. It publishes only the 20 [public Rust packages](scripts/plan_crates_io.py),
+not the C ABI, WebAssembly bridge, GStreamer plugin or ETSI importer. To enable it:
+
+1. In `chyinan/OpenJOC`, create a GitHub environment named `crates-io` and
+   restrict deployments to release tags (`v*`), not branches.
+2. On **each** listed crate configure a [Trusted Publisher](https://crates.io/docs/trusted-publishing)
+   for GitHub owner `chyinan`, repository `OpenJOC`, workflow filename
+   `release.yml` and environment `crates-io`. New crates need a manual first
+   publication before being added to the list. No long-lived token is required.
+3. Set the GitHub **repository variable** `PUBLISH_CRATES_IO` to `true` only
+   after all publishers are ready. Otherwise the job is skipped.
+
+Bump all packages and internal dependency versions together, update
+`Cargo.lock`, and push a **new** stable tag on `master`. The job verifies the
+locked archives with a pinned Rust toolchain, then uses Cargo to publish in
+dependency order. If interrupted, rerun the failed job
+on the original tag after the index updates. It skips only non-yanked
+versions with an identical archive SHA-256. A conflict stops the job before
+any new upload; investigate and cut a new version rather than moving the tag.
 
 ### Required public container coverage
 

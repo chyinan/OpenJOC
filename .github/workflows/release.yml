@@ -553,3 +553,54 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --clobber
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+
+  publish-crates:
+    name: Publish Rust packages to crates.io
+    needs: publish-release
+    if: >-
+      github.repository == 'chyinan/OpenJOC' && vars.PUBLISH_CRATES_IO == 'true' &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    environment: crates-io
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Recheck the tag and published GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "${GITHUB_REF}^{commit}")" = "$(git rev-parse HEAD)"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/master
+          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease --jq '.isDraft == false and .isPrerelease == false')" = true
+
+      - name: Verify the public packages and plan any missing uploads
+        id: plan
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          python3 scripts/plan_crates_io.py
+
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
+        if: steps.plan.outputs.args != ''
+        id: auth
+
+      - name: Publish in Cargo dependency order
+        if: steps.plan.outputs.args != ''
+        env:
+          PACKAGE_ARGS: ${{ steps.plan.outputs.args }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          read -r -a packages <<< "$PACKAGE_ARGS"
+          cargo publish --locked --registry crates-io "${packages[@]}"
