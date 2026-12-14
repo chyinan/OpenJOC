@@ -16,6 +16,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tarfile
@@ -367,6 +368,25 @@ def package_sdk(args: argparse.Namespace) -> None:
         finish_package(stage, output, f"openjoc-sdk-{version()}-{platform}", platform, "sdk")
 
 
+def detected_gstreamer_runtime() -> str | None:
+    tool = shutil.which("gst-inspect-1.0")
+    if tool is None:
+        return None
+    # Match the verifier's host tool, not an SDK selected by the build's loader paths.
+    environment = {**os.environ, "LC_ALL": "C"}
+    environment.pop("LD_LIBRARY_PATH", None)
+    environment.pop("DYLD_LIBRARY_PATH", None)
+    try:
+        output = subprocess.check_output(
+            [tool, "--version"], env=environment, text=True, errors="replace", timeout=10
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # The first line identifies the tool build; the GStreamer line is the loaded runtime.
+    runtime = re.search(r"^GStreamer (\d+\.\d+\.\d+(?: \((?:GIT|prerelease)\))?)$", output, re.MULTILINE)
+    return runtime[1] if runtime else None
+
+
 def package_gstreamer(args: argparse.Namespace) -> None:
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -380,8 +400,20 @@ def package_gstreamer(args: argparse.Namespace) -> None:
         if args.openjoc_library:
             copy_file(pathlib.Path(args.openjoc_library).resolve(), stage / "lib" / pathlib.Path(args.openjoc_library).name)
         package_notices(stage, "gstreamer-plugin", [{"name": "OpenJOC", "license": "Apache-2.0"}, {"name": "GStreamer runtime", "license": "runtime dependency; not shipped"}])
-        write_build_info(stage, "gstreamer-plugin", args.platform, {"gstreamer_runtime_baseline": args.gstreamer_baseline, "plugin": plugin.name, "feature_enabled_build_required": True})
-        instructions = "Install the recorded GStreamer runtime, then run gst-inspect-1.0 openjocclassify and openjocdec after activation. This plugin is not compatible with arbitrary GStreamer ABI versions.\n"
+        baseline = args.gstreamer_baseline
+        if baseline is None:
+            runtime = detected_gstreamer_runtime() or "unverified"
+            baseline = f"{runtime}; gstreamer-rs 0.24.5; minimum API 1.20"
+        write_build_info(stage, "gstreamer-plugin", args.platform, {
+            "gstreamer_runtime_baseline": baseline,
+            "plugin": plugin.name,
+            "feature_enabled_build_required": True,
+        })
+        instructions = (
+            "Install a compatible GStreamer SDK/runtime, matching the BUILD_INFO baseline if known. "
+            "After activation, check both elements with gst-inspect-1.0 openjocclassify and "
+            "gst-inspect-1.0 openjocdec. This plugin is not compatible with arbitrary GStreamer ABI versions.\n"
+        )
         if args.platform == "windows-x64":
             write_text(stage / "activate.ps1", "$env:GST_PLUGIN_PATH = (Join-Path $PSScriptRoot 'lib/gstreamer-1.0')\n")
             instructions += "In PowerShell, run . '/absolute/path/to/package/activate.ps1' before using GStreamer.\n"
@@ -476,7 +508,7 @@ def main() -> int:
     gst.add_argument("--platform", choices=("macos-arm64", "linux-x86_64", "windows-x64"), required=True)
     gst.add_argument("--plugin", required=True)
     gst.add_argument("--openjoc-library")
-    gst.add_argument("--gstreamer-baseline", default="1.28.x; gstreamer-rs 0.24.5; minimum API 1.20")
+    gst.add_argument("--gstreamer-baseline", help="Override the runtime baseline detected by gst-inspect-1.0 --version")
     gst.add_argument("--output", required=True, type=pathlib.Path)
 
     ffmpeg = subparsers.add_parser("ffmpeg")

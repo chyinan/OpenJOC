@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 from pathlib import Path, PureWindowsPath
 import shutil
@@ -25,6 +26,53 @@ def load(name: str):
 PLAYER = load('player-package')
 PACKAGE = load('package-ecosystem')
 VERIFY = load('verify-ecosystem-package')
+
+
+class GStreamerBaselineTests(unittest.TestCase):
+    def package_metadata(self, *extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            plugin = base / 'libgstopenjoc.so'
+            plugin.write_bytes(b'packaging metadata fixture')
+            output = base / 'output'
+            argv = ['package-ecosystem.py', 'gstreamer', '--platform', 'linux-x86_64',
+                    '--plugin', str(plugin), '--output', str(output), *extra]
+            with patch.object(sys, 'argv', argv), patch.object(PACKAGE, 'version', return_value='0.22.1'), \
+                    patch.object(PACKAGE, 'run', return_value='test-commit'):
+                self.assertEqual(PACKAGE.main(), 0)
+            root = VERIFY.extract(next(output.glob('*.tar.gz')), base / 'extracted')
+            VERIFY.verify_checksums(root)
+            info = json.loads((root / 'BUILD_INFO').read_text(encoding='utf-8'))
+            return info['gstreamer_runtime_baseline'], (root / 'QUICKSTART.md').read_text(encoding='utf-8')
+
+    def test_packaged_baseline_records_runtime_not_inspector_build(self):
+        tool = '/tools with spaces/gst-inspect-1.0'
+        output = 'gst-inspect-1.0 version 1.24.0\nGStreamer 1.24.2\nDistribution\n'
+        with patch.object(PACKAGE.shutil, 'which', return_value=tool), \
+                patch.object(PACKAGE.subprocess, 'check_output', return_value=output) as inspect:
+            baseline, _ = self.package_metadata()
+            self.assertEqual(baseline, '1.24.2; gstreamer-rs 0.24.5; minimum API 1.20')
+            self.assertEqual(inspect.call_args.args[0], [tool, '--version'])
+
+    def test_explicit_baseline_does_not_launch_inspector(self):
+        with patch.object(PACKAGE.shutil, 'which', return_value=None) as which, \
+                patch.object(PACKAGE.subprocess, 'check_output') as inspect:
+            baseline, _ = self.package_metadata('--gstreamer-baseline', 'target runtime')
+            self.assertEqual(baseline, 'target runtime')
+            which.assert_not_called()
+            inspect.assert_not_called()
+
+    def test_unknown_runtime_packages_without_guessing_a_version(self):
+        for tool, error in [(None, None), ('gst-inspect-1.0', subprocess.CalledProcessError(1, 'inspect')),
+                            ('gst-inspect-1.0', None)]:
+            with self.subTest(tool=tool, error=error), patch.object(PACKAGE.shutil, 'which', return_value=tool), \
+                    patch.object(PACKAGE.subprocess, 'check_output', side_effect=error,
+                                 return_value='gst-inspect-1.0 version 1.24.0\n'):
+                baseline, quickstart = self.package_metadata()
+                self.assertEqual(baseline, 'unverified; gstreamer-rs 0.24.5; minimum API 1.20')
+                self.assertIn('compatible GStreamer SDK/runtime', quickstart)
+                self.assertNotIn('Install the recorded GStreamer runtime', quickstart)
+                self.assertIn('gst-inspect-1.0 openjocdec', quickstart)
 
 
 class DependencyPathTests(unittest.TestCase):
