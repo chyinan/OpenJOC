@@ -33,6 +33,9 @@ class ReleaseVersionConsistencyTests(unittest.TestCase):
                         self.assertEqual(dependency['version'], version)
         player = json.loads((WORKSPACE / 'packaging/player/PLAYER_PACKAGE_MANIFEST.json').read_text())
         self.assertEqual(player['openjoc']['version'], version)
+        for target in player['platforms'].values():
+            self.assertIn(f'openjoc-mpv-{version}-', target['archive'])
+            self.assertIn(f'openjoc-mpv-{version}-git<short-commit>-', target['development_archive'])
         for name in ('package_lav_release.py', 'release_packaging.py'):
             self.assertIn(f'CANONICAL_RELEASE_VERSION = "{version}"', (WORKSPACE / 'scripts' / name).read_text())
         self.assertIn(f'default: v{version}', (WORKSPACE / '.github/workflows/lav-release.yml').read_text())
