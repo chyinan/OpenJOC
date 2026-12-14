@@ -49,8 +49,12 @@ integrations/ffmpeg/native/patches/
   0001-avcodec-add-experimental-libopenjoc-decoder-wrapper.patch
 ```
 
-It applies to both FFmpeg `n9.0.1` and the recorded current-master commit. Do
-not apply it inside the OpenJOC repository or vendor an FFmpeg source tree.
+The stable build uses FFmpeg `n9.0.3`. The patch itself is unchanged: its
+export commit and original `n9.0.1` base remain recorded for reproducibility.
+The verifier accepts exactly the stable, original export and recorded
+master commits, not an arbitrary branch tip. The manual mpv integration
+job checks the stable release tarball against the SHA-256 in `BASELINES`.
+Do not apply the patch inside OpenJOC or vendor an FFmpeg source tree.
 For a clean separate FFmpeg Git checkout:
 
 ```sh

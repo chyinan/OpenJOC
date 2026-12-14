@@ -26,7 +26,7 @@ env:
 
 jobs:
   stable:
-    name: FFmpeg 9.0.1 patch/build/decode
+    name: FFmpeg 9.0.3 patch/build/decode
     runs-on: ubuntu-24.04
     steps:
       - name: Check out OpenJOC
@@ -67,11 +67,13 @@ jobs:
 
       - name: Check out the pinned FFmpeg source
         run: |
-          git clone --branch n9.0.1 --depth 1 \
+          baselines=integrations/ffmpeg/native/BASELINES
+          tag=$(sed -n 's/^FFMPEG_STABLE_TAG=//p' "$baselines")
+          commit=$(sed -n 's/^FFMPEG_STABLE_BASE=//p' "$baselines")
+          git clone --branch "$tag" --depth 1 \
             https://github.com/FFmpeg/FFmpeg.git \
             "$RUNNER_TEMP/ffmpeg"
-          test "$(git -C "$RUNNER_TEMP/ffmpeg" rev-parse HEAD)" = \
-            bf1b838f2ab88b4f8fd83443325c782ea0e0f7fa
+          test "$(git -C "$RUNNER_TEMP/ffmpeg" rev-parse HEAD)" = "$commit"
 
       - name: Apply, build, register, and decode through libopenjoc
         run: |

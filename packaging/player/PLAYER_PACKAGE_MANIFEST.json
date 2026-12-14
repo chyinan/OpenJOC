@@ -34,8 +34,8 @@
   },
   "pinned_stack": {
     "ffmpeg": {
-      "tag": "n9.0.1",
-      "commit": "bf1b838f2ab88b4f8fd83443325c782ea0e0f7fa",
+      "tag": "n9.0.3",
+      "commit": "76c070aa057b590b75343e848f8b98b03c496572",
       "patch_path": "integrations/ffmpeg/native/patches/0001-avcodec-add-experimental-libopenjoc-decoder-wrapper.patch",
       "patch_sha256": "d38aa42ff08f96aba43f5350cc10d28a2b22304d7e839a3af04c5b209278caa0",
       "minimum_openjoc_c_abi": "1.6",

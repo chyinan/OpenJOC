@@ -24,6 +24,8 @@ class MpvSettingsMenuTests(unittest.TestCase):
             if "=" in line
         )
 
+        self.assertEqual(ffmpeg["tag"], baseline["FFMPEG_STABLE_TAG"])
+        self.assertEqual(ffmpeg["commit"], baseline["FFMPEG_STABLE_BASE"])
         self.assertEqual(ffmpeg["patch_sha256"], patch_sha)
         self.assertEqual(baseline["PATCH_SHA256"], patch_sha)
         self.assertEqual(ffmpeg["minimum_openjoc_c_abi"], "1.6")
