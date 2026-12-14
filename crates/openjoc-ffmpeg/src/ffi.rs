@@ -199,21 +199,34 @@ impl Demuxer {
                 "libavformat found no E-AC-3 audio stream",
             ));
         }
+        let time_base = Self::stream_time_base(raw, target_stream).inspect_err(|_| {
+            let mut pointer = raw.as_ptr();
+            // SAFETY: Ownership is released exactly once on this error path.
+            unsafe { openjoc_av_demux_free(std::ptr::addr_of_mut!(pointer)) };
+        })?;
+        Ok(Self {
+            raw,
+            target_stream,
+            time_base,
+        })
+    }
+
+    fn stream_time_base(
+        raw: NonNull<DemuxOpaque>,
+        stream_index: i32,
+    ) -> Result<Rational, BridgeError> {
         let mut numerator = 0;
         let mut denominator = 0;
-        // SAFETY: Output pointers and stream index are valid.
+        // SAFETY: Both callers hold the live demuxer. C checks the stream index.
         let result = unsafe {
             openjoc_av_demux_time_base(
                 raw.as_ptr(),
-                target_stream,
+                stream_index,
                 std::ptr::addr_of_mut!(numerator),
                 std::ptr::addr_of_mut!(denominator),
             )
         };
         if result < 0 {
-            let mut pointer = raw.as_ptr();
-            // SAFETY: Ownership is released exactly once on this error path.
-            unsafe { openjoc_av_demux_free(std::ptr::addr_of_mut!(pointer)) };
             return Err(BridgeError::new(
                 BridgeErrorKind::Ffmpeg,
                 "could not read AVStream.time_base",
@@ -221,11 +234,7 @@ impl Demuxer {
         }
         let time_base = Rational::new(numerator, denominator);
         time_base.validate()?;
-        Ok(Self {
-            raw,
-            target_stream,
-            time_base,
-        })
+        Ok(time_base)
     }
 
     /// Opens an E-AC-3 demuxer and validates the FFmpeg-exposed CMAF JOC
@@ -376,6 +385,7 @@ impl Demuxer {
         }))
     }
 
+    /// Reads the next packet from any stream, with timestamps in that stream's time base.
     pub fn read_packet(&mut self) -> Result<Option<DemuxPacket<'_>>, BridgeError> {
         self.read_packet_inner(None)
     }
@@ -443,7 +453,11 @@ impl Demuxer {
             dts: optional_timestamp(view.dts),
             duration: (view.duration != 0).then_some(view.duration),
             stream_index: view.stream_index,
-            time_base: self.time_base,
+            time_base: if view.stream_index == self.target_stream {
+                self.time_base
+            } else {
+                Self::stream_time_base(self.raw, view.stream_index)?
+            },
             _borrow: PhantomData,
         }))
     }

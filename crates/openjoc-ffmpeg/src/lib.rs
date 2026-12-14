@@ -6340,6 +6340,48 @@ mod tests {
 
     #[cfg(feature = "ffmpeg")]
     #[test]
+    fn read_packet_keeps_each_stream_time_base() {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("openjoc-two-rates-{nonce}.mp4"));
+        let status = Command::new("ffmpeg")
+            .env_remove("DYLD_LIBRARY_PATH")
+            .env_remove("LD_LIBRARY_PATH")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo:d=0.16",
+            ])
+            .args([
+                "-map", "0:a", "-map", "0:a", "-c:a", "eac3", "-ar:a:1", "44100",
+            ])
+            .arg(&path)
+            .status()
+            .expect("encode two audio tracks");
+        assert!(status.success());
+
+        let mut demuxer = Demuxer::open(path.to_str().expect("UTF-8 path")).expect("open MP4");
+        let expected = [Rational::SAMPLE_TIME_BASE, Rational::new(1, 44_100)];
+        assert_eq!(demuxer.target_stream_index(), 0);
+        let mut seen = [false; 2];
+        while let Some(packet) = demuxer.read_packet().expect("read packet") {
+            let index = usize::try_from(packet.stream_index).expect("stream index");
+            assert_eq!(packet.time_base, expected[index]);
+            seen[index] = true;
+        }
+        assert_eq!(seen, [true, true]);
+        assert_eq!(demuxer.time_base(), expected[0]);
+        drop(demuxer);
+        fs::remove_file(path).expect("remove MP4");
+    }
+
+    #[cfg(feature = "ffmpeg")]
+    #[test]
     fn cmaf_mp4_packets_preserve_joc_samples_and_decode_through_common_path() {
         let nonce = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
