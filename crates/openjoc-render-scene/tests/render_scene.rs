@@ -197,6 +197,12 @@ fn direct_and_partitioned_render_same_scene_with_complete_tail() {
     .unwrap();
 
     assert_eq!(direct.schema, RESULT_SCHEMA);
+    for (result, dir) in [(&direct, &direct_dir), (&partitioned, &partitioned_dir)] {
+        assert_eq!(result.product_version, env!("CARGO_PKG_VERSION"));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("render.json")).unwrap()).unwrap();
+        assert_eq!(manifest["product_version"], result.product_version);
+    }
     assert_eq!(direct.output_sample_count, 9); // start 2 + 5 input + 2-tap tail
     assert_eq!(
         direct.output_sample_count,
