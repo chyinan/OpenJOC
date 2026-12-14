@@ -248,11 +248,22 @@ fn dependent_lfe_uses_decoded_channels_once_without_unbound_rows_or_object_ramps
         expected[3][96] = 0.125;
         frame.decoded.reconstruction_basis.rows[0][192 + latency] = 0.375;
         let stereo = base_stereo_reference(base);
-        for ramp in [1536, 512] {
+        // The source timing may be within the AU even when the object
+        // bridge's 32-sample grid would put it at the start of the next AU.
+        for (start, ramp) in [
+            (0, 1536),
+            (0, 512),
+            (1520, 1536),
+            (1528, 1536),
+            (1535, 1536),
+        ] {
             let OamdElement::Objects(element) = &mut frame.oamd.elements[0].element else {
                 unreachable!();
             };
+            element.timing.sample_offset = start % 32;
+            element.timing.blocks[0].start_sample = start;
             element.timing.blocks[0].ramp_duration = ramp;
+            assert_eq!(flat7_speaker::point_event(&frame).is_some(), ramp == 1536);
             let layout = SpeakerLayout::preset("7.1.4").unwrap();
             let mut renderer =
                 SpeakerRenderer::new_with_linked_gain(layout, DownmixPolicy::Auto, false, true);

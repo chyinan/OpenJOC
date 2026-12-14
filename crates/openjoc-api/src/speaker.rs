@@ -477,6 +477,12 @@ impl SpeakerRenderer {
         let common_profile_stereo = self.uses_compatibility_stereo(frame);
         let calibrated_base = base.with_dialnorm_applied();
         let mut calibrated_frame = frame.clone();
+        if dependent_channels_only {
+            // The fallback projects decoded channels, not unbound object events.
+            calibrated_frame.oamd.elements.retain(|element| {
+                !matches!(&element.element, openjoc_oamd::OamdElement::Objects(_))
+            });
+        }
         for row in &mut calibrated_frame.decoded.reconstruction_basis.rows {
             base.apply_dialnorm_to_samples(row);
         }
