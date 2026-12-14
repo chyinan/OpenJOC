@@ -1213,6 +1213,7 @@ struct BinauralMapping {
     channel_index: usize,
     source_id: SourceId,
     hrir_entry: HrirEntryId,
+    interpolated: bool,
 }
 
 fn validate_binaural_sample_rate(sample_rate_hz: u32) -> Result<(), OpenJocError> {
@@ -1247,6 +1248,7 @@ fn prepare_binaural_bank(
             channel_index,
             source_id: SourceId::new(channel_index as u64 + 1),
             hrir_entry: entry_id,
+            interpolated: resolved.exact_entry.is_none(),
         });
     }
     let bank = HrirBank::new(sample_rate_hz, entries)?;

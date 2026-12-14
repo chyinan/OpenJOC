@@ -176,6 +176,9 @@ impl SpeakerRenderer {
             && frame.decoded.reconstruction_basis.rows.len() == 15
             && base.lfe.is_some();
         let use_legacy = self.panning_policy.uses_legacy_presentation();
+        #[cfg(not(target_arch = "wasm32"))]
+        let point_start =
+            super::decode_timing::start(self.render_timing.enabled && can_start_causal);
         let point_event = if (flat7_rows || can_start_causal) && (use_legacy || !common_binding) {
             flat7_speaker::point_event(frame)
         } else {
@@ -198,6 +201,10 @@ impl SpeakerRenderer {
             && (use_legacy || object_binding.is_none() || self.flat7_point.is_some())
         {
             if let Some(event) = point_event.as_ref() {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(elapsed) = super::decode_timing::finish(point_start) {
+                    self.render_timing.bridge_control_assembly += elapsed;
+                }
                 let block = self.render_flat7_point_block(frame, base, event)?;
                 self.next_input_frame = self.next_input_frame.saturating_add(1);
                 rendered.push(block);
@@ -345,6 +352,8 @@ impl SpeakerRenderer {
                 Some((planes, locations)) => (planes, locations),
                 None => (&[], &[]),
             };
+        #[cfg(not(target_arch = "wasm32"))]
+        let spatial_start = super::decode_timing::start(self.render_timing.enabled);
         let rendered = state.render(
             &rows,
             &quadrature_rows,
@@ -353,6 +362,10 @@ impl SpeakerRenderer {
             bed_locations,
             event,
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(elapsed) = super::decode_timing::finish(spatial_start) {
+            self.render_timing.spatial_bridge_render += elapsed;
+        }
         // Return the buffers even when the render fails, so a bad frame does
         // not cost the next one an allocation.
         self.flat7_row_scratch = rows;

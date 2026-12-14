@@ -196,7 +196,8 @@ FinalLinkedGain more heavily on hot material.
 `--normalize-peak TARGET_DBFS` is optional and disabled by default. The CLI
 performs one canonical render while spooling bounded renderer-native PCM,
 measures the sample peak, then applies one common static scalar after renderer
-processing. It supports boost or attenuation. It is not DRC, dialnorm, a
+processing. Native direct binaural output uses the same session with or
+without a performance report or normalization. It supports boost or attenuation. It is not DRC, dialnorm, a
 limiter, compressor, LUFS normalization, or true-peak normalization; an
 inter-sample peak may exceed the target.
 

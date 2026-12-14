@@ -32,10 +32,11 @@ pub enum OpenJocRenderOperation {
 pub struct OpenJocRenderStageTiming {
     /// Operation whose successful work is described by this record.
     pub operation: OpenJocRenderOperation,
-    /// Existing bridge-control assembly calls, excluding calibration.
+    /// Bridge-control assembly or causal point-event selection, excluding calibration.
     pub bridge_control_assembly: Duration,
     /// Boundary preparation, spatial segment rendering and stereo base mixing.
-    /// Channel composition, calibration and final linked gain are excluded.
+    /// The aligned bridge excludes channel composition, calibration and final linked gain.
+    /// The causal point path measures its integrated speaker render, including linked gain.
     pub spatial_bridge_render: Duration,
     /// Entire existing binaural render/range/tail calls, including any lazy
     /// engine initialization, orientation handling and output allocation.

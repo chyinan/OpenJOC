@@ -13,8 +13,9 @@ platforms.
 The GStreamer plugin, external FFmpeg bridge and ordinary `render-joc` commands
 use `OpenJocSession`. The CLI also drives the shared rendering components
 directly for explicit topology or isolated diagnostic contributions, and for
-binaural runs with partitioned convolution, a performance report or peak
-normalization. These paths share the underlying DSP, not the session lifecycle.
+binaural runs with partitioned convolution. Native direct binaural profiling
+and peak normalization use the same session as ordinary playback, including its
+virtual-speaker routing and convolution tail.
 
 GStreamer owns its buffer/caps/segment lifecycle. The FFmpeg bridge uses
 libavformat for demux and public libavutil AVFrame allocation. In both cases

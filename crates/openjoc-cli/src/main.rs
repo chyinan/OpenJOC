@@ -2643,9 +2643,13 @@ fn use_embedded_render_session(
     let diagnostic_renderer = arguments.topology.is_some()
         || arguments.diagnostic_contribution != SpatialContributionMode::Full;
     if arguments.binaural {
+        // Profiling and peak normalization must observe the same virtual
+        // speaker presentation as an ordinary direct binaural render.
+        #[cfg(target_arch = "wasm32")]
+        if arguments.performance_report.is_some() {
+            return Ok(false);
+        }
         return Ok(!diagnostic_renderer
-            && arguments.performance_report.is_none()
-            && arguments.normalize_peak.is_none()
             && arguments.binaural_backend == joc_render::BinauralBackend::Direct);
     }
     #[cfg(target_arch = "wasm32")]
@@ -3288,7 +3292,47 @@ fn render_joc_with_embedded_session(
                 format!("effective config SHA-256: {config_fingerprint}"),
             ],
         };
-        if !arguments.binaural {
+        if let Some((exact, interpolated)) = session.static_hrir_coverage() {
+            let extra = &mut presentation.extra;
+            let preset = SpeakerLayoutPreset::for_name(&arguments.layout)?;
+            extra.push("output mode: binaural stereo (L/R ears)".to_owned());
+            extra.push(format!("virtual speaker layout: {}", arguments.layout));
+            extra.push(format!("virtual speaker count: {}", exact + interpolated));
+            if let Some(path) = &arguments.binaural_sofa {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("<unnamed>");
+                extra.push(format!("SOFA: {name}"));
+                extra.push("HRTF source: user SOFA".to_owned());
+                extra.push("HRTF dataset: user-provided SOFA".to_owned());
+            } else {
+                let metadata = arguments.binaural_hrtf.metadata();
+                extra.push(format!("HRTF source: built-in {}", metadata.id));
+                extra.push(format!(
+                    "HRTF dataset: {}; {}",
+                    metadata.dataset, metadata.subject
+                ));
+            }
+            let latency = session.latency_samples() - session.qmf_latency_samples();
+            let tail = output_frames.saturating_sub(timing.samples);
+            let policy = arguments
+                .lfe_policy
+                .map_or("not-applicable", joc_render::BinauralLfePolicy::name);
+            extra.push(format!(
+                "HRIR coverage: {exact} exact, {interpolated} interpolated"
+            ));
+            extra.push("binaural backend: direct".to_owned());
+            extra.push(format!("algorithmic latency: {latency} samples"));
+            extra.push(format!("LFE policy: {policy}"));
+            extra.push(format!("virtual LFE index: {:?}", preset.lfe_index()));
+            extra.push(format!("input samples: {}", timing.samples));
+            extra.push(format!("convolution tail: {tail} samples"));
+            extra
+                .push("automatic bridge-control: enabled unless --topology is supplied".to_owned());
+            extra.push("CONTROL.json requirement: none".to_owned());
+            extra.push("vendor binaural fidelity: not claimed".to_owned());
+        } else if !arguments.binaural {
             let panning = if session.renders_decoded_objects() {
                 "decoded objects at OAMD positions"
             } else {
@@ -5609,12 +5653,27 @@ mod profile_name_tests {
     }
 
     #[test]
-    fn binaural_normalization_and_profiling_keep_the_binaural_render_path() {
-        for extra in [
-            &[][..],
-            &["--normalize-peak", "-10"],
-            &["--performance-report", "report.json"],
-            &["--backend", "partitioned"],
+    fn direct_binaural_effects_keep_the_session_and_explicit_backends_stay_separate() {
+        for (extra, embedded) in [
+            (&[][..], true),
+            (&["--normalize-peak", "-10"], true),
+            (&["--performance-report", "report.json"], true),
+            (
+                &[
+                    "--normalize-peak",
+                    "-10",
+                    "--performance-report",
+                    "report.json",
+                ],
+                true,
+            ),
+            (&["--backend", "partitioned"], false),
+            (
+                &["--backend", "partitioned", "--normalize-peak", "-10"],
+                false,
+            ),
+            (&["--topology", "topology.json"], false),
+            (&["--diagnostic-contribution", "base-only"], false),
         ] {
             let args = ["input.ec3", "--binaural", "--output", "out.wav"];
             let options = args
@@ -5626,7 +5685,9 @@ mod profile_name_tests {
             for mode in [None, Some("objects".as_ref()), Some("phase".as_ref())] {
                 assert_eq!(
                     use_embedded_render_session(&arguments, mode).unwrap(),
-                    extra.is_empty()
+                    embedded
+                        && !(cfg!(target_arch = "wasm32")
+                            && arguments.performance_report.is_some())
                 );
             }
         }

@@ -2021,7 +2021,7 @@ pub enum BinauralLfePolicy {
 }
 
 impl BinauralLfePolicy {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Exclude => "exclude",
             Self::EqualPowerDualMono => "equal-power-dual-mono",
