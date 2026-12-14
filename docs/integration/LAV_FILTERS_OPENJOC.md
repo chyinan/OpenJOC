@@ -18,9 +18,10 @@ The historical v0.19.0 release contract used immutable LAV commit
 separately from the core packages; check its availability on the release page.
 The package carries its runtime notices and license files.
 
-The current build default advances to immutable LAV commit
-`a876fbc0ca2615fdaa240cf96ac13c82f28689a9`. Existing published assets are not
-replaced by this source change. The default remains the audio-only one-click
+The default build uses LAV commit `81e2e5150887bd51cde69e6ce826445f686f7900`.
+When a renderer accepts the original PCM channel layout at 16 bits, LAV
+keeps that layout rather than trying a different one. This source change
+does not replace published assets. The default is still the audio-only one-click
 package; the explicit optional full variant and its registration/rollback
 boundaries are described in [full LAV packaging](../release/LAV_FULL_PACKAGE.md).
 

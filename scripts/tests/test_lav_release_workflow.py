@@ -117,7 +117,7 @@ class LavReleaseWorkflowTests(unittest.TestCase):
             "workflow_dispatch:",
             "tags: ['v*']",
             "repository: chyinan/LAVFilters-OpenJOC",
-            "a876fbc0ca2615fdaa240cf96ac13c82f28689a9",
+            "81e2e5150887bd51cde69e6ce826445f686f7900",
             "scripts/package_lav_release.py",
             "${{ steps.identity.outputs.asset_name }}.zip",
             "gh release upload",
@@ -125,7 +125,7 @@ class LavReleaseWorkflowTests(unittest.TestCase):
         ):
             self.assertIn(expected, text)
         # Both manual default and tag-trigger fallback must use this reviewed pin.
-        self.assertEqual(text.count("a876fbc0ca2615fdaa240cf96ac13c82f28689a9"), 2)
+        self.assertEqual(text.count("81e2e5150887bd51cde69e6ce826445f686f7900"), 2)
         self.assertIn("cargo build -p openjoc-capi --release --locked", text)
         self.assertIn("--extra-libs=../thirdparty/64/lib/zlib.lib", text)
         self.assertIn("Join-Path $lav 'ffmpeg\\zlib.lib'", text)

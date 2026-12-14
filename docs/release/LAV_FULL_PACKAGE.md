@@ -5,8 +5,9 @@ The default remains `audio`: `openjoc-lav-0.20.0-windows-x64.zip` keeps
 OpenJOC Audio onboarding. It does not register stock Video or Splitter classes.
 
 The default LAV source is pinned to
-`a876fbc0ca2615fdaa240cf96ac13c82f28689a9`, including upstream FFmpeg
-`b033272d7ef2070db2dc8ef228e67b20213e90c8` and the merged PCM policy fixes.
+`81e2e5150887bd51cde69e6ce826445f686f7900`, which preserves a PCM channel
+layout accepted at 16 bits. The LAV FFmpeg submodule remains at
+`b033272d7ef2070db2dc8ef228e67b20213e90c8`.
 
 ## Explicit full option
 
@@ -54,7 +55,8 @@ uninstaller does not manage the full bundle's Video/Splitter registrations.
 ## Validation boundary
 
 The original complete candidate built core
-`ce6c3bb3e2f4f16e2cf224fc66b39585d120f14f` with the LAV pin above:
+`ce6c3bb3e2f4f16e2cf224fc66b39585d120f14f` with LAV commit
+`a876fbc0ca2615fdaa240cf96ac13c82f28689a9`:
 [full build and package checks](https://github.com/chyinan/OpenJOC/actions/runs/38124827977).
 Its registration-only fix passed 86 Windows PowerShell 5.1 tests, including six
 harmless GUI process cases, and preserved all 47 runtime files byte-for-byte:

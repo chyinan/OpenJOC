@@ -20,7 +20,7 @@ on:
       lav_ref:
         description: Full LAVFilters-OpenJOC commit to build
         required: true
-        default: a876fbc0ca2615fdaa240cf96ac13c82f28689a9
+        default: 81e2e5150887bd51cde69e6ce826445f686f7900
 
 permissions:
   contents: write
@@ -34,7 +34,7 @@ jobs:
     runs-on: windows-2025
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
-      LAV_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.lav_ref || 'a876fbc0ca2615fdaa240cf96ac13c82f28689a9' }}
+      LAV_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.lav_ref || '81e2e5150887bd51cde69e6ce826445f686f7900' }}
       LAV_VARIANT: ${{ github.event_name == 'workflow_dispatch' && inputs.variant || 'audio' }}
       GH_TOKEN: ${{ github.token }}
     steps:
