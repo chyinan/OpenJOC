@@ -12,7 +12,7 @@ The closed playback stack is:
 ```text
 OpenJOC renderer and C ABI 1.7
         ↓
-patched FFmpeg 9.0.1 native libavcodec wrapper (libopenjoc)
+patched FFmpeg 9.0.3 native libavcodec wrapper (libopenjoc)
         ↓
 patched mpv 0.41.0 bounded positive JOC classifier
         ↓
@@ -26,11 +26,14 @@ normal mpv audio/video backends vary.
 
 The canonical contract is
 [`packaging/player/PLAYER_PACKAGE_MANIFEST.json`](../../packaging/player/PLAYER_PACKAGE_MANIFEST.json).
-It pins FFmpeg `n9.0.1` at
-`bf1b838f2ab88b4f8fd83443325c782ea0e0f7fa`, mpv `v0.41.0` at
+It pins FFmpeg `n9.0.3` at
+`76c070aa057b590b75343e848f8b98b03c496572`, mpv `v0.41.0` at
 `41f6a645068483470267271e1d09966ca3b9f413`, both OpenJOC patch hashes, the
 packaged OpenJOC C ABI 1.7, the FFmpeg bridge's minimum C ABI 1.6, archive
 names, profiles, loader policy, and external-runtime policy.
+The standalone package containing `openjoc-ffmpeg` and `openjoc-ffprobe`
+reuses this patched build and records the same revision and patch hash. The
+unpatched 9.0.1 SDK in the minimum-version checks is not shipped here.
 
 ## Qualified artifact surface
 

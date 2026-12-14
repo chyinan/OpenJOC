@@ -32,11 +32,15 @@ jobs:
 
       - name: Build patched FFmpeg 9 SDK
         run: |
+          baselines=integrations/ffmpeg/native/BASELINES
+          version=$(sed -n 's/^FFMPEG_STABLE_TAG=n//p' "$baselines")
+          sha256=$(sed -n 's/^FFMPEG_STABLE_ARCHIVE_SHA256=//p' "$baselines")
+          archive="$RUNNER_TEMP/ffmpeg-$version.tar.xz"
           curl --fail --location --retry 3 \
-            https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz \
-            --output "$RUNNER_TEMP/ffmpeg-9.0.1.tar.xz"
-          tar -xJf "$RUNNER_TEMP/ffmpeg-9.0.1.tar.xz" -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP/ffmpeg-9.0.1"
+            "https://ffmpeg.org/releases/ffmpeg-$version.tar.xz" --output "$archive"
+          echo "$sha256  $archive" | shasum -a 256 -c -
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/ffmpeg-$version"
           git apply "$GITHUB_WORKSPACE/integrations/ffmpeg/native/patches/0001-avcodec-add-experimental-libopenjoc-decoder-wrapper.patch"
           PKG_CONFIG_PATH="$RUNNER_TEMP/openjoc/lib/pkgconfig" ./configure \
             --prefix="$RUNNER_TEMP/ffmpeg9" \

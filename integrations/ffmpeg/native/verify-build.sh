@@ -34,13 +34,10 @@ if [ -n "$(git -C "$ffmpeg_source" status --porcelain)" ]; then
 fi
 
 base=$(git -C "$ffmpeg_source" rev-parse HEAD)
-case "$base" in
-    bf1b838f2ab88b4f8fd83443325c782ea0e0f7fa|3bdd895832244780c250713e49135615ac4de003) ;;
-    *)
-        echo "unsupported FFmpeg base: $base" >&2
-        exit 2
-        ;;
-esac
+if ! grep -Eq "^FFMPEG_(STABLE|PATCH_EXPORT|MASTER)_BASE=${base}$" "$script_dir/BASELINES"; then
+    echo "unsupported FFmpeg base: $base" >&2
+    exit 2
+fi
 
 git -C "$ffmpeg_source" apply --check "$patch_file"
 git -C "$ffmpeg_source" apply "$patch_file"

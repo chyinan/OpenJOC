@@ -64,6 +64,9 @@
 
 ### Changed
 
+- Update the patched FFmpeg build for the OpenJOC Player Bundle and
+  standalone FFmpeg tools to 9.0.3. The native decoder patch and external
+  bridge minimum (FFmpeg 9.0) are unchanged.
 - Physical speaker renders now project bound JOC rows onto the requested
   layout at their dynamic OAMD positions by default. They mix LFE separately
   and drain the linked limiter's final 32 PCM frames. Other supported material
