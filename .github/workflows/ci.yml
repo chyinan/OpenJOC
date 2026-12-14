@@ -378,10 +378,15 @@ jobs:
 
       - name: Install media-framework development packages
         run: |
-          brew install gstreamer nasm
+          brew install ffmpeg gstreamer nasm
           brew_prefix=
           brew_prefix=$(brew --prefix)
           echo "PKG_CONFIG_PATH=$(brew --prefix gstreamer)/lib/pkgconfig:$brew_prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Test host GStreamer before exporting the minimal FFmpeg SDK
+        run: |
+          cargo test -p gst-plugin-openjoc --all-features --locked
+          sh scripts/verify-gstreamer-host.sh
 
       - name: Build the minimum FFmpeg 9 SDK
         run: |
@@ -433,14 +438,11 @@ jobs:
             fi
           done
 
-      - name: Platform-neutral workspace tests
-        run: cargo test --workspace --all-features --locked
+      - name: Test the rest of the workspace with the FFmpeg SDK
+        run: cargo test --workspace --all-features --locked --exclude gst-plugin-openjoc
 
       - name: Platform-neutral release build
         run: cargo build --workspace --release --locked
-
-      - name: Build the native GStreamer plugin
-        run: cargo build -p gst-plugin-openjoc --release --features gstreamer --locked
 
   msrv:
     name: msrv-1.89

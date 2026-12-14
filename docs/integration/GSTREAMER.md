@@ -27,18 +27,25 @@ The first adapter uses the stable GStreamer 1.x API baseline below:
 | Item | Choice |
 |---|---|
 | Minimum GStreamer | 1.20 |
-| Tested targets | 1.28.6 (Homebrew macOS SDK), 1.26.2 (Linux native regressions) |
+| Tested targets | 1.28.6 (Homebrew macOS SDK), 1.26.2 and 1.28.10 (Linux native regressions) |
 | gstreamer-rs | 0.24.5 |
 | Rust MSRV | OpenJOC workspace MSRV 1.89 |
 
-The `v1_20` Rust feature is sufficient for this adapter. GStreamer 1.28.6 is
-the locally tested stable-series target; no 1.28-only API is required. gstreamer-rs 0.24.5
+The `v1_20` Rust feature is sufficient for this adapter. No 1.28-only
+API is required. gstreamer-rs 0.24.5
 was selected while OpenJOC supported Rust 1.85. Updating the binding line is a
 separate plugin compatibility change and is not required by this adapter.
 
 Install the matching GStreamer runtime and development packages for the host,
 including GStreamer core, GStreamer Base, and GStreamer Audio. The plugin does
 not modify a global GStreamer installation.
+
+On macOS, CI tests the plugin before exporting the minimal FFmpeg SDK's
+library path. Otherwise the host's `gst-libav` can load the SDK's stripped-down
+libraries instead of its own. Run `sh scripts/verify-gstreamer-host.sh` from
+the repository root in a clean host environment to check `avdec_eac3` and
+autoplugging with synthetic JOC and ordinary E-AC-3. This check requires the
+host FFmpeg CLI and gst-libav; it does not force a decoder preference.
 
 Build the loadable artifact with:
 

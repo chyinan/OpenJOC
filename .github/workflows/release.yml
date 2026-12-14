@@ -131,10 +131,15 @@ jobs:
 
       - name: Install GStreamer development package
         run: |
-          brew install gstreamer nasm
+          brew install ffmpeg gstreamer nasm
           brew_prefix=
           brew_prefix=$(brew --prefix)
           echo "PKG_CONFIG_PATH=$(brew --prefix gstreamer)/lib/pkgconfig:$brew_prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Test host GStreamer before exporting the minimal FFmpeg SDK
+        run: |
+          cargo test -p gst-plugin-openjoc --all-features --locked
+          sh scripts/verify-gstreamer-host.sh
 
       - name: Build the minimum FFmpeg 9 SDK
         run: |
@@ -191,7 +196,7 @@ jobs:
           cargo fmt --all -- --check
           cargo check --workspace --all-targets --all-features --locked
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-          cargo test --workspace --all-features --locked
+          cargo test --workspace --all-features --locked --exclude gst-plugin-openjoc
           cargo build --workspace --release --locked
           cargo package --workspace --locked
           git diff --check
