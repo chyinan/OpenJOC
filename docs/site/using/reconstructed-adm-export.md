@@ -249,6 +249,15 @@ opaque raw3 payload, does not claim its full vendor meaning, and does not
 apply a raw3-specific spatial transform. The observed decoded OAMD position
 metadata is sufficient for the scoped bridge in this exact profile.
 
+For a resolved capture, `openjoc decode` records the programme-wide
+`decoded_joc_binding_profile` in `scene.json`. When exporting a scene
+directory, the CLI uses this optional label only for the report, never to
+grant a binding. Older captures, unrecognized labels and standalone
+`ObjectScene` JSON yield a `null` report profile: the object layout alone
+cannot distinguish these two carriers. This does not change the binding
+state or the audio. Re-export from the compressed source if the original
+profile is needed.
+
 Within the same programme/discontinuity epoch, the typed mapping is:
 
 ```text

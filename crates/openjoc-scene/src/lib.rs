@@ -284,6 +284,8 @@ struct SceneManifest {
     reconstruction_basis: Option<&'static str>,
     decoded_components: &'static str,
     semantic_binding: SemanticBindingState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decoded_joc_binding_profile: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -575,6 +577,15 @@ impl ObjectScene {
     /// # Errors
     /// Returns [`SceneError`] when validation or JSON serialization fails.
     pub fn to_manifest_json_pretty(&self) -> Result<String, SceneError> {
+        self.to_manifest_json_pretty_with_binding_profile(None)
+    }
+
+    /// Records the capture decoder's programme-wide profile for reporting only.
+    /// The object classes alone cannot distinguish ordinary from Warp3 carriage.
+    pub fn to_manifest_json_pretty_with_binding_profile(
+        &self,
+        profile: Option<&DecodedJocBindingProfile>,
+    ) -> Result<String, SceneError> {
         self.validate()?;
         let manifest = SceneManifest {
             schema: "openjoc.scene.v1",
@@ -596,6 +607,9 @@ impl ObjectScene {
                 .map(|_| "diagnostics/reconstruction_basis.json"),
             decoded_components: "diagnostics/components.json",
             semantic_binding: self.semantic_binding,
+            decoded_joc_binding_profile: profile
+                .filter(|_| self.semantic_binding == SemanticBindingState::ResolvedWithinCarrier)
+                .map(DecodedJocBindingProfile::profile_name),
         };
         serde_json::to_string_pretty(&manifest).map_err(|error| SceneError::Json(error.to_string()))
     }

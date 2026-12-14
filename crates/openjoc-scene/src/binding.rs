@@ -223,15 +223,24 @@ impl DecodedJocBindingProfile {
         self.codec_profile
     }
 
+    const ORDINARY: &'static str = "E_AC_3_JOC_OBSERVED_ORDINARY_PROFILE";
+    const COMPAT_WARP3: &'static str = "E_AC_3_JOC_OBSERVED_ORDINARY_COMPAT_WARP3_PROFILE";
+
     #[must_use]
     pub const fn profile_name(&self) -> &'static str {
         match self.codec_profile {
-            BindingCodecProfile::EAc3JocObservedOrdinary => "E_AC_3_JOC_OBSERVED_ORDINARY_PROFILE",
-            BindingCodecProfile::EAc3JocObservedOrdinaryCompatWarp3 => {
-                "E_AC_3_JOC_OBSERVED_ORDINARY_COMPAT_WARP3_PROFILE"
-            }
+            BindingCodecProfile::EAc3JocObservedOrdinary => Self::ORDINARY,
+            BindingCodecProfile::EAc3JocObservedOrdinaryCompatWarp3 => Self::COMPAT_WARP3,
             BindingCodecProfile::Unsupported => "UNSUPPORTED",
         }
+    }
+
+    /// Recognizes a stored report label without granting a binding or inferring one.
+    #[must_use]
+    pub fn known_profile_name(name: &str) -> Option<&'static str> {
+        [Self::ORDINARY, Self::COMPAT_WARP3]
+            .into_iter()
+            .find(|&known| known == name)
     }
 
     #[must_use]

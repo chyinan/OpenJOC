@@ -490,12 +490,16 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
             .extension()
             .is_some_and(|extension| extension == "json")
         {
-            Some(ObjectScene::from_json(&fs::read_to_string(&input)?)?)
+            Some((ObjectScene::from_json(&fs::read_to_string(&input)?)?, None))
         } else {
             None
         };
-        let (report, streaming_stats) = if let Some(scene) = scene {
-            (write_adm_bwf(&output_stage, &scene, policy)?, None)
+        let (report, streaming_stats) = if let Some((scene, profile)) = scene {
+            let mut report = write_adm_bwf(&output_stage, &scene, policy)?;
+            // The scene writer checks the structural mapping, not the original
+            // carrier. A label can describe an admitted mapping, never grant one.
+            report.decoded_joc_binding_profile = report.decoded_joc_binding_profile.and(profile);
+            (report, None)
         } else {
             let kind = compressed_input_kind(&input)?;
             let result = stream_compressed_adm(
@@ -1012,6 +1016,7 @@ struct SceneManifestDisk {
     duration_samples: u64,
     objects: Vec<ObjectManifestDisk>,
     semantic_binding: SemanticBindingState,
+    decoded_joc_binding_profile: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1020,7 +1025,9 @@ struct ObjectManifestDisk {
     class: openjoc_scene::ObjectClass,
 }
 
-fn load_scene_directory(directory: &Path) -> Result<ObjectScene, Box<dyn Error>> {
+fn load_scene_directory(
+    directory: &Path,
+) -> Result<(ObjectScene, Option<&'static str>), Box<dyn Error>> {
     let manifest: SceneManifestDisk =
         serde_json::from_slice(&fs::read(directory.join("scene.json"))?)?;
     let reconstruction_basis = if directory
@@ -1068,7 +1075,11 @@ fn load_scene_directory(directory: &Path) -> Result<ObjectScene, Box<dyn Error>>
         semantic_binding: manifest.semantic_binding,
     };
     scene.validate()?;
-    Ok(scene)
+    let profile = manifest
+        .decoded_joc_binding_profile
+        .as_deref()
+        .and_then(DecodedJocBindingProfile::known_profile_name);
+    Ok((scene, profile))
 }
 
 fn self_test_adm() -> Result<(), Box<dyn Error>> {
@@ -1283,7 +1294,7 @@ fn decode_payload(values: &[String]) -> Result<(), Box<dyn Error>> {
         },
     )?;
     let scene = decoder.finish()?;
-    write_scene(&arguments.output, &scene, arguments.output_format)?;
+    write_scene(&arguments.output, &scene, arguments.output_format, None)?;
     Ok(())
 }
 
@@ -1864,6 +1875,22 @@ fn decode_eac3(arguments: &DecodeEac3Args) -> Result<(), Box<dyn Error>> {
     let selected_profile =
         eac3_decode::resolve_profile_for_stream(stream, config, arguments.validation_profile)?;
     let sink_output = arguments.output.clone();
+    let mut capture_profile = None;
+    let capture_frame = |frame_index,
+                         metadata: &openjoc_eac3::JocMetadataFrame,
+                         frame: &openjoc_scene::DecodedPayloadFrame| {
+        // In capture mode the final committed token covers every frame, even
+        // after the bounded debug writer has stopped emitting diagnostics.
+        capture_profile.clone_from(&frame.decoded_joc_binding);
+        write_frame_debug(
+            &sink_output,
+            frame_index,
+            metadata,
+            frame,
+            arguments.validation_profile,
+        )
+        .map_err(|error| eac3_decode::DecodeEac3Error::Sink(error.to_string()))
+    };
     let scene = if arguments.internal_base {
         let dither = deterministic_dither_values();
         let mut base_capture = InternalBasePcm {
@@ -1876,16 +1903,7 @@ fn decode_eac3(arguments: &DecodeEac3Args) -> Result<(), Box<dyn Error>> {
             selected_profile,
             &dither,
             arguments.internal_base_policy,
-            |frame_index, metadata, frame| {
-                write_frame_debug(
-                    &sink_output,
-                    frame_index,
-                    metadata,
-                    frame,
-                    arguments.validation_profile,
-                )
-                .map_err(|error| eac3_decode::DecodeEac3Error::Sink(error.to_string()))
-            },
+            capture_frame,
             |access_unit, pcm| {
                 base_capture
                     .append(access_unit, pcm)
@@ -1920,19 +1938,15 @@ fn decode_eac3(arguments: &DecodeEac3Args) -> Result<(), Box<dyn Error>> {
             lfe.as_ref(),
             config,
             selected_profile,
-            |frame_index, metadata, frame| {
-                write_frame_debug(
-                    &sink_output,
-                    frame_index,
-                    metadata,
-                    frame,
-                    arguments.validation_profile,
-                )
-                .map_err(|error| eac3_decode::DecodeEac3Error::Sink(error.to_string()))
-            },
+            capture_frame,
         )?
     };
-    write_scene(&arguments.output, &scene, arguments.output_format)
+    write_scene(
+        &arguments.output,
+        &scene,
+        arguments.output_format,
+        capture_profile.as_ref(),
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -4375,6 +4389,7 @@ fn write_scene(
     output: &Path,
     scene: &openjoc_scene::ObjectScene,
     sample_format: SampleFormat,
+    capture_profile: Option<&DecodedJocBindingProfile>,
 ) -> Result<(), Box<dyn Error>> {
     let basis_samples = scene
         .reconstruction_basis
@@ -4395,7 +4410,10 @@ fn write_scene(
     let metadata = output.join("metadata");
     fs::create_dir_all(&rows)?;
     fs::create_dir_all(&metadata)?;
-    fs::write(output.join("scene.json"), scene.to_manifest_json_pretty()?)?;
+    fs::write(
+        output.join("scene.json"),
+        scene.to_manifest_json_pretty_with_binding_profile(capture_profile)?,
+    )?;
     let component_layout = scene.decoded_component_layout(vec![
         openjoc_scene::BaseFullBandChannel::FrontLeft,
         openjoc_scene::BaseFullBandChannel::FrontRight,
