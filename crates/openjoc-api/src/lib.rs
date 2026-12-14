@@ -1113,6 +1113,7 @@ struct RenderedBlock {
 struct PendingRenderFrame {
     frame: DecodedPayloadFrame,
     object_binding: Option<speaker::ObjectRowBinding>,
+    dependent_channels_only: bool,
     channel_locations: Vec<ChannelLocation>,
     lfe_location: Option<ChannelLocation>,
     downmix: DownmixMetadata,

@@ -6,6 +6,7 @@ use super::{
     RenderedBlock, SemanticChannelLayout, SpeakerLayout, SpeakerRenderer, VecDeque,
     add_stereo_base_downmix, base_coordinate, flat7_speaker,
 };
+use openjoc_scene::{ProgrammeAnchor, SpeakerLabel};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SpeakerPanning {
@@ -197,9 +198,23 @@ impl SpeakerRenderer {
                 frame.frame_index
             )));
         }
-        if can_start_causal
-            && (use_legacy || object_binding.is_none() || self.flat7_point.is_some())
-        {
+        // I0 has no LFE, but the assembled JOC input does. A leading RcLfe
+        // anchor does not grant a binding to the remaining dynamic rows.
+        let dependent_channels_only = self.panning_policy == SpeakerPanning::Automatic
+            && object_binding.is_none()
+            && base.lfe.is_some()
+            && pcm_planes.compatibility_pcm.lfe.is_none()
+            && matches!(
+                frame.programme_layout.bindings.first().map(|b| b.anchor),
+                Some(ProgrammeAnchor::Speaker(SpeakerLabel::RcLfe))
+            )
+            && frame
+                .programme_layout
+                .validate_joc_output(frame.decoded.reconstruction_basis.rows.len())
+                .is_ok();
+        // Never switch clocks mid-presentation. A splice clears flat7_point.
+        let start_unbound = object_binding.is_none() && !dependent_channels_only;
+        if can_start_causal && (use_legacy || start_unbound || self.flat7_point.is_some()) {
             if let Some(event) = point_event.as_ref() {
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(elapsed) = super::decode_timing::finish(point_start) {
@@ -229,6 +244,7 @@ impl SpeakerRenderer {
         self.pending_frames.push_back(PendingRenderFrame {
             frame: frame.clone(),
             object_binding,
+            dependent_channels_only,
             channel_locations: base.channel_locations.clone(),
             lfe_location: base.lfe_location,
             downmix: base.downmix,
@@ -416,7 +432,16 @@ impl SpeakerRenderer {
                 pending.compatibility_pcm.as_ref(),
                 aligned_frame.timeline.logical_start_sample,
                 pending.object_binding.is_some(),
+                pending.dependent_channels_only,
             )?);
+            // Reset only spatial history, at the aligned AU boundary. In
+            // particular, do not inherit unbound positions on re-admission.
+            if self.pending_frames.front().is_some_and(|next| {
+                next.dependent_channels_only != pending.dependent_channels_only
+            }) {
+                self.assembler.reset();
+                self.bridge.reset();
+            }
         }
         Ok(rendered)
     }
@@ -428,6 +453,7 @@ impl SpeakerRenderer {
         compatibility_pcm: Option<&DecodedAccessUnitPcm>,
         logical_start_sample: u64,
         object_rows_bound: bool,
+        dependent_channels_only: bool,
     ) -> Result<RenderedBlock, OpenJocError> {
         if frame.sample_range.start_sample != self.expected_sample {
             return Err(OpenJocError::Render(format!(
@@ -535,7 +561,13 @@ impl SpeakerRenderer {
                 usize::try_from(event.quantum.saturating_mul(32)).ok() == Some(start)
             });
             let updates = event.map(|event| event.updates.as_slice());
-            let ramp_duration = event.map_or(0, |event| u64::from(event.ramp_duration));
+            // This fallback has only implicit Base channels. An unbound
+            // object ramp must not fade those channels in from silence.
+            let ramp_duration = if dependent_channels_only {
+                0
+            } else {
+                event.map_or(0, |event| u64::from(event.ramp_duration))
+            };
             let silence = &zero[start..end];
             let base_planes = bridge_frame.basis.base_full_band_pcm.iter().map(|plane| {
                 if stereo || objects {
@@ -550,7 +582,7 @@ impl SpeakerRenderer {
                 .rows
                 .iter()
                 .map(|row| {
-                    if common_profile_stereo && !objects {
+                    if dependent_channels_only || (common_profile_stereo && !objects) {
                         silence
                     } else {
                         &row[start..end]
