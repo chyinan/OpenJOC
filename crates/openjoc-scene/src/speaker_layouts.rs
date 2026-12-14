@@ -626,6 +626,12 @@ impl SpeakerLayout {
     pub fn is_stereo(&self) -> bool {
         self.preset_name == Some("2.0")
     }
+
+    /// Returns whether this is the built-in 22.2 (System H) preset.
+    #[must_use]
+    pub fn is_system_h(&self) -> bool {
+        self.preset_name == Some("22.2")
+    }
 }
 
 #[derive(Deserialize)]
