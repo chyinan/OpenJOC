@@ -185,9 +185,15 @@ fn dependent_lfe_fixture(bytes: &[u8]) -> (DecodedPayloadFrame, DecodedJocAccess
 #[test]
 fn dependent_lfe_uses_decoded_channels_once_without_unbound_rows_or_object_ramps() {
     for (bytes, has_height) in [
-        (&include_bytes!("../tests/fixtures/admission/idx2.ec3")[..], true),
+        (
+            &include_bytes!("../tests/fixtures/admission/idx2.ec3")[..],
+            true,
+        ),
         (PHASE_OBJECT_FIXTURE, false),
-        (&include_bytes!("../tests/fixtures/admission/idx4.ec3")[..], true),
+        (
+            &include_bytes!("../tests/fixtures/admission/idx4.ec3")[..],
+            true,
+        ),
     ] {
         let (mut frame, mut planes) = dependent_lfe_fixture(bytes);
         let base = &mut planes.joc_input_pcm;
@@ -195,8 +201,14 @@ fn dependent_lfe_uses_decoded_channels_once_without_unbound_rows_or_object_ramps
         let samples = usize::from(base.samples);
         // Model the actual decoded D0 front-height planes at this boundary,
         // independently of which channels the stock admission fixture carries.
-        for location in [ChannelLocation::TopFrontLeft, ChannelLocation::TopFrontRight] {
-            match (has_height, base.channel_locations.iter().position(|&c| c == location)) {
+        for location in [
+            ChannelLocation::TopFrontLeft,
+            ChannelLocation::TopFrontRight,
+        ] {
+            match (
+                has_height,
+                base.channel_locations.iter().position(|&c| c == location),
+            ) {
                 (true, None) => {
                     base.channel_locations.push(location);
                     base.channels.push(vec![0.0; samples]);
@@ -209,8 +221,11 @@ fn dependent_lfe_uses_decoded_channels_once_without_unbound_rows_or_object_ramps
             }
         }
         let mut expected = vec![vec![0.0; samples]; 12];
-        for (index, (&location, channel)) in
-            base.channel_locations.iter().zip(&mut base.channels).enumerate()
+        for (index, (&location, channel)) in base
+            .channel_locations
+            .iter()
+            .zip(&mut base.channels)
+            .enumerate()
         {
             let output = match location {
                 ChannelLocation::Left => 0,
@@ -281,7 +296,9 @@ fn dependent_lfe_does_not_lend_unbound_positions_to_a_later_object_window() {
     bound.compatibility_pcm.channels[0][127] = 0.375;
     next.decoded.reconstruction_basis.rows[0][128 + latency] = 0.25;
     let mut renderer = stereo_speaker_fixture();
-    let mut blocks = renderer.render_frame_aligned(&first, &planes, None).unwrap();
+    let mut blocks = renderer
+        .render_frame_aligned(&first, &planes, None)
+        .unwrap();
     blocks.extend(renderer.render_frame_aligned(&next, &bound, None).unwrap());
     blocks.extend(renderer.render_frame_aligned(&last, &planes, None).unwrap());
     let tail = ReconstructionBasis {

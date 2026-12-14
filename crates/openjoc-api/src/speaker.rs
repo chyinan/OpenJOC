@@ -436,9 +436,11 @@ impl SpeakerRenderer {
             )?);
             // Reset only spatial history, at the aligned AU boundary. In
             // particular, do not inherit unbound positions on re-admission.
-            if self.pending_frames.front().is_some_and(|next| {
-                next.dependent_channels_only != pending.dependent_channels_only
-            }) {
+            if self
+                .pending_frames
+                .front()
+                .is_some_and(|next| next.dependent_channels_only != pending.dependent_channels_only)
+            {
                 self.assembler.reset();
                 self.bridge.reset();
             }
