@@ -517,14 +517,17 @@ fn synthetic_joc_compressed_input() -> Vec<u8> {
         .collect()
 }
 
-#[test]
-fn normalized_speaker_output_scales_the_default_object_render_by_one_linked_gain() {
-    let root = std::env::temp_dir().join(format!("openjoc-speaker-level-{}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
-    let input = root.join("positioned.ec3");
+fn positioned_oamd(warp3: bool) -> Vec<u8> {
     // Two OAMD slots (base LFE, then one dynamic object) bind the single JOC row.
     let mut prefix = Vec::new();
-    for (value, width) in [(0, 2), (1, 5), (1, 1), (1, 1), (0, 1), (1, 4)] {
+    for (value, width) in [
+        (0, 2),
+        (1, 5),
+        (1, 1),
+        (1, 1),
+        (0, 1),
+        (1 + u64::from(warp3), 4),
+    ] {
         push(&mut prefix, value, width);
     }
     let mut element = vec![false]; // discard_unknown
@@ -545,7 +548,108 @@ fn normalized_speaker_output_scales_the_default_object_render_by_one_linked_gain
         push(&mut element, value, width);
     }
     push_element(&mut prefix, 1, 8, &element);
-    let metadata = joc_emdf(&pack(prefix), &one_object_joc());
+    if warp3 {
+        // discard_unknown = false, warp = 3, opaque continuation.
+        push_element(
+            &mut prefix,
+            2,
+            1,
+            &[false, true, true, true, false, true, false, true],
+        );
+    }
+    pack(prefix)
+}
+
+#[test]
+fn captured_adm_keeps_the_carrier_profile_without_guessing_for_legacy_scenes() {
+    let root = std::env::temp_dir().join(format!("openjoc-capture-profile-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    for (warp3, profile) in [
+        (true, "E_AC_3_JOC_OBSERVED_ORDINARY_COMPAT_WARP3_PROFILE"),
+        (false, "E_AC_3_JOC_OBSERVED_ORDINARY_PROFILE"),
+    ] {
+        let input = root.join(format!("{warp3}.ec3"));
+        let capture = root.join(format!("capture-{warp3}"));
+        let metadata =
+            joc_emdf_for_profile(&positioned_oamd(warp3), &bounded_one_object_joc(), warp3);
+        fs::write(
+            &input,
+            audio_frame_with_metadata(&metadata, &[0x01, 2], true),
+        )
+        .unwrap();
+        let run = |args: &[&str], source: &std::path::Path, output: &std::path::Path| {
+            let result = Command::new(env!("CARGO_BIN_EXE_openjoc"))
+                .arg(args[0])
+                .arg(source)
+                .args(&args[1..])
+                .arg("-o")
+                .arg(output)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        let export = |source: &std::path::Path, label: &str| {
+            let wav = root.join(format!("{label}-{warp3}.wav"));
+            run(&["export-adm", "--adm-policy", "strict"], source, &wav);
+            let report: serde_json::Value =
+                serde_json::from_slice(&fs::read(wav.with_extension("adm-report.json")).unwrap())
+                    .unwrap();
+            (fs::read(wav).unwrap(), report)
+        };
+        run(
+            &["decode", "--internal-base", "--output-format", "f64"],
+            &input,
+            &capture,
+        );
+        let (wav, report) = export(&input, "direct");
+        assert_eq!(report["decoded_joc_binding_profile"], profile);
+        let (captured_wav, captured_report) = export(&capture, "captured");
+        assert_eq!(captured_report["decoded_joc_binding_profile"], profile);
+        assert!(captured_wav == wav);
+
+        let path = capture.join("scene.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let stored = manifest
+            .as_object_mut()
+            .unwrap()
+            .remove("decoded_joc_binding_profile")
+            .unwrap();
+        assert_eq!(stored, profile);
+        fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let (legacy_wav, legacy) = export(&capture, "legacy");
+        assert_eq!(
+            legacy.get("decoded_joc_binding_profile"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(legacy["dynamic_metadata_exported"], true);
+        assert!(legacy_wav == wav);
+
+        // A stored label is never evidence that an unresolved scene is bound.
+        manifest["decoded_joc_binding_profile"] = stored;
+        manifest["semantic_binding"] = "unresolved".into();
+        fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let neutral = root.join(format!("neutral-{warp3}.wav"));
+        run(&["export-adm"], &capture, &neutral);
+        let neutral: serde_json::Value =
+            serde_json::from_slice(&fs::read(neutral.with_extension("adm-report.json")).unwrap())
+                .unwrap();
+        assert_eq!(neutral["dynamic_metadata_exported"], false);
+        assert!(neutral["decoded_joc_binding_profile"].is_null());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn normalized_speaker_output_scales_the_default_object_render_by_one_linked_gain() {
+    let root = std::env::temp_dir().join(format!("openjoc-speaker-level-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let input = root.join("positioned.ec3");
+    let metadata = joc_emdf(&positioned_oamd(false), &one_object_joc());
     fs::write(
         &input,
         audio_frame_with_metadata(&metadata, &[0x01, 2], true),
