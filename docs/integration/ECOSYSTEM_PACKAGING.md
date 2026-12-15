@@ -51,9 +51,14 @@ OpenJOC integration patch hash are mandatory manifest fields; Windows
 ## GStreamer
 
 The plugin pack contains the authoritative feature-enabled `gst-plugin-openjoc`
-library. It does not bundle an arbitrary GStreamer runtime. The tested runtime
-baseline is recorded in `BUILD_INFO`; users install that matching runtime and
-activate the extracted plugin directory in the shell you will use for GStreamer.
+library. It does not bundle a GStreamer runtime. By default the packager records
+the runtime reported by `gst-inspect-1.0 --version` in `BUILD_INFO`, separately
+from the Rust binding version and minimum API. If the version cannot be detected,
+packaging still works and the runtime is marked `unverified`. For offline or
+cross packaging, pass `--gstreamer-baseline` to specify the target baseline.
+This does not replace the extracted package's `--run-gstreamer` qualification.
+Install a compatible runtime, matching the recorded baseline when known,
+and activate the extracted plugin directory in the shell you will use for GStreamer.
 On Linux and macOS, use Bash and source the script (do not execute it):
 
 ```bash
