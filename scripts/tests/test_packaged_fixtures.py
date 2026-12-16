@@ -1,5 +1,6 @@
 """Keep crate-local test assets identical to their repository sources."""
 
+import json
 from pathlib import Path
 import unittest
 
@@ -8,6 +9,14 @@ CRATES = Path(__file__).resolve().parents[2] / "crates"
 
 
 class PackagedFixturesTests(unittest.TestCase):
+    def test_documented_studio_layout_places_front_speakers_on_named_sides(self):
+        path = CRATES.parent / "fixtures/speaker-layouts/studio-irregular.json"
+        speakers = json.loads(path.read_bytes())["speakers"]
+        azimuth = {speaker["name"]: speaker["azimuth"] for speaker in speakers}
+        # OpenJOC uses positive azimuth toward the listener's left.
+        self.assertGreater(azimuth["FL"], 0)
+        self.assertLess(azimuth["FR"], 0)
+
     def test_api_and_capi_mirrors(self):
         api = CRATES / "openjoc-api/tests"
         capi = CRATES / "openjoc-capi/tests"
