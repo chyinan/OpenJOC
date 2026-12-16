@@ -175,7 +175,7 @@ fn admitted_binding_exports_dynamic_position_blocks_and_preserves_base_lfe() {
     assert!(
         first
             .xml
-            .contains("<jumpPosition interpolationLength=\"250\">1</jumpPosition>")
+            .contains("<jumpPosition interpolationLength=\"0.005208\">1</jumpPosition>")
     );
     assert!(first.xml.contains("<speakerLabel>RC_LFE</speakerLabel>"));
 
@@ -183,6 +183,28 @@ fn admitted_binding_exports_dynamic_position_blocks_and_preserves_base_lfe() {
     write_adm_bwf(&path, &admitted_scene(), AdmPolicy::Strict).expect("write bound ADM BWF");
     let summary = validate_adm_bwf(&path).expect("validate bound ADM BWF");
     assert_eq!(summary.channels, 21);
+    fs::remove_file(path).expect("remove test artifact");
+}
+
+#[test]
+fn dynamic_jump_interpolation_uses_seconds_at_96_khz() {
+    let mut source = admitted_scene();
+    source.sample_rate = 96_000;
+    let export = build_export(&source, AdmPolicy::Strict).expect("build 96 kHz ADM");
+    assert_eq!(export.xml.matches("interpolationLength=\"0\"").count(), 15);
+    assert_eq!(
+        export
+            .xml
+            .matches("interpolationLength=\"0.002604\"")
+            .count(),
+        15
+    );
+
+    let path = temp_path("bound-dynamic-96khz");
+    write_adm_bwf(&path, &source, AdmPolicy::Strict).expect("write 96 kHz ADM BWF");
+    let summary = validate_adm_bwf(&path).expect("validate 96 kHz ADM BWF");
+    assert_eq!(summary.sample_rate, 96_000);
+    assert_eq!(summary.data_bytes, 252);
     fs::remove_file(path).expect("remove test artifact");
 }
 
