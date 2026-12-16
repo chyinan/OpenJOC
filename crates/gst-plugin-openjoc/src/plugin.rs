@@ -199,6 +199,7 @@ struct State {
     configured_rate: Option<u32>,
     configured_channels: Option<usize>,
     configured_labels: Option<Vec<String>>,
+    has_input: bool,
     pending_discontinuity: bool,
     pending_input_samples: VecDeque<usize>,
 }
@@ -406,6 +407,7 @@ impl AudioDecoderImpl for OpenJocDecImp {
         state.configured_channels = None;
         state.configured_labels = None;
         state.pending_discontinuity = false;
+        state.has_input = false;
         state.pending_input_samples.clear();
         drop(state);
 
@@ -433,6 +435,7 @@ impl AudioDecoderImpl for OpenJocDecImp {
         state.configured_channels = None;
         state.configured_labels = None;
         state.pending_discontinuity = false;
+        state.has_input = false;
         state.pending_input_samples.clear();
         Ok(())
     }
@@ -491,11 +494,14 @@ impl AudioDecoderImpl for OpenJocDecImp {
         state.configured_channels = None;
         state.configured_labels = None;
         state.pending_discontinuity = false;
+        state.has_input = false;
         state.pending_input_samples.clear();
         Ok(())
     }
 
     fn parse(&self, adapter: &gst_base::Adapter) -> Result<(u32, u32), gst::FlowError> {
+        // Count even a single AU still awaiting parser lookahead.
+        lock(&self.state).has_input = true;
         parse_adapter(adapter, self.obj().parse_state().1)
     }
 
@@ -610,10 +616,33 @@ impl AudioDecoderImpl for OpenJocDecImp {
         state.configured_channels = None;
         state.configured_labels = None;
         state.pending_discontinuity = true;
+        state.has_input = false;
         state.pending_input_samples.clear();
     }
 
     fn sink_event(&self, event: gst::Event) -> bool {
+        if let gst::EventView::Gap(gap) = event.view()
+            && let (timestamp, Some(duration)) = gap.get()
+            && duration > gst::ClockTime::ZERO
+            && lock(&self.state).has_input
+        {
+            // Matroska can resume after a timed gap without DISCONT. Let
+            // GstAudioDecoder soft-drain its parser lookahead and delayed
+            // PCM *before* forwarding GAP. It processes DISCONT before
+            // dropping zero-length input; no synthetic AU reaches OpenJOC.
+            let mut marker = gst::Buffer::new();
+            let buffer = marker.get_mut().unwrap();
+            buffer.set_flags(gst::BufferFlags::DISCONT);
+            buffer.set_pts(timestamp);
+            if self.obj().sink_pad().chain(marker).is_err() {
+                return false;
+            }
+            // A completed drain can end with a partial subframe. Do not
+            // let the base class queue GAP behind the next segment's PCM.
+            if self.obj().src_pad().has_current_caps() {
+                return self.obj().src_pad().push_event(event);
+            }
+        }
         let hard_flush = matches!(event.view(), gst::EventView::FlushStop(_));
         let result = self.parent_sink_event(event);
         if hard_flush {
