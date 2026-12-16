@@ -94,13 +94,31 @@ impl LiveInspectionObserver {
         timestamp_seconds: f64,
         decode_sequence: u64,
     ) {
+        self.observe_access_unit_with_optional_timestamp(
+            bytes,
+            frames,
+            sample_rate_hz,
+            Some(timestamp_seconds),
+            decode_sequence,
+        );
+    }
+
+    /// Records the resolved AU time, preserving absence for untimed streams.
+    pub fn observe_access_unit_with_optional_timestamp(
+        &mut self,
+        bytes: &[u8],
+        frames: &[SyncframeIndexEntry],
+        sample_rate_hz: u32,
+        timestamp_seconds: Option<f64>,
+        decode_sequence: u64,
+    ) {
         if self.end_of_stream {
             return;
         }
         self.begin_stream(false);
         self.accumulator.push(bytes, frames);
         self.sample_rate_hz = Some(sample_rate_hz);
-        self.current_timestamp_seconds = Some(timestamp_seconds);
+        self.current_timestamp_seconds = timestamp_seconds;
         self.current_decode_sequence = decode_sequence;
     }
 

@@ -603,6 +603,88 @@ fn live_inspection_snapshot_abi_is_versioned_and_has_explicit_live_json() {
 }
 
 #[test]
+fn live_snapshot_distinguishes_missing_zero_and_continued_pts() {
+    use openjoc_status::{
+        OPENJOC_STATUS_END_OF_STREAM, OPENJOC_STATUS_FRAME_AVAILABLE,
+        OPENJOC_STATUS_NEED_MORE_INPUT, OPENJOC_STATUS_OK,
+    };
+    let bytes = include_bytes!("fixtures/timestamps.ec3");
+    let mut config = zeroed_config_backing();
+    assert_eq!(
+        openjoc_decoder_config_init_v1_7(&mut config),
+        OPENJOC_STATUS_OK
+    );
+    let mut decoder = ptr::null_mut();
+    assert_eq!(
+        openjoc_stream_decoder_create(&config, &mut decoder),
+        OPENJOC_STATUS_OK
+    );
+    for (count, pts, seconds) in [
+        (1, 0, Some(0.0)),
+        (3, 0, Some(0.064)),
+        (3, OPENJOC_NO_PTS, None),
+    ] {
+        let chunk = &bytes[..count * 4096];
+        assert!(matches!(
+            openjoc_stream_decoder_send_chunk(decoder, chunk.as_ptr(), chunk.len(), pts, 0),
+            OPENJOC_STATUS_NEED_MORE_INPUT | OPENJOC_STATUS_FRAME_AVAILABLE
+        ));
+        let mut frame = std::mem::MaybeUninit::uninit();
+        assert_eq!(
+            openjoc_pcm_frame_init(frame.as_mut_ptr()),
+            OPENJOC_STATUS_OK
+        );
+        let mut consume = || loop {
+            match openjoc_stream_decoder_receive_frame(decoder, frame.as_mut_ptr()) {
+                OPENJOC_STATUS_FRAME_AVAILABLE => {}
+                status => break status,
+            }
+        };
+        assert_eq!(consume(), OPENJOC_STATUS_NEED_MORE_INPUT);
+        assert_eq!(
+            openjoc_stream_decoder_drain(decoder),
+            OPENJOC_STATUS_FRAME_AVAILABLE
+        );
+        assert_eq!(consume(), OPENJOC_STATUS_END_OF_STREAM);
+        let mut snapshot = std::mem::MaybeUninit::uninit();
+        assert_eq!(
+            openjoc_live_inspection_snapshot_init(snapshot.as_mut_ptr()),
+            OPENJOC_STATUS_OK
+        );
+        assert_eq!(
+            openjoc_stream_decoder_get_live_inspection_snapshot(decoder, snapshot.as_mut_ptr()),
+            OPENJOC_STATUS_OK
+        );
+        // SAFETY: the successful initializer and getter wrote the snapshot.
+        let snapshot = unsafe { snapshot.assume_init() };
+        assert_eq!(snapshot.observed_au_count, count as u64);
+        assert_eq!(snapshot.has_timestamp, u8::from(seconds.is_some()));
+        assert_eq!(snapshot.current_timestamp_seconds, seconds.unwrap_or(0.0));
+
+        let mut json = [0; 4096];
+        let mut required = 0;
+        assert_eq!(
+            openjoc_stream_decoder_copy_live_inspection_json(
+                decoder,
+                json.as_mut_ptr(),
+                json.len(),
+                &mut required,
+            ),
+            OPENJOC_STATUS_OK
+        );
+        // SAFETY: the successful copy wrote a NUL-terminated string into json.
+        let text = unsafe { std::ffi::CStr::from_ptr(json.as_ptr()) };
+        let value: serde_json::Value = serde_json::from_slice(text.to_bytes()).unwrap();
+        assert_eq!(
+            value.get("current_timestamp_seconds"),
+            Some(&serde_json::json!(seconds))
+        );
+        assert_eq!(openjoc_stream_decoder_reset(decoder), OPENJOC_STATUS_OK);
+    }
+    openjoc_stream_decoder_destroy(decoder);
+}
+
+#[test]
 fn pre_dialnorm_config_size_keeps_the_calibrated_default() {
     let mut config = zeroed_config_backing();
     assert_eq!(

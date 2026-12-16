@@ -33,6 +33,8 @@ ABI 1.4 在 `openjoc_decoder_config` 中追加了 `custom_speaker_layout`。需�
 
 ABI 1.5 新增了 `openjoc_stream_decoder` 的只读 `openjoc_live_inspection_snapshot`。它报告同一条带内解码路径观察到的 programme 布局、重建载体、验证状态、对象/复杂度、EMDF、动态场景、AU 和时间戳信息；实时覆盖明确区分 `partial` 与 `complete_continuous`，seek、flush 或 reset 会开始新的观察 epoch。
 
+未定时流的快照中 `has_timestamp = 0`，JSON 的 `current_timestamp_seconds` 为 `null`。显式提供的零 PTS 有效；确定时间起点后，后续没有单独 PTS 的 AU 按采样数延续时间线。
+
 ABI 1.6 在 `openjoc_decoder_config` 末尾追加 `hrtf_preset`。值 `0` 选择默认 SADIE II D1/KU100，值 `1` 选择 SADIE II D2/KEMAR。旧版 `struct_size` 会继续使用 D1；已退役的 Aachen 值 `2` 也会为旧调用方映射到 D1。
 
 ABI 1.7 追加 `listener_orientation_pull_samples`。值 `0` 保持现有固定听音者姿态的双耳路径；`1..=256` 显式启用实验性的设备无关 3DoF 听音者姿态接口，并限制每次拉取的输出采样点数。CLI、WASM、DirectShow/LAV 和默认路径不变。
