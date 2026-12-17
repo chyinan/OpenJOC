@@ -1406,7 +1406,18 @@ fn bound_mapping_table() -> Vec<MappingRecord> {
 }
 
 fn make_xml(sample_rate: u32, duration_samples: u64, tracks: &[TrackDescriptor]) -> String {
-    let duration = format_adm_time(duration_samples, sample_rate);
+    // Preserve the existing five-place neutral export. For moving objects use
+    // nanoseconds throughout, including the enclosing programme and objects.
+    let precision = if tracks.iter().any(|t| !t.dynamic_blocks.is_empty()) {
+        9
+    } else {
+        5
+    };
+    let scale = 10_u128.pow(precision);
+    let rate = u128::from(sample_rate);
+    let ticks = |samples: u64| (u128::from(samples) * scale + rate / 2) / rate;
+    let timecode = |units| format_adm_time(units, scale);
+    let duration = timecode(ticks(duration_samples));
     // ADM serializes this sample-domain interval as decimal seconds.
     let interpolation_length = format!(
         "{:.6}",
@@ -1527,10 +1538,12 @@ fn make_xml(sample_rate: u32, duration_samples: u64, tracks: &[TrackDescriptor])
                 } else {
                     for (block_index, block) in track.dynamic_blocks.iter().enumerate() {
                         let block_id = format!("{block_id}_{:08X}", block_index + 1);
-                        // Block timing stays in the sample domain without
-                        // rounding to the five-decimal ADM display form.
-                        let rtime = format_time(block.start_sample, sample_rate);
-                        let block_duration = format_time(block.duration_samples, sample_rate);
+                        // Round absolute event boundaries, not each duration:
+                        // neighbouring blocks must meet exactly on the ADM clock.
+                        let start = ticks(block.start_sample);
+                        let end = ticks(block.start_sample + block.duration_samples);
+                        let rtime = timecode(start);
+                        let block_duration = timecode(end - start);
                         let _ = write!(
                             xml,
                             "          <audioBlockFormat audioBlockFormatID=\"{block_id}\" rtime=\"{rtime}\" duration=\"{block_duration}\">\n            <cartesian>1</cartesian>\n            <position coordinate=\"X\">{:.6}</position>\n            <position coordinate=\"Y\">{:.6}</position>\n            <position coordinate=\"Z\">{:.6}</position>\n            <jumpPosition interpolationLength=\"{}\">1</jumpPosition>\n          </audioBlockFormat>\n",
@@ -3074,12 +3087,6 @@ fn require_type_consistency(
 }
 
 fn is_adm_time(value: &str) -> bool {
-    if let Some(seconds) = value
-        .strip_prefix("PT")
-        .and_then(|value| value.strip_suffix('S'))
-    {
-        return seconds.parse::<f64>().is_ok_and(|seconds| seconds >= 0.0);
-    }
     let mut fields = value.split(':');
     let Some(hours) = fields.next() else {
         return false;
@@ -3171,18 +3178,14 @@ fn format_time(samples: u64, sample_rate: u32) -> String {
     }
 }
 
-fn format_adm_time(samples: u64, sample_rate: u32) -> String {
-    let rate = u128::from(sample_rate);
-    let units = u128::from(samples)
-        .saturating_mul(100_000)
-        .saturating_add(rate / 2)
-        / rate;
-    let whole_seconds = units / 100_000;
-    let fraction = units % 100_000;
+fn format_adm_time(units: u128, scale: u128) -> String {
+    let whole_seconds = units / scale;
+    let fraction = units % scale;
+    let precision = scale.ilog10() as usize;
     let hours = whole_seconds / 3_600;
     let minutes = (whole_seconds / 60) % 60;
     let seconds = whole_seconds % 60;
-    format!("{hours:02}:{minutes:02}:{seconds:02}.{fraction:05}")
+    format!("{hours:02}:{minutes:02}:{seconds:02}.{fraction:0precision$}")
 }
 
 fn xml_escape(value: &str) -> String {
@@ -3217,6 +3220,14 @@ mod tests {
             base_lfe_pcm: Some(vec![0.0, 0.1, -0.1, 0.0]),
             semantic_binding: SemanticBindingState::Unresolved,
         }
+    }
+
+    #[test]
+    fn block_times_are_adm_timecodes_not_report_durations() {
+        assert!(!is_adm_time("PT0S"));
+        assert!(!is_adm_time("PT0.020854166666S"));
+        assert!(is_adm_time("00:00:00.00000"));
+        assert!(is_adm_time("00:00:00.020854167"));
     }
 
     #[test]
