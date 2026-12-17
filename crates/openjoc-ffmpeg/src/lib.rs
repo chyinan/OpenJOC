@@ -1081,13 +1081,12 @@ impl FfmpegDecoder {
                         }
                         let (pts_samples, _) =
                             self.resolve_timestamp(size, inspection.unit.samples, &bytes)?;
-                        self.inspection.observe_access_unit(
+                        self.inspection.observe_access_unit_with_optional_timestamp(
                             &bytes,
                             &inspection.frames,
                             inspection.unit.sample_rate,
-                            pts_samples.map_or(0.0, |value| {
-                                value as f64 / f64::from(inspection.unit.sample_rate)
-                            }),
+                            pts_samples
+                                .map(|value| value as f64 / f64::from(inspection.unit.sample_rate)),
                             self.next_au_index,
                         );
                         self.classification = JocClassification::ConfirmedNonJoc;
@@ -1207,13 +1206,11 @@ impl FfmpegDecoder {
                     // cannot spin.
                     continue;
                 }
-                self.inspection.observe_access_unit(
+                self.inspection.observe_access_unit_with_optional_timestamp(
                     &bytes,
                     &inspection.frames,
                     inspection.unit.sample_rate,
-                    pts_samples.map_or(0.0, |value| {
-                        value as f64 / f64::from(inspection.unit.sample_rate)
-                    }),
+                    pts_samples.map(|value| value as f64 / f64::from(inspection.unit.sample_rate)),
                     self.next_au_index,
                 );
                 let mut frames = Vec::new();
@@ -6567,6 +6564,18 @@ mod tests {
         assert!(!snapshot.joc_present);
         assert_eq!(snapshot.format, "eac3");
         assert_eq!(snapshot.observed_au_count, 1);
+    }
+
+    #[test]
+    fn ordinary_eac3_live_snapshot_preserves_missing_pts() {
+        let mut decoder = FfmpegDecoder::new(OpenJocConfig::default()).unwrap();
+        decoder
+            .send_packet(packet(&ordinary_eac3_frame(), None))
+            .unwrap();
+        assert_eq!(decoder.drain().unwrap(), BridgeStatus::NotJoc);
+        let snapshot = decoder.live_inspection_snapshot();
+        assert_eq!(snapshot.observed_au_count, 1);
+        assert_eq!(snapshot.current_timestamp_seconds, None);
     }
 
     #[test]
