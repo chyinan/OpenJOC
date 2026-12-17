@@ -1473,6 +1473,48 @@ mp.commandv, mp.msg.info = previous_commandv, previous_info
 utils.parse_json, utils.format_json = previous_parse_json, previous_format_json
 package.loaded.ffi = previous_ffi
 
+-- An end-file cleanup can reuse a still-present filter after a transient
+-- remove failure. Temporary unity must not stand in for the saved next-file gain.
+for _, fail_first_restore in ipairs({ false, true }) do
+    fresh_gain_scenario('cleanup-unity-same-file-replay')
+    drain_short_timeouts()
+    local user_filter = { name = 'lavfi', label = 'user_eq', params = { graph = 'anull' } }
+    af_filters[#af_filters + 1] = user_filter
+    fail_af_remove_count = 1
+    assert(registered_events['end-file'])()
+    assert(find_gain_filter().runtime_volume == '1')
+    local before_replay = #command_calls
+    fail_af_command_count = fail_first_restore and 1 or 0
+    observers['current-tracks/audio/decoder']('current-tracks/audio/decoder', current_decoder)
+    if fail_first_restore then
+        assert(find_gain_filter().runtime_volume == '1', 'failed restore did not leave unity')
+    end
+    drain_short_timeouts()
+    assert(find_gain_filter().runtime_volume == plus_01,
+        'temporary cleanup unity suppressed the saved gain on the next playback')
+    assert(#af_filters == 2 and af_filters[2] == user_filter,
+        'saved gain restoration replaced an unrelated filter or duplicated the owned filter')
+    assert(#command_calls == before_replay + (fail_first_restore and 2 or 1),
+        'saved gain restoration dispatched unexpected commands')
+end
+
+-- Explicit saved unity is not an absent value and does not need a duplicate command.
+fresh_gain_scenario('cleanup-unity-saved-zero')
+drain_short_timeouts()
+bindings['openjoc-settings-toggle']()
+for _ = 1, 5 do bindings['openjoc-settings-down']() end
+bindings['openjoc-settings-left']()
+bindings['openjoc-settings-down']()
+bindings['openjoc-settings-enter']()
+assert(saved_document.options.output_gain_tenths_db == 0)
+fail_af_remove_count = 1
+assert(registered_events['end-file'])()
+local before_unity_replay = #command_calls
+observers['current-tracks/audio/decoder']('current-tracks/audio/decoder', current_decoder)
+drain_short_timeouts()
+assert(find_gain_filter().runtime_volume == '1')
+assert(#command_calls == before_unity_replay, 'saved unity was redundantly restored')
+
 -- Restore the injected module so this file is safe if reused by another test.
 package.loaded[file_io_module] = previous_file_io
 print('mpv OpenJOC settings Lua mock checks passed')

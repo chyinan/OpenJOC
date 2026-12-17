@@ -1140,9 +1140,13 @@ local function ensure_saved_gain_filter()
     end
     -- Same-file observations must not reinterpret the static graph as the
     -- live value or overwrite an in-flight/confirmed preview with saved gain.
-    if gain_confirmed_value ~= nil then return true end
-    local configured = filter_gain_value(named_gain_filter())
-    if configured ~= nil then active_gain_tenths_db = configured end
+    -- Unity confirmed during cleanup belongs to the old playback. Keep the
+    -- known runtime value, but reconcile it with the new playback's saved gain.
+    if not gain_cleanup_warning then
+        if gain_confirmed_value ~= nil then return true end
+        local configured = filter_gain_value(named_gain_filter())
+        if configured ~= nil then active_gain_tenths_db = configured end
+    end
     request_runtime_gain(wanted, 'startup')
     return true
 end
