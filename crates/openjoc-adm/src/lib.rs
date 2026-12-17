@@ -35,7 +35,7 @@ const MAX_DBMD_BYTES: u64 = 16 * 1024 * 1024;
 // events: the first block jumps immediately, while subsequent blocks use the
 // profile-defined 250-sample renderer smoothing interval. This is a target
 // ADM transport rule, not a copy of the source OAMD ramp duration.
-const DOLBY_SUBSEQUENT_JUMP_INTERPOLATION_SAMPLES: u64 = 250;
+const DOLBY_SUBSEQUENT_JUMP_INTERPOLATION_SAMPLES: u32 = 250;
 
 /// Export policy for semantic losses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1407,6 +1407,11 @@ fn bound_mapping_table() -> Vec<MappingRecord> {
 
 fn make_xml(sample_rate: u32, duration_samples: u64, tracks: &[TrackDescriptor]) -> String {
     let duration = format_adm_time(duration_samples, sample_rate);
+    // ADM serializes this sample-domain interval as decimal seconds.
+    let interpolation_length = format!(
+        "{:.6}",
+        f64::from(DOLBY_SUBSEQUENT_JUMP_INTERPOLATION_SAMPLES) / f64::from(sample_rate)
+    );
     let bed_tracks: Vec<_> = tracks
         .iter()
         .filter(|track| matches!(track.kind, TrackKind::Bed(_)))
@@ -1533,9 +1538,9 @@ fn make_xml(sample_rate: u32, duration_samples: u64, tracks: &[TrackDescriptor])
                             block.position.y,
                             block.position.z,
                             if block_index == 0 {
-                                0
+                                "0"
                             } else {
-                                DOLBY_SUBSEQUENT_JUMP_INTERPOLATION_SAMPLES
+                                interpolation_length.as_str()
                             },
                         );
                     }
@@ -2664,10 +2669,14 @@ fn validate_adm_xml(
                         || block.attribute("duration").is_none()
                         || !coordinates.contains("X")
                         || !coordinates.contains("Y")
-                        || !has_dolby_jump_position(block, block_index)
                     {
                         return Err(AdmError::InvalidAdmBwf(
-                            "Objects block lacks Dolby timing/position/jump metadata",
+                            "Objects block lacks Dolby timing/position metadata",
+                        ));
+                    }
+                    if !has_dolby_jump_position(block, block_index, sample_rate) {
+                        return Err(AdmError::InvalidAdmBwf(
+                            "Objects jumpPosition must use 0 seconds in the first block and 250 samples expressed as seconds thereafter",
                         ));
                     }
                 }
@@ -2981,22 +2990,29 @@ fn position_value(block: roxmltree::Node<'_, '_>, coordinate: &str) -> Option<f6
         .and_then(|value| value.trim().parse::<f64>().ok())
 }
 
-fn has_dolby_jump_position(block: roxmltree::Node<'_, '_>, block_index: usize) -> bool {
+fn has_dolby_jump_position(
+    block: roxmltree::Node<'_, '_>,
+    block_index: usize,
+    sample_rate: u32,
+) -> bool {
     let jumps: Vec<_> = block
         .children()
         .filter(|node| node.is_element() && node.tag_name().name() == "jumpPosition")
         .collect();
-    let expected_interpolation_length = if block_index == 0 {
-        0.0
-    } else {
-        DOLBY_SUBSEQUENT_JUMP_INTERPOLATION_SAMPLES as f64
-    };
     jumps.len() == 1
         && jumps[0].text().map(str::trim) == Some("1")
         && jumps[0]
             .attribute("interpolationLength")
             .and_then(|value| value.parse::<f64>().ok())
-            == Some(expected_interpolation_length)
+            .is_some_and(|seconds| {
+                if block_index == 0 {
+                    seconds == 0.0
+                } else {
+                    // Accept equivalent decimal precision, not only our spelling.
+                    (seconds * f64::from(sample_rate)).round()
+                        == f64::from(DOLBY_SUBSEQUENT_JUMP_INTERPOLATION_SAMPLES)
+                }
+            })
 }
 
 fn same_format_counter(left: &str, right: &str) -> bool {
@@ -3200,6 +3216,38 @@ mod tests {
             }),
             base_lfe_pcm: Some(vec![0.0, 0.1, -0.1, 0.0]),
             semantic_binding: SemanticBindingState::Unresolved,
+        }
+    }
+
+    #[test]
+    fn validator_reads_jump_interpolation_as_decimal_seconds() {
+        for (rate, precise, rounded, wrong_rate) in [
+            (48_000, "0.005208", "0.00521", "0.002604"),
+            (96_000, "0.002604", "0.00260", "0.005208"),
+        ] {
+            for (length, first, later) in [
+                ("0", true, false),
+                (precise, false, true),
+                (rounded, false, true),
+                ("250", false, false),
+                (wrong_rate, false, false),
+                ("NaN", false, false),
+            ] {
+                let xml = format!(
+                    "<audioBlockFormat><jumpPosition interpolationLength=\"{length}\">1</jumpPosition></audioBlockFormat>"
+                );
+                let document = roxmltree::Document::parse(&xml).expect("test XML");
+                assert_eq!(
+                    has_dolby_jump_position(document.root_element(), 0, rate),
+                    first,
+                    "{rate} Hz: first block with {length}"
+                );
+                assert_eq!(
+                    has_dolby_jump_position(document.root_element(), 1, rate),
+                    later,
+                    "{rate} Hz: subsequent block with {length}"
+                );
+            }
         }
     }
 

@@ -281,9 +281,12 @@ Objects at neutral/static positions and records `unsupported_binding_reason`;
 strict export rejects. Unsupported dynamic properties such as inactive
 transitions, gain, extent, divergence, channel lock, and zones are not
 fabricated into ADM. For supported dynamic Objects, the Dolby profile
-`jumpPosition` transport uses `interpolationLength=0` on the first block and
-`250` samples on every subsequent block; this is a target ADM profile rule,
-not a copy of the source OAMD `ramp_duration` value.
+`jumpPosition` transport uses `interpolationLength="0"` on the first block.
+Later blocks use the duration of 250 samples serialized as decimal seconds:
+`0.005208` at 48 kHz and `0.002604` at 96 kHz. This is a target ADM profile
+rule, not a copy of the source OAMD `ramp_duration` value. Re-export older ADM
+BWFs that contain `interpolationLength="250"` in later blocks. This corrects
+the XML only; it does not change the PCM.
 
 The Dolby Atmos master profile does not allow a mono DirectSpeakers/LFE bed.
 When known Base LFE PCM is present, OpenJOC places it in the LFE position of the
