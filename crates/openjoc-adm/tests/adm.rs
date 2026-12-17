@@ -187,6 +187,47 @@ fn admitted_binding_exports_dynamic_position_blocks_and_preserves_base_lfe() {
 }
 
 #[test]
+fn dynamic_block_times_use_contiguous_adm_timecodes() {
+    for (rate, middle, last, end) in [
+        (
+            48_000,
+            "00:00:00.000041667",
+            "00:00:00.000041666",
+            "00:00:00.000083333",
+        ),
+        (
+            96_000,
+            "00:00:00.000020833",
+            "00:00:00.000020834",
+            "00:00:00.000041667",
+        ),
+    ] {
+        let mut scene = admitted_scene();
+        scene.sample_rate = rate;
+        let export = build_export(&scene, AdmPolicy::Strict).expect("build dynamic export");
+        let doc = roxmltree::Document::parse(&export.xml).expect("ADM XML");
+        let objects: Vec<_> = doc
+            .descendants()
+            .filter(|node| {
+                node.has_tag_name("audioBlockFormat") && node.attribute("rtime").is_some()
+            })
+            .collect();
+        assert_eq!(objects.len(), 30);
+        for pair in objects.chunks_exact(2) {
+            assert_eq!(pair[0].attribute("rtime"), Some("00:00:00.000000000"));
+            assert_eq!(pair[0].attribute("duration"), Some(middle));
+            assert_eq!(pair[1].attribute("rtime"), Some(middle));
+            assert_eq!(pair[1].attribute("duration"), Some(last));
+        }
+        let programme = doc
+            .descendants()
+            .find(|n| n.has_tag_name("audioProgramme"))
+            .unwrap();
+        assert_eq!(programme.attribute("end"), Some(end));
+    }
+}
+
+#[test]
 fn dynamic_jump_interpolation_uses_seconds_at_96_khz() {
     let mut source = admitted_scene();
     source.sample_rate = 96_000;

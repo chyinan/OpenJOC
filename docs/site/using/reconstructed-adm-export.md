@@ -288,6 +288,12 @@ rule, not a copy of the source OAMD `ramp_duration` value. Re-export older ADM
 BWFs that contain `interpolationLength="250"` in later blocks. This corrects
 the XML only; it does not change the PCM.
 
+Dynamic Object block `rtime` and `duration` use ADM `hh:mm:ss` timecodes with
+nine fractional digits. Durations are differences of rounded event boundaries,
+so consecutive blocks meet exactly. Re-export older dynamic files containing
+`rtime="PT0S"`: readers such as EBU EAR reject that syntax. This is separate
+from the decimal-seconds `interpolationLength` and the JSON report duration.
+
 The Dolby Atmos master profile does not allow a mono DirectSpeakers/LFE bed.
 When known Base LFE PCM is present, OpenJOC places it in the LFE position of the
 minimum allowed 5.1 bed and generates silent L, R, C, Ls, and Rs placeholders.
