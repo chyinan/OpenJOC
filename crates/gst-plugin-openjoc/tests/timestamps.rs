@@ -78,6 +78,8 @@ enum Boundary {
     HardFlush,
     CapsChange,
     Discontinuity,
+    Gap,
+    ZeroGap,
 }
 
 fn check_pipeline(origin_ns: u64, count: usize, reset: Boundary, stop_samples: Option<u64>) {
@@ -160,7 +162,12 @@ fn run_pipeline(
             sink.try_pull_sample(gst::ClockTime::ZERO).is_none(),
             "warm-up must not emit PCM"
         );
-        if reset == Boundary::HardFlush {
+        if matches!(reset, Boundary::Gap | Boundary::ZeroGap) {
+            assert!(pad.push_event(gst::event::Gap::new(
+                gst::ClockTime::from_nseconds(2 * AU_NS),
+                gst::ClockTime::from_nseconds(origin_ns - 2 * AU_NS),
+            )));
+        } else if reset == Boundary::HardFlush {
             assert!(pad.push_event(gst::event::FlushStart::new()));
             assert!(pad.push_event(gst::event::FlushStop::new(true)));
         } else if reset == Boundary::CapsChange {
@@ -185,7 +192,7 @@ fn run_pipeline(
         None
     };
     for index in 0..count {
-        let fixture_index = if reset == Boundary::CapsChange {
+        let fixture_index = if matches!(reset, Boundary::CapsChange | Boundary::ZeroGap) {
             index + 2
         } else {
             index
@@ -213,7 +220,15 @@ fn run_pipeline(
     }
     source.end_of_stream().unwrap();
     let mut buffers = Vec::new();
-    while let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(10)) {
+    let mut gaps = Vec::new();
+    while let Some(object) = sink.try_pull_object(gst::ClockTime::from_seconds(10)) {
+        if let Some(event) = object.downcast_ref::<gst::Event>() {
+            if let gst::EventView::Gap(gap) = event.view() {
+                gaps.push((buffers.len(), gap.get()));
+            }
+            continue;
+        }
+        let sample = object.downcast::<gst::Sample>().unwrap();
         let buffer = sample.buffer().unwrap();
         buffers.push((
             buffer.pts(),
@@ -236,7 +251,18 @@ fn run_pipeline(
     assert!(error.is_none(), "pipeline error: {error:?}");
     assert!(eos, "pipeline timed out before EOS");
     assert_ne!(buffers.len(), 0);
-    let output_origin = if reset == Boundary::CapsChange {
+    if reset == Boundary::Gap {
+        let before = buffers
+            .iter()
+            .take_while(|(pts, _, _)| pts.unwrap().nseconds() < origin_ns)
+            .count();
+        let start = gst::ClockTime::from_nseconds(2 * AU_NS);
+        let duration = gst::ClockTime::from_nseconds(origin_ns - 2 * AU_NS);
+        assert_eq!(gaps, [(before, (start, Some(duration)))]);
+    }
+    let output_origin = if reset == Boundary::ZeroGap {
+        0
+    } else if reset == Boundary::CapsChange {
         AU_NS
     } else {
         origin_ns
@@ -245,7 +271,9 @@ fn run_pipeline(
     let mut pcm = Vec::new();
     let mut samples = 0_u64;
     for (pts, duration, bytes) in buffers {
-        if reset == Boundary::Discontinuity && pts.unwrap().nseconds() < origin_ns {
+        if matches!(reset, Boundary::Discontinuity | Boundary::Gap)
+            && pts.unwrap().nseconds() < origin_ns
+        {
             assert_eq!(
                 pts.unwrap().nseconds(),
                 sample_time(old_pcm.len() as u64 / bytes_per_sample)
@@ -271,14 +299,16 @@ fn run_pipeline(
         samples += length;
         pcm.extend(bytes);
     }
-    let expected_count = count + usize::from(reset == Boundary::CapsChange);
+    let expected_count = count
+        + usize::from(reset == Boundary::CapsChange)
+        + 2 * usize::from(reset == Boundary::ZeroGap);
     let mut expected = reference_pcm_from(
         usize::from(reset == Boundary::CapsChange),
         expected_count,
         binaural,
         stream,
     );
-    if reset == Boundary::Discontinuity {
+    if matches!(reset, Boundary::Discontinuity | Boundary::Gap) {
         assert_eq!(old_pcm, reference_pcm_from(0, 2, binaural, stream));
     }
     if let Some(stop) = stop_samples {
@@ -357,4 +387,14 @@ fn annex_j_legacy_core_with_dependent_joc_preserves_pcm_and_pts() {
         // 577 QMF + 10 * 64 Flat7 carrier + 32 linked gain = 1,249 samples at 48 kHz.
         26_020_833,
     );
+}
+
+#[test]
+fn gap_without_discont_drains_before_reanchoring() {
+    check_pipeline(3_000_000_000, 6, Boundary::Gap, None);
+}
+
+#[test]
+fn zero_duration_gap_keeps_contiguous_pcm() {
+    check_pipeline(2 * AU_NS, 4, Boundary::ZeroGap, None);
 }
