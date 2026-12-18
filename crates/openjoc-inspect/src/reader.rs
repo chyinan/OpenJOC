@@ -12,8 +12,27 @@ use std::{
 /// Reads raw compressed frames once, retaining at most a bounded programme candidate.
 /// A failed lookahead does not discard an already complete preceding interval.
 pub fn inspect_reader(reader: impl Read, options: InspectionOptions) -> StreamInspection {
-    let mut source = RawEac3FrameReader::new(reader, 4096);
     let mut accumulator = InspectionAccumulator::new(options);
+    let failure = visit_raw_candidates(reader, |bytes, frames| {
+        accumulator.push(bytes, frames);
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .unwrap_or_else(|never| match never {});
+    match failure {
+        Some((error, true)) => accumulator.incomplete_candidate_tail(error),
+        Some((error, false)) => accumulator.framing_failure(error),
+        None => {}
+    }
+    accumulator.finish()
+}
+
+// Both offline consumers share the same bounded framing, lookahead and EOF contract.
+// Return the framing error separately from callback failures (e.g. an unwritable sink).
+pub(crate) fn visit_raw_candidates<E>(
+    reader: impl Read,
+    mut push: impl FnMut(&[u8], &[SyncframeIndexEntry]) -> Result<(), E>,
+) -> Result<Option<(String, bool)>, E> {
+    let mut source = RawEac3FrameReader::new(reader, 4096);
     let mut bytes = Vec::new();
     let mut frames = Vec::new();
     let mut blocks = 0_u16;
@@ -23,23 +42,23 @@ pub fn inspect_reader(reader: impl Read, options: InspectionOptions) -> StreamIn
                 let header = match openjoc_container::raw_frame_header(&frame) {
                     Ok(header) => header,
                     Err(error) => {
-                        accumulator.framing_failure(error.to_string());
-                        break;
+                        return Ok(Some((error.to_string(), false)));
                     }
                 };
                 let independent =
                     header.stream_type != StreamType::Dependent && header.substream_id == 0;
                 if independent && !frames.is_empty() && blocks >= 6 {
-                    accumulator.push(&bytes, &frames);
+                    push(&bytes, &frames)?;
                     bytes.clear();
                     frames.clear();
                     blocks = 0;
                 }
                 if frames.len() >= 72 || bytes.len() + frame.len() > 72 * 4096 {
-                    accumulator.push(&bytes, &frames);
-                    accumulator
-                        .framing_failure("Programme candidate exceeds supported AU bound".into());
-                    break;
+                    push(&bytes, &frames)?;
+                    return Ok(Some((
+                        "Programme candidate exceeds supported AU bound".into(),
+                        false,
+                    )));
                 }
                 frames.push(SyncframeIndexEntry {
                     offset: bytes.len(),
@@ -52,24 +71,18 @@ pub fn inspect_reader(reader: impl Read, options: InspectionOptions) -> StreamIn
             }
             Ok(None) => {
                 if !frames.is_empty() {
-                    accumulator.push(&bytes, &frames);
+                    push(&bytes, &frames)?;
                 }
-                break;
+                return Ok(None);
             }
             Err(error) => {
                 if !frames.is_empty() {
-                    accumulator.push(&bytes, &frames);
+                    push(&bytes, &frames)?;
                 }
-                if !frames.is_empty() && blocks < 6 {
-                    accumulator.incomplete_candidate_tail(error.to_string());
-                } else {
-                    accumulator.framing_failure(error.to_string());
-                }
-                break;
+                return Ok(Some((error.to_string(), !frames.is_empty() && blocks < 6)));
             }
         }
     }
-    accumulator.finish()
 }
 
 /// Inspects raw EC3 or the existing lazy ISO BMFF demux reader.

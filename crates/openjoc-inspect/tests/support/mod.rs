@@ -92,12 +92,23 @@ pub fn joc_emdf_for_profile(oamd: &[u8], joc: &[u8], vendor_compat: bool) -> Vec
 }
 
 pub fn emdf_payloads(payloads: &[(u64, &[u8])], vendor_compat: bool) -> Vec<u8> {
+    emdf_payloads_with_offset(payloads, vendor_compat, None)
+}
+
+pub fn emdf_payloads_with_offset(
+    payloads: &[(u64, &[u8])],
+    vendor_compat: bool,
+    offset: Option<u16>,
+) -> Vec<u8> {
     let mut container = Bits::default();
     container.push(0, 2);
     container.push(0, 3);
     for &(id, payload) in payloads {
         container.push(id, 5);
-        container.push(0, 1);
+        container.push(u64::from(offset.is_some()), 1);
+        if let Some(value) = offset {
+            container.push(u64::from(value), 11);
+        }
         container.push(0, 1);
         container.push(1, 1);
         container.push(1, 2);
@@ -110,7 +121,9 @@ pub fn emdf_payloads(payloads: &[(u64, &[u8])], vendor_compat: bool) -> Vec<u8> 
         if vendor_compat && id == 11 {
             container.push(0, 1);
         } else {
-            container.push(1, 1);
+            if offset.is_none() {
+                container.push(1, 1);
+            }
             container.push(0, 1);
             container.push(0, 1);
             container.push(0, 5);

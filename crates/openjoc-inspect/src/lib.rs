@@ -7,6 +7,7 @@ mod aggregate;
 mod container_metadata;
 mod live;
 mod model;
+pub mod positions;
 mod reader;
 mod text;
 pub use aggregate::InspectionAccumulator;
