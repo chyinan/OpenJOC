@@ -58,6 +58,7 @@ impl SpeakerRenderer {
     pub(super) fn new_with_linked_gain(
         layout: SpeakerLayout,
         downmix_policy: DownmixPolicy,
+        reference_screen: Option<super::ReferenceScreen>,
         linked_gain_enabled: bool,
         physical_speakers: bool,
     ) -> Self {
@@ -67,6 +68,7 @@ impl SpeakerRenderer {
             std::env::var_os("OPENJOC_POINT_PANNING").as_deref(),
         );
         Self {
+            reference_screen,
             assembler: BridgeControlAssembler::new_with_base_projection(
                 64,
                 dimensions,
@@ -181,7 +183,7 @@ impl SpeakerRenderer {
         let point_start =
             super::decode_timing::start(self.render_timing.enabled && can_start_causal);
         let point_event = if (flat7_rows || can_start_causal) && (use_legacy || !common_binding) {
-            flat7_speaker::point_event(frame)
+            flat7_speaker::point_event(frame, self.reference_screen)
         } else {
             None
         };
@@ -512,14 +514,20 @@ impl SpeakerRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         let assembly_start = super::decode_timing::start(self.render_timing.enabled);
         let (control, first_object_quantum) = match self.panning_policy {
-            SpeakerPanning::Automatic => self.assembler.assemble_automatic_speaker_frame(
-                &calibrated_frame,
-                base_coordinates,
-                object_rows_bound,
-            )?,
+            SpeakerPanning::Automatic => self
+                .assembler
+                .assemble_automatic_speaker_frame_with_reference_screen(
+                    &calibrated_frame,
+                    base_coordinates,
+                    object_rows_bound,
+                    self.reference_screen,
+                )?,
             policy => (
-                self.assembler
-                    .assemble_frame(&calibrated_frame, base_coordinates, None)?,
+                self.assembler.assemble_frame(
+                    &calibrated_frame,
+                    base_coordinates,
+                    self.reference_screen,
+                )?,
                 (policy == SpeakerPanning::Objects).then_some(0),
             ),
         };

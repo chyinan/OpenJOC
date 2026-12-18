@@ -30,6 +30,44 @@ The session is serially accessed. Separate sessions are independent and may
 run concurrently. Immutable configuration is copied into the session; no
 process-global decoder, layout, SOFA object, or error buffer exists.
 
+## Optional reference screen (Rust)
+
+`OpenJocSession::new(config)` does not provide a reference screen. To render
+screen-anchored OAMD positions (ETSI TS 103 420 V1.2.1 §§4.2.1, 4.2.2,
+5.2.1.3), a Rust host can supply its geometry at construction:
+
+```rust
+use openjoc_api::{OpenJocConfig, OpenJocSession, Position3, ReferenceScreen};
+
+let screen = ReferenceScreen {
+    bottom_left: Position3 { x: 0.1, y: 0.0, z: -0.5 },
+    width: 0.8,
+    height: 1.0,
+};
+let session = OpenJocSession::new_with_reference_screen(OpenJocConfig::default(), Some(screen))?;
+# Ok::<(), openjoc_api::OpenJocError>(())
+```
+
+All values are finite, normalized room coordinates, not metres or pixels.
+The x axis runs left to right, y front to back, and z floor (−1) to ceiling (+1).
+`bottom_left` is the bottom-left corner (negative components are allowed);
+width and height are non-negative, including zero. Invalid geometry is
+reported at construction. The host may explicitly choose `(0, 0, -1)` with
+width `1`, height `2`: this neutral mapping preserves the coded coordinates
+mathematically. It is not a screen measurement, an inferred default or a
+guarantee of audible equivalence to a particular renderer.
+
+`None` means geometry was **not supplied**: paths requiring it continue to
+report missing geometry. The session never re-labels a screen anchor as a
+room anchor. With `Some`, scene metadata, speaker projection (including
+static binaural's virtual layout) and opt-in position reporting resolve the
+original OAMD coordinates using the same screen and the encoded screen/depth
+factors. Room anchors, object binding and special room-point presentation
+admission do not change. Geometry is retained across flush, reset and splice.
+Existing specialized constructors (including orientation/pull and external
+HRTF assets), the C ABI and its adapters still use `None`; they have no new
+configuration field.
+
 ## Input contract
 
 `OpenJocPacket` is borrowed for the duration of `push_packet`. `data` must be

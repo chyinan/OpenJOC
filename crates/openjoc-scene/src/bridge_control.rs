@@ -321,7 +321,29 @@ impl BridgeControlAssembler {
         base_coordinates: &[BaseFullBandCoordinate],
         object_rows_bound: bool,
     ) -> Result<(BridgeControlFrame, Option<u64>), BridgeControlAssemblyError> {
-        self.assemble(frame, base_coordinates, None, Some(object_rows_bound))
+        self.assemble_automatic_speaker_frame_with_reference_screen(
+            frame,
+            base_coordinates,
+            object_rows_bound,
+            None,
+        )
+    }
+
+    /// Like [`Self::assemble_automatic_speaker_frame`], with an explicit reference
+    /// screen for converting original screen-anchored metadata to room coordinates.
+    pub fn assemble_automatic_speaker_frame_with_reference_screen(
+        &mut self,
+        frame: &DecodedPayloadFrame,
+        base_coordinates: &[BaseFullBandCoordinate],
+        object_rows_bound: bool,
+        reference_screen: Option<ReferenceScreen>,
+    ) -> Result<(BridgeControlFrame, Option<u64>), BridgeControlAssemblyError> {
+        self.assemble(
+            frame,
+            base_coordinates,
+            reference_screen,
+            Some(object_rows_bound),
+        )
     }
 
     fn assemble(
