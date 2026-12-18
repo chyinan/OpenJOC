@@ -4,6 +4,7 @@ mod banner;
 #[cfg(test)]
 mod comparison;
 mod eac3_decode;
+mod export_positions;
 mod fixture_census;
 mod joc_render;
 mod oamd_forensics;
@@ -63,7 +64,7 @@ use std::{
 };
 use terminal::TerminalCapabilities;
 
-const USAGE: &str = "usage: openjoc --version\n       openjoc inspect FILE [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]\n       openjoc decode FILE -o DIR [--downmix FILE | --internal-base] [--streaming] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--output-format f32|f64]\n       openjoc export-adm INPUT -o OUTPUT.wav|OUTPUT.bw64 [--adm-policy best-effort|strict] [--no-progress] [--overwrite]\n       openjoc validate-adm FILE [--json]\n       openjoc sofa inspect FILE [--json]\n       openjoc render-scene SCENE --binaural-sofa FILE --output DIR --backend direct|partitioned [--partition-size N] [--block-size N] [--json]\n       openjoc render-joc FILE (--layout PRESET | --layout-file CUSTOM.json) --output OUTPUT.wav|OUTPUT.caf [--downmix auto|loro|ltrt] [--dialnorm default|digital|analog] [--normalize-peak TARGET_DBFS] [--binaural-sofa HRTF.sofa --backend direct|partitioned --partition-size N --lfe-policy exclude|equal-power-dual-mono] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--output-format f32|f64] [--diagnostic-contribution full|base-only|reconstruction-only] [--no-progress] [--performance-report FILE.json] [--overwrite]\n       openjoc diagnose-tools FILE --vector-id ID --json OUTPUT\n       openjoc census [MANIFEST] -o DIR\n       openjoc diagnose-oamd FILE [-o DIR] [--access-unit N | --au START..END | --all-access-units] [--trim-config-count N] [--diff-payload-11] [--warp-hypotheses] [--adm-reference PATH] [--json PATH] [--force]\n       openjoc decode-payload --downmix FILE --joc FILE --oamd FILE -o DIR [--validation-profile auto|etsi-strict|observed-vendor-compat] [--output-format f32|f64] [--trim-config-count N] [--screen-origin-x X --screen-origin-y Y --screen-origin-z Z --screen-width W --screen-height H]";
+const USAGE: &str = "usage: openjoc --version\n       openjoc inspect FILE [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]\n       openjoc decode FILE -o DIR [--downmix FILE | --internal-base] [--streaming] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--output-format f32|f64]\n       openjoc export-positions INPUT.ec3 -o FILE [--format jsonl|csv] [--overwrite]\n       openjoc export-adm INPUT -o OUTPUT.wav|OUTPUT.bw64 [--adm-policy best-effort|strict] [--no-progress] [--overwrite]\n       openjoc validate-adm FILE [--json]\n       openjoc sofa inspect FILE [--json]\n       openjoc render-scene SCENE --binaural-sofa FILE --output DIR --backend direct|partitioned [--partition-size N] [--block-size N] [--json]\n       openjoc render-joc FILE (--layout PRESET | --layout-file CUSTOM.json) --output OUTPUT.wav|OUTPUT.caf [--downmix auto|loro|ltrt] [--dialnorm default|digital|analog] [--normalize-peak TARGET_DBFS] [--binaural-sofa HRTF.sofa --backend direct|partitioned --partition-size N --lfe-policy exclude|equal-power-dual-mono] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--output-format f32|f64] [--diagnostic-contribution full|base-only|reconstruction-only] [--no-progress] [--performance-report FILE.json] [--overwrite]\n       openjoc diagnose-tools FILE --vector-id ID --json OUTPUT\n       openjoc census [MANIFEST] -o DIR\n       openjoc diagnose-oamd FILE [-o DIR] [--access-unit N | --au START..END | --all-access-units] [--trim-config-count N] [--diff-payload-11] [--warp-hypotheses] [--adm-reference PATH] [--json PATH] [--force]\n       openjoc decode-payload --downmix FILE --joc FILE --oamd FILE -o DIR [--validation-profile auto|etsi-strict|observed-vendor-compat] [--output-format f32|f64] [--trim-config-count N] [--screen-origin-x X --screen-origin-y Y --screen-origin-z Z --screen-width W --screen-height H]";
 
 // Capture diagnostics are deliberately bounded. Full sample arrays belong in
 // the explicit row WAV artifacts; per-frame Debug output must never duplicate
@@ -161,6 +162,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         {
             print_command_help(command)
         }
+        Some("export-positions") => export_positions::run(&arguments[1..]),
         Some("inspect") => stream_inspect::run(&arguments[1..]),
         Some("export-adm") => export_adm(&arguments[1..], terminal),
         Some("validate-adm") => validate_adm(&arguments[1..]),
@@ -212,6 +214,7 @@ fn append_home(output: &mut String, color: bool) -> Result<(), std::fmt::Error> 
     output.push_str(concat!(
         "    openjoc inspect <FILE> [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]\n",
         "    openjoc decode <FILE> -o <DIR> [--validation-profile <PROFILE>] [--internal-base] [--streaming]\n",
+        "    openjoc export-positions <INPUT.ec3> -o <FILE> [--format jsonl|csv] [--overwrite]\n",
         "    openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict]\n",
         "    openjoc validate-adm <FILE> [--json]\n",
         "    openjoc self-test [--fixture <JOC.ec3>]\n",
@@ -236,6 +239,7 @@ fn append_help(output: &mut String, color: bool) -> Result<(), std::fmt::Error> 
     output.push_str(concat!(
         "    openjoc inspect <FILE> [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]\n",
         "    openjoc decode <FILE> -o <DIR> [--downmix <FILE> | --internal-base] [--streaming]\n",
+        "    openjoc export-positions <INPUT.ec3> -o <FILE> [--format jsonl|csv] [--overwrite]\n",
         "    openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--overwrite]\n",
         "    openjoc validate-adm <FILE> [--json]\n",
         "    openjoc self-test [--fixture <JOC.ec3>]\n",
@@ -266,6 +270,7 @@ fn append_help(output: &mut String, color: bool) -> Result<(), std::fmt::Error> 
     output.push_str(concat!(
         "  inspect         Inspect E-AC-3 access units and JOC metadata\n",
         "  decode          Decode metadata plus diagnostic ReconstructionBasis rows\n",
+        "  export-positions Export timed OAMD slot updates without decoding audio\n",
         "  export-adm      Export reconstructed interoperable ADM BWF; it is not the original ADM master\n",
         "  validate-adm    Validate supported RIFF/RF64 ADM BWF structure and relationships\n",
         "  self-test       Run a bounded installation/fixture health report\n",
@@ -316,6 +321,9 @@ fn append_help(output: &mut String, color: bool) -> Result<(), std::fmt::Error> 
 
 fn print_command_help(command: &str) -> Result<(), Box<dyn Error>> {
     let help = match command {
+        "export-positions" => {
+            "usage: openjoc export-positions INPUT.ec3 -o FILE [--format jsonl|csv] [--overwrite]\n\nStreams source-sample timed OAMD updates from raw E-AC-3; default: JSON Lines, schema 1.\n"
+        }
         "inspect" => concat!(
             "usage: openjoc inspect <FILE> [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]\n\n",
             "Inspects raw EC3 or a seekable ordinary MP4/M4A E-AC-3 track. Reports both\n",
@@ -480,8 +488,8 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
     {
         fs::create_dir_all(parent)?;
     }
-    let output_stage = unique_adm_sibling(&output, "partial")?;
-    let report_stage = unique_adm_sibling(&report_path, "partial")?;
+    let output_stage = unique_output_sibling(&output, "partial")?;
+    let report_stage = unique_output_sibling(&report_path, "partial")?;
     let progress_enabled = terminal.progress_is_tty() && !no_progress;
     let result = (|| -> Result<_, Box<dyn Error>> {
         let scene = if input.is_dir() {
@@ -700,12 +708,14 @@ fn stream_compressed_adm(
     Ok((report, stats))
 }
 
-fn unique_adm_sibling(path: &Path, role: &str) -> Result<PathBuf, Box<dyn Error>> {
+fn unique_output_sibling(path: &Path, role: &str) -> Result<PathBuf, Box<dyn Error>> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "ADM path has no filename"))?;
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "output path has no filename")
+        })?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| io::Error::other("system clock is before UNIX epoch"))?
@@ -722,7 +732,7 @@ fn unique_adm_sibling(path: &Path, role: &str) -> Result<PathBuf, Box<dyn Error>
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "could not allocate unique ADM staging path",
+        "could not allocate unique output staging path",
     )
     .into())
 }
@@ -738,9 +748,9 @@ fn commit_adm_pair(
         // Never replace a destination created after preflight. Hard links make
         // individual files visible atomically where supported; the portable
         // create-new/copy fallback can expose a partial file while copying.
-        publish_adm_no_replace(staged_output, output, |from, to| fs::hard_link(from, to))?;
+        publish_no_replace(staged_output, output, |from, to| fs::hard_link(from, to))?;
         if let Err(error) =
-            publish_adm_no_replace(staged_report, report, |from, to| fs::hard_link(from, to))
+            publish_no_replace(staged_report, report, |from, to| fs::hard_link(from, to))
         {
             let _ = fs::remove_file(output);
             return Err(error.into());
@@ -751,11 +761,11 @@ fn commit_adm_pair(
     }
     let output_backup = output
         .exists()
-        .then(|| unique_adm_sibling(output, "backup"))
+        .then(|| unique_output_sibling(output, "backup"))
         .transpose()?;
     let report_backup = report
         .exists()
-        .then(|| unique_adm_sibling(report, "backup"))
+        .then(|| unique_output_sibling(report, "backup"))
         .transpose()?;
     if let Some(backup) = &output_backup {
         fs::rename(output, backup)?;
@@ -796,7 +806,7 @@ fn commit_adm_pair(
     Ok(())
 }
 
-fn publish_adm_no_replace(
+fn publish_no_replace(
     staged: &Path,
     destination: &Path,
     link: impl FnOnce(&Path, &Path) -> io::Result<()>,
@@ -6099,10 +6109,10 @@ mod adm_transaction_tests {
                 "no hard links",
             ))
         };
-        super::publish_adm_no_replace(&staged, &output, unsupported).unwrap();
+        super::publish_no_replace(&staged, &output, unsupported).unwrap();
         assert_eq!(fs::read(&output).unwrap(), bytes);
         fs::write(&staged, b"replacement").unwrap();
-        let error = super::publish_adm_no_replace(&staged, &output, unsupported).unwrap_err();
+        let error = super::publish_no_replace(&staged, &output, unsupported).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&output).unwrap(), bytes);
         assert_eq!(fs::read(&staged).unwrap(), b"replacement");
@@ -6122,10 +6132,10 @@ mod adm_transaction_tests {
                 "no hard links",
             ))
         };
-        assert!(super::publish_adm_no_replace(&staged, &output, unsupported).is_err());
+        assert!(super::publish_no_replace(&staged, &output, unsupported).is_err());
         assert!(!output.exists());
         fs::write(&output, b"existing output").unwrap();
-        assert!(super::publish_adm_no_replace(&staged, &output, unsupported).is_err());
+        assert!(super::publish_no_replace(&staged, &output, unsupported).is_err());
         assert_eq!(fs::read(&output).unwrap(), b"existing output");
         fs::remove_dir_all(root).unwrap();
     }

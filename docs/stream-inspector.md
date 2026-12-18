@@ -110,6 +110,83 @@ The inspector compares resolved OAMD activity, gain/priority, position, size, di
 
 These slots are not recovered original authored identities and are not automatically bindings to JOC reconstruction rows. The inspector does not recover original ADM, source stems, original automation, or proprietary encoder state. Opaque vendor trim remains explicitly unresolved.
 
+## Streaming object positions
+
+For a viewer, use the independent event export instead of collecting inspect statistics or decoding audio:
+
+```sh
+openjoc export-positions movie.ec3 -o positions.jsonl
+openjoc export-positions movie.ec3 -o positions.csv --format csv
+```
+
+This reads a **raw E-AC-3 elementary stream**, not a movie container. JSON Lines
+is the default (`--format jsonl`); CSV has the same flat fields, a header, and
+one row per update. The destination is staged while reading and published only
+after successful export. Existing files require `--overwrite`. Diagnostics
+go to stderr. A complete stream with no object updates yields an empty JSONL
+file or a header-only CSV.
+
+**Schema 1.** Each UTF-8 JSON line is a self-contained object. For example, the
+first update in the project's synthetic `joc.lifecycle.ec3` fixture is:
+
+```json
+{"schema_version":1,"au_index":0,"source_order":0,"sample":0,"sample_rate_hz":48000,"ramp_duration_samples":0,"object_index":0,"topology_epoch":0,"object_kind":"dynamic","anchor_label":null,"active":true,"coordinate_space":"oamd_room","x":0.24193548387096775,"y":0.06451612903225806,"z":-1.0,"gain_state":"db","gain_db":0,"width":0.0,"depth":0.0,"height":0.0,"screen_anchor":false,"screen_factor":null,"depth_factor":null,"distance_kind":"inside_room","distance_factor":null}
+```
+
+- `au_index` (zero-based) identifies the source access unit carrying the
+  update, even when its start sample falls in a later AU. `sample` is counted
+  from the first raw-track sample: carrying syncframe start + EMDF sample
+  offset (if present) + OAMD block start. All source AUs advance the clock,
+  not only AUs with metadata. No QMF or render delay is added.
+  `sample / sample_rate_hz` gives track-relative seconds; the caller must
+  account for the MKV or other container's start offset to synchronize video.
+  `ramp_duration_samples` is the transition length from the update start to
+  the target value. For example, at 48 kHz a row at sample 4800 with a 480-sample
+  ramp starts at 100 ms and reaches the row's target at 110 ms unless another
+  update interrupts it. The exporter does not interpolate. See [TS 103 420
+  §5.3.2](https://www.etsi.org/deliver/etsi_ts/103400_103499/103420/01.02.01_60/ts_103420v010201p.pdf)
+  and TS 102 366 §§H.2.2.3.1–2 for the carrier-relative time origin.
+- Rows sort by `(sample, source_order)`. `source_order` is a zero-based
+  encounter number: syncframes, audio-block skip fields, frame-end auxiliary
+  data, payloads, object elements, slots and blocks, in that order. Coincident
+  updates for one slot are **not** collapsed. Even a repeated property value
+  is exported. EOF flushes all pending events, including those scheduled
+  after the last audio sample.
+- `object_index` is a zero-based **OAMD slot**, not an ADM authoring ID or a
+  JOC reconstruction row. `topology_epoch` starts at zero and changes when
+  the ordered slot/anchor assignments change; do not interpolate a slot
+  across epochs. A sample-rate change or invalid AU boundary is an error,
+  not silent resynchronization. This version accepts OAMD from programme 0;
+  it rejects additional independent programmes' OAMD rather than mixing slots.
+- `object_kind` is `dynamic`, `bed`, `lfe`, or `isf`. Static anchors have a
+  speaker label (such as `RcLfe`) or a one-based ISF ring label (such as
+  `Middle:1`); free objects have no `anchor_label`. `active: false` is itself
+  an event. Inactive slots and fixed anchors have no fabricated XYZ or size.
+- Active dynamic `x,y,z` are resolved **native OAMD** coordinates (unitless,
+  X/Y in [0,1], signed Z as decoded, including available extended precision); `coordinate_space` is `oamd_screen` or
+  `oamd_room`. These are not projected room Cartesian coordinates.
+  `screen_anchor`, `screen_factor`, `depth_factor`, `distance_kind`
+  (`inside_room`, `finite`, `infinity`) and `distance_factor` describe how
+  to interpret them. Screen factors are supplied for screen-relative objects;
+  a numeric distance factor accompanies only finite outside-room distances.
+  No reference geometry is invented or required. `width,depth,height` are
+  the decoded normalized object extents in [0,1].
+- `gain_state: "db"` carries numeric `gain_db`, including real 0 dB.
+  `"mute"` means negative infinity, not 0 dB. `"unknown"` means no active
+  gain was supplied. Unavailable values are JSON null / empty CSV cells; no
+  non-finite JSON numbers are emitted.
+
+The parser handles absolute/differential positions, reuse and recognized
+extended precision. Unknown/opaque elements are not reconstructed. The
+exporter reports incomplete skip-field inspection or opaque metadata on
+stderr; a lack of rows in those cases does not prove there were no updates.
+A framing/recognized metadata error or write failure aborts the file export.
+Input buffering is capped at one 72-syncframe programme candidate (each
+frame at most 4096 bytes) plus lookahead. Only payload-local properties and
+short, syntax-bounded future updates are retained, not a whole-film scene.
+No PCM synthesis, QMF object reconstruction, speaker or HRTF rendering is
+run. Existing diagnostic capture limits and playback defaults are unchanged.
+
 ## JSON contract and Rust API
 
 `schema_version` is integer **1**. Required top-level objects are `input`, `container`, `eac3`, `joc`, `carriage`, `emdf`, `scene`, `validation`, and `diagnostics`; `access_units` is always an array, empty unless requested. The [JSON Schema](stream-inspector.schema.json) covers the stable required surface and permits additive fields.

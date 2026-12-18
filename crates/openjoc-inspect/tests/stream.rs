@@ -576,3 +576,6 @@ fn synthetic_sparse_stream_decodes_to_the_expected_band_gains() {
         }
     }
 }
+
+#[path = "support/positions.rs"]
+mod positions;
