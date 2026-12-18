@@ -48,6 +48,7 @@ use openjoc_sofa::{
     parse_simple_free_field_hrir, resample_loaded_hrir_bank, resolve_hrir, resolve_hrir_f32,
 };
 
+pub use openjoc_oamd::{Position3, ReferenceScreen};
 pub use openjoc_sofa::{BuiltinHrtf, SofaLoadLimits};
 use sha2::{Digest, Sha256};
 use std::{collections::VecDeque, fmt, fmt::Write as _, time::Duration};
@@ -925,10 +926,13 @@ impl OpenJocSession {
     }
 }
 
-fn new_payload_decoder(config: &OpenJocConfig) -> PayloadDecoder {
+fn new_payload_decoder(
+    config: &OpenJocConfig,
+    reference_screen: Option<ReferenceScreen>,
+) -> PayloadDecoder {
     PayloadDecoder::streaming_with_oamd_profile(
         PayloadDecoderConfig {
-            reference_screen: None,
+            reference_screen,
             oamd: config.oamd,
         },
         OamdParseProfile::EtsiStrict,
@@ -1124,6 +1128,7 @@ struct PendingRenderFrame {
 
 #[derive(Debug)]
 struct SpeakerRenderer {
+    reference_screen: Option<ReferenceScreen>,
     frame_bridge: JocSpatialFrameBridge,
     bridge: JocSpatialBridge,
     layout: SpeakerLayout,

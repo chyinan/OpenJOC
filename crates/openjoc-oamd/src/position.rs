@@ -21,6 +21,24 @@ pub struct ReferenceScreen {
     pub height: f64,
 }
 
+impl ReferenceScreen {
+    /// Checks the geometry accepted by clause 5.2.1.3 interpolation.
+    /// Zero width or height is allowed; the corner coordinates may be negative.
+    pub fn validate(self) -> Result<(), OamdError> {
+        let p = self.bottom_left;
+        if [p.x, p.y, p.z, self.width, self.height]
+            .iter()
+            .all(|v| v.is_finite())
+            && self.width >= 0.0
+            && self.height >= 0.0
+        {
+            Ok(())
+        } else {
+            Err(OamdError::InvalidPropertyCode)
+        }
+    }
+}
+
 /// Room distance signalled by clauses 5.6.1.1.15 through 5.6.1.1.17.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Distance {
@@ -192,23 +210,11 @@ pub fn interpolate_screen_position(
     depth_factor: f64,
     screen: ReferenceScreen,
 ) -> Result<Position3, OamdError> {
-    let values = [
-        coded.x,
-        coded.y,
-        coded.z,
-        screen_factor,
-        depth_factor,
-        screen.bottom_left.x,
-        screen.bottom_left.y,
-        screen.bottom_left.z,
-        screen.width,
-        screen.height,
-    ];
+    screen.validate()?;
+    let values = [coded.x, coded.y, coded.z, screen_factor, depth_factor];
     if values.iter().any(|value| !value.is_finite())
         || !(0.0..=1.0).contains(&screen_factor)
         || depth_factor < 0.0
-        || screen.width < 0.0
-        || screen.height < 0.0
     {
         return Err(OamdError::InvalidPropertyCode);
     }

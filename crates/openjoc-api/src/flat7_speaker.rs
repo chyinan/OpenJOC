@@ -59,9 +59,16 @@ impl Flat7Speaker {
 ///
 /// Returns `None` when the access unit does not carry the single point update
 /// per lane that the presentation is defined for.
-pub(super) fn point_event(frame: &DecodedPayloadFrame) -> Option<Flat7PointEvent> {
-    let updates =
-        metadata_updates_for_frame(&frame.oamd, frame.sample_range.start_sample, None).ok()?;
+pub(super) fn point_event(
+    frame: &DecodedPayloadFrame,
+    reference_screen: Option<openjoc_oamd::ReferenceScreen>,
+) -> Option<Flat7PointEvent> {
+    let updates = metadata_updates_for_frame(
+        &frame.oamd,
+        frame.sample_range.start_sample,
+        reference_screen,
+    )
+    .ok()?;
     let (start_sample, positions) = point_positions(&updates)?;
     Some(Flat7PointEvent {
         start_sample,
@@ -95,6 +102,8 @@ fn point_positions(updates: &[MetadataUpdate]) -> Option<(usize, [CartesianPosit
             return None;
         }
         if i != 0 {
+            // This admission contract is for room-anchored point lanes, not
+            // general screen anchors (even when their geometry is known).
             let Position::Room(position) = update.position else {
                 return None;
             };

@@ -47,7 +47,7 @@ fn decoded_object_fixture(bytes: &[u8]) -> (DecodedPayloadFrame, DecodedJocAcces
 
 fn stereo_speaker_fixture() -> SpeakerRenderer {
     let layout = SpeakerLayout::from_preset(SpeakerLayoutPreset::for_name("2.0").unwrap());
-    SpeakerRenderer::new_with_linked_gain(layout, DownmixPolicy::Auto, false, true)
+    SpeakerRenderer::new_with_linked_gain(layout, DownmixPolicy::Auto, None, false, true)
 }
 
 fn base_stereo_reference(source: &DecodedAccessUnitPcm) -> Vec<Vec<f64>> {
@@ -126,6 +126,7 @@ fn default_speakers_route_positioned_rows_to_wide_and_height_channels() {
     let mut renderer = SpeakerRenderer::new_with_linked_gain(
         SpeakerLayout::from_preset(preset),
         DownmixPolicy::Auto,
+        None,
         false,
         true,
     );
@@ -178,7 +179,7 @@ fn dependent_lfe_fixture(bytes: &[u8]) -> (DecodedPayloadFrame, DecodedJocAccess
         updates[0].active = true;
         updates[0].basic.gain = openjoc_oamd::Gain::Decibels(0);
     }
-    assert!(flat7_speaker::point_event(&frame).is_some());
+    assert!(flat7_speaker::point_event(&frame, None).is_some());
     (frame, planes)
 }
 
@@ -263,10 +264,18 @@ fn dependent_lfe_uses_decoded_channels_once_without_unbound_rows_or_object_ramps
             element.timing.sample_offset = start % 32;
             element.timing.blocks[0].start_sample = start;
             element.timing.blocks[0].ramp_duration = ramp;
-            assert_eq!(flat7_speaker::point_event(&frame).is_some(), ramp == 1536);
+            assert_eq!(
+                flat7_speaker::point_event(&frame, None).is_some(),
+                ramp == 1536
+            );
             let layout = SpeakerLayout::preset("7.1.4").unwrap();
-            let mut renderer =
-                SpeakerRenderer::new_with_linked_gain(layout, DownmixPolicy::Auto, false, true);
+            let mut renderer = SpeakerRenderer::new_with_linked_gain(
+                layout,
+                DownmixPolicy::Auto,
+                None,
+                false,
+                true,
+            );
             let channels = render_object_fixture(&mut renderer, &frame, &planes).unwrap();
             assert_eq!(channels, expected);
             assert!(!renderer.render_decoded_objects);
@@ -428,6 +437,78 @@ fn default_stereo_keeps_object_positions_across_access_units_and_drains_the_last
     renderer.reset();
     let channels = render_object_fixture(&mut renderer, &frame, &planes).unwrap();
     assert_eq!(channels, expected_base);
+}
+
+#[test]
+fn screen_point_pcm_matches_its_room_equivalent_through_sparse_updates() {
+    let (frame, planes) = decoded_object_fixture(PHASE_OBJECT_FIXTURE);
+    let geometry = ReferenceScreen {
+        bottom_left: Position3 {
+            x: -0.25,
+            y: 0.125,
+            z: -0.75,
+        },
+        width: 0.5,
+        height: 1.0,
+    };
+    for policy in [
+        speaker::SpeakerPanning::Automatic,
+        speaker::SpeakerPanning::Objects,
+    ] {
+        let render = |screen: bool, x: f64, z: f64| {
+            let mut renderer = stereo_speaker_fixture();
+            renderer.panning_policy = policy;
+            renderer.reference_screen = screen.then_some(geometry);
+            let latency = openjoc_joc::QMF_ROUNDTRIP_LATENCY_SAMPLES;
+            let samples = u64::from(planes.joc_input_pcm.samples);
+            let mut blocks = Vec::new();
+            for index in 0..3 {
+                let mut next = frame.clone();
+                next.frame_index = index;
+                next.sample_range.start_sample = index * samples;
+                next.sample_range.end_sample = (index + 1) * samples;
+                next.decoded.state_reset = index == 0;
+                if index == 1 {
+                    next.oamd.elements.clear();
+                } else {
+                    activate_object(&mut next, 0, x, 0.5, z);
+                    let OamdElement::Objects(objects) = &mut next.oamd.elements[0].element else {
+                        unreachable!()
+                    };
+                    let info = &mut objects.objects[1][0].render;
+                    info.screen_anchor = screen;
+                    info.screen_factor = 0.5;
+                    info.depth_factor = 2.0;
+                }
+                next.decoded.reconstruction_basis.rows[0][256 + latency] = 0.25;
+                blocks.extend(renderer.render_frame_aligned(&next, &planes, None).unwrap());
+            }
+            blocks.extend(
+                renderer
+                    .finish_with_reconstruction_tail(&ReconstructionBasis {
+                        rows: vec![
+                            vec![0.0; latency];
+                            frame.decoded.reconstruction_basis.rows.len()
+                        ],
+                    })
+                    .unwrap(),
+            );
+            assert_eq!(blocks.len(), 3);
+            assert!(
+                blocks
+                    .iter()
+                    .all(|block| block.channels.iter().any(|c| c[256].abs() > 0.01))
+            );
+            blocks
+                .into_iter()
+                .flat_map(|b| b.channels.into_iter().flatten().map(f64::to_bits))
+                .collect::<Vec<_>>()
+        };
+        // coded (.5,.5,0) -> full geometry (0,.5,-.25), blend weight (.5)^2*.5.
+        let actual = render(true, 0.5, 0.0);
+        assert_eq!(actual, render(false, 0.0625, -0.21875));
+        assert_ne!(actual, render(false, 0.5, 0.0));
+    }
 }
 
 #[test]
