@@ -681,6 +681,49 @@ fn decoded_objects_admit_the_complete_flat7_point_presentation_without_a_common_
     ));
 }
 
+#[test]
+fn legacy_flat7_height_target_uses_spatial_rendering() {
+    let (frame, planes) = decoded_object_fixture(include_bytes!(
+        "../tests/fixtures/admission/legacy-flat7x.ec3"
+    ));
+    for (position, target) in [
+        ((0.0, 0.0), "TFL"),
+        ((1.0, 0.0), "TFR"),
+        ((0.0, 1.0), "TBL"),
+        ((1.0, 1.0), "TBR"),
+    ] {
+        let mut frame = frame.clone();
+        frame.decoded_joc_binding = None;
+        let OamdElement::Objects(element) = &mut frame.oamd.elements[0].element else {
+            panic!("expected Flat7 object metadata");
+        };
+        element.timing.blocks[0].ramp_duration = 1536;
+        for updates in &mut element.objects {
+            updates[0].active = true;
+            updates[0].basic.gain = openjoc_oamd::Gain::Decibels(0);
+        }
+        activate_object(&mut frame, 0, position.0, position.1, 1.0);
+        frame.decoded.reconstruction_basis.rows[0].fill(0.25);
+
+        let layout = SpeakerLayout::from_preset(SpeakerLayoutPreset::for_name("7.1.4").unwrap());
+        let target_index = layout
+            .spatial()
+            .channels()
+            .iter()
+            .position(|channel| channel.identity == target)
+            .unwrap();
+        let mut renderer =
+            SpeakerRenderer::new_with_linked_gain(layout, DownmixPolicy::Auto, None, false, true);
+        renderer.panning_policy = speaker::SpeakerPanning::Legacy;
+        let channels = render_object_fixture(&mut renderer, &frame, &planes).unwrap();
+        let peak = channels[target_index]
+            .iter()
+            .map(|sample| sample.abs())
+            .fold(0.0, f64::max);
+        assert!(peak > 0.0, "{target} must not be unconditionally silent");
+    }
+}
+
 fn binaural_probe_frame(channels: usize, count: usize, start: u64) -> RenderedBlock {
     RenderedBlock {
         sample_rate: 48_000,

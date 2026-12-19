@@ -50,7 +50,7 @@ Set `OPENJOC_POINT_PANNING` before starting the render to override the default.
 | Value | Physical speaker behavior |
 | --- | --- |
 | `objects` | Require a supported binding to OAMD positions. The render reports the frame index if the binding is unavailable. |
-| `legacy` | Use the previous speaker renderer, including the Flat7 bed-plane presentation where supported. |
+| `legacy` | Use the previous speaker renderer, including the Flat7 bed-plane presentation where supported. Standard 5.1.x, 7.1.x, and 9.1.x height layouts use the spatial projector, not the bed-only Flat7 plan. |
 | `phase` | Select the fitted Flat7 phase matrix for supported phase-signaled streams. |
 
 The current presets are:

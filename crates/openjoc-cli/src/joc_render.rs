@@ -775,8 +775,8 @@ struct PendingRenderFrame {
 ///
 /// The point renderer accumulates FL, FR, FC, LFE, Ls, Rs, Lb, Rb
 /// (see `openjoc_render::FLAT7_POINT_CHANNEL_IDENTITIES`). The selected
-/// layout decides where its side and rear rows sit, and upper-layer speakers
-/// stay silent because the point presentation has no upper-layer component.
+/// layout decides where its side and rear rows sit. Height layouts keep the
+/// general spatial renderer so a later height update can use those speakers.
 struct Flat7PointPlan {
     order: Vec<Option<usize>>,
     rows: openjoc_render::Flat7PointRows,
@@ -792,7 +792,7 @@ fn flat7_point_plan(layout: &SpeakerLayout) -> Option<Flat7PointPlan> {
                 return None;
             }
             order.push(Some(index));
-        } else if openjoc_render::flat7_point_leaves_silent(&channel.identity) {
+        } else if matches!(channel.identity.as_str(), "Lw" | "Rw") {
             order.push(None);
         } else {
             return None;
@@ -3150,6 +3150,16 @@ mod tests {
         path::Path,
         time::{Instant, SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn diagnostic_flat7_point_plan_cannot_claim_height_outputs() {
+        let layout =
+            |name| super::SpeakerLayout::from_preset(SpeakerLayoutPreset::for_name(name).unwrap());
+        assert!(super::flat7_point_plan(&layout("7.1")).is_some());
+        for name in ["5.1.4", "7.1.4", "9.1.6"] {
+            assert!(super::flat7_point_plan(&layout(name)).is_none(), "{name}");
+        }
+    }
 
     fn caf_channel_descriptions(bytes: &[u8]) -> Vec<(u32, u32, [f32; 3])> {
         let mut position = 8;

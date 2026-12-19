@@ -6,7 +6,6 @@ use openjoc_joc::FLAT7_QMF_LATENCY_SAMPLES;
 use openjoc_render::{
     CartesianPosition, FLAT7_POINT_CHANNEL_IDENTITIES, Flat7PointEvent, Flat7PointPanning,
     Flat7PointRenderer, Flat7PointRows, SampleDelay, flat7_point_channel_index,
-    flat7_point_leaves_silent,
 };
 #[cfg(test)]
 use openjoc_scene::SpeakerLayoutPreset;
@@ -315,7 +314,9 @@ pub(super) fn point_layout(layout: &SpeakerLayout) -> Option<PointLayout> {
                 return None;
             }
             order.push(Some(index));
-        } else if flat7_point_leaves_silent(&channel.identity) {
+        } else if matches!(channel.identity.as_str(), "Lw" | "Rw") {
+            // Preserve the ground-only wide passthrough; height layouts must
+            // use the spatial projector, even when the first update is on the floor.
             order.push(None);
         } else {
             return None;
@@ -512,35 +513,18 @@ mod tests {
                 rows: Flat7PointRows::FullBed,
             }
         );
-        assert_eq!(
-            point_layout(&layout("7.1.4")).unwrap().order,
-            vec![
-                Some(0),
-                Some(1),
-                Some(2),
-                Some(3),
-                Some(6),
-                Some(7),
-                Some(4),
-                Some(5),
-                None,
-                None,
-                None,
-                None
-            ]
-        );
-        for name in ["7.1.2", "7.1.6", "9.1", "9.1.2", "9.1.4", "9.1.6"] {
-            let plan = point_layout(&layout(name)).expect("superset layout is admitted");
-            assert_eq!(plan.rows, Flat7PointRows::FullBed, "{name}");
-            assert_eq!(
-                plan.order.iter().filter(|slot| slot.is_some()).count(),
-                8,
-                "{name} must map exactly the eight bed identities"
-            );
-            assert!(
-                plan.order[8..].iter().all(Option::is_none),
-                "{name} extras must stay silent"
-            );
+        let wide = point_layout(&layout("9.1")).unwrap();
+        assert_eq!(wide.rows, Flat7PointRows::FullBed);
+        assert_eq!(wide.order.len(), 10);
+        assert!(wide.order[8..].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn height_extensions_do_not_use_the_bed_point_plan() {
+        for name in [
+            "5.1.2", "5.1.4", "7.1.2", "7.1.4", "7.1.6", "9.1.2", "9.1.4", "9.1.6",
+        ] {
+            assert_eq!(point_layout(&layout(name)), None, "{name}");
         }
     }
 
@@ -564,20 +548,12 @@ mod tests {
     fn reduced_beds_fold_the_rear_row_into_the_side_pair() {
         // OpenJOC keeps object rendering for reduced beds; the rear row folds
         // into the side pair instead of a core passthrough.
-        for (name, channels) in [("5.1", 6), ("5.1.2", 8), ("5.1.4", 10)] {
-            let plan = point_layout(&layout(name)).expect("reduced bed is admitted");
-            assert_eq!(plan.rows, Flat7PointRows::WithoutRearRow, "{name}");
-            assert_eq!(plan.order.len(), channels, "{name}");
-            assert_eq!(
-                &plan.order[..6],
-                &[Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)],
-                "{name} keeps the front row and side pair"
-            );
-            assert!(
-                plan.order[6..].iter().all(Option::is_none),
-                "{name} leftovers stay silent"
-            );
-        }
+        let plan = point_layout(&layout("5.1")).unwrap();
+        assert_eq!(plan.rows, Flat7PointRows::WithoutRearRow);
+        assert_eq!(
+            plan.order,
+            vec![Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)]
+        );
     }
 
     #[test]
