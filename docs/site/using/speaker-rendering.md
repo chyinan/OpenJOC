@@ -45,6 +45,14 @@ full-band row is mixed once. LFE follows its own route. The render summary
 identifies the panning used for the last rendered frame. Peak normalization
 and performance reporting use the same native speaker session.
 
+On standard 5.1.x, 7.1.x and 9.1.x height presets, automatic panning also
+recognizes a narrow 48 kHz, 5.X + Phase (index 3) point presentation: an
+independent LFE and fifteen active full-band room points updated together
+at the AU boundary with the supported 1,536-sample ramp. The projected rows
+carry the full-band sound; the decoder does not add the same downmix again.
+A matching AU without new object updates retains that presentation. This
+does not change forced modes, custom layouts, 22.2 or semantic object IDs.
+
 Set `OPENJOC_POINT_PANNING` before starting the render to override the default.
 
 | Value | Physical speaker behavior |

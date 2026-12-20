@@ -164,13 +164,10 @@ fn default_speakers_route_positioned_rows_to_wide_and_height_channels() {
     }
 }
 
-// Model an assembled LFE absent from I0 at the decoded-plane boundary.
-// Keep all fifteen point updates active to exercise causal admission.
-fn dependent_lfe_fixture(bytes: &[u8]) -> (DecodedPayloadFrame, DecodedJocAccessUnitPcm) {
-    let (mut frame, mut planes) = decoded_object_fixture(bytes);
+// Fully populated carrier-local point updates, independent of semantic binding.
+fn unbound_point_fixture(bytes: &[u8]) -> (DecodedPayloadFrame, DecodedJocAccessUnitPcm) {
+    let (mut frame, planes) = decoded_object_fixture(bytes);
     frame.decoded_joc_binding = None;
-    planes.compatibility_pcm.lfe = None;
-    planes.compatibility_pcm.lfe_location = None;
     let OamdElement::Objects(element) = &mut frame.oamd.elements[0].element else {
         panic!("expected point updates");
     };
@@ -180,6 +177,14 @@ fn dependent_lfe_fixture(bytes: &[u8]) -> (DecodedPayloadFrame, DecodedJocAccess
         updates[0].basic.gain = openjoc_oamd::Gain::Decibels(0);
     }
     assert!(flat7_speaker::point_event(&frame, None).is_some());
+    (frame, planes)
+}
+
+// Model an assembled LFE absent from I0 at the decoded-plane boundary.
+fn dependent_lfe_fixture(bytes: &[u8]) -> (DecodedPayloadFrame, DecodedJocAccessUnitPcm) {
+    let (frame, mut planes) = unbound_point_fixture(bytes);
+    planes.compatibility_pcm.lfe = None;
+    planes.compatibility_pcm.lfe_location = None;
     (frame, planes)
 }
 
@@ -679,6 +684,113 @@ fn decoded_objects_admit_the_complete_flat7_point_presentation_without_a_common_
         render_object_stereo(&frame, &planes),
         Err(OpenJocError::Unsupported(_))
     ));
+}
+
+#[test]
+fn automatic_phase_points_do_not_add_the_carrier_to_reconstructed_speakers() {
+    let (mut frame, mut planes) = unbound_point_fixture(PHASE_OBJECT_FIXTURE);
+    activate_object(&mut frame, 0, 0.0, 0.0, 0.0);
+    activate_object(&mut frame, 1, 1.0, 0.0, 1.0);
+    frame.decoded.reconstruction_basis.rows[0].fill(0.125);
+    frame.decoded.reconstruction_basis.rows[1].fill(0.25);
+    planes.joc_input_pcm.lfe.as_mut().unwrap().fill(-0.0625);
+    let render = |frame: &DecodedPayloadFrame, planes: &DecodedJocAccessUnitPcm| {
+        let mut renderer = SpeakerRenderer::new_with_linked_gain(
+            SpeakerLayout::preset("7.1.4").unwrap(),
+            DownmixPolicy::Auto,
+            None,
+            false,
+            true,
+        );
+        renderer.panning_policy = speaker::SpeakerPanning::Automatic;
+        render_object_fixture(&mut renderer, frame, planes).unwrap()
+    };
+    let rows_only = render(&frame, &planes);
+    assert!(rows_only[0].iter().any(|x| *x > 0.0));
+    assert!(rows_only[9].iter().any(|x| *x > 0.0));
+    assert!(rows_only[3].contains(&-0.0625));
+    for channel in &mut planes.joc_input_pcm.channels {
+        channel.fill(0.125);
+    }
+    assert!(
+        render(&frame, &planes) == rows_only,
+        "duplicated full-band carrier"
+    );
+    // An incomplete point presentation has no new admission. Keep its carrier.
+    let OamdElement::Objects(element) = &mut frame.oamd.elements[0].element else {
+        unreachable!()
+    };
+    element.objects[2][0].active = false;
+    let with_carrier = render(&frame, &planes);
+    for channel in &mut planes.joc_input_pcm.channels {
+        channel.fill(0.0);
+    }
+    assert_ne!(render(&frame, &planes)[0], with_carrier[0]);
+}
+
+#[test]
+fn automatic_phase_point_ownership_is_scoped_to_admitted_access_units() {
+    let (prototype, mut planes) = unbound_point_fixture(PHASE_OBJECT_FIXTURE);
+    planes.joc_input_pcm.channels[0].fill(0.125);
+    let mut renderer = SpeakerRenderer::new_with_linked_gain(
+        SpeakerLayout::preset("7.1.4").unwrap(),
+        DownmixPolicy::Auto,
+        None,
+        false,
+        true,
+    );
+    renderer.panning_policy = speaker::SpeakerPanning::Automatic;
+    // Metadata at the start, inherited, explicitly incomplete, then an
+    // unchanged incomplete state. A later first valid point must not lend
+    // ownership to earlier samples of its AU.
+    let mut blocks = Vec::new();
+    for (index, event) in ["full", "hold", "partial", "hold", "delayed", "full", "hold"]
+        .iter()
+        .enumerate()
+    {
+        let mut frame = prototype.clone();
+        frame.frame_index = index as u64;
+        frame.sample_range.start_sample = index as u64 * 1536;
+        frame.sample_range.end_sample = frame.sample_range.start_sample + 1536;
+        frame.decoded.state_reset = index == 0;
+        if *event == "hold" {
+            frame.oamd.elements.clear();
+        } else {
+            let OamdElement::Objects(e) = &mut frame.oamd.elements[0].element else {
+                unreachable!()
+            };
+            if *event == "partial" {
+                e.objects[1][0].active = false;
+            }
+            if *event == "delayed" {
+                e.timing.blocks[0].start_sample = 128;
+            }
+        }
+        blocks.extend(
+            renderer
+                .render_frame_aligned(&frame, &planes, None)
+                .unwrap(),
+        );
+    }
+    let tail = ReconstructionBasis {
+        rows: vec![
+            vec![0.0; renderer.qmf_latency_samples()];
+            prototype.decoded.reconstruction_basis.rows.len()
+        ],
+    };
+    blocks.extend(renderer.finish_with_reconstruction_tail(&tail).unwrap());
+    assert_eq!(blocks.len(), 7);
+    for (block, carrier) in blocks
+        .iter()
+        .zip([false, false, true, true, true, false, false])
+    {
+        assert_eq!(
+            block.channels[0][64] != 0.0,
+            carrier,
+            "sample {}",
+            block.logical_start_sample + 64
+        );
+    }
 }
 
 #[test]
