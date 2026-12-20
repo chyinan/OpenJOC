@@ -39,7 +39,7 @@ impl SpeakerPanning {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ObjectRowBinding {
     Decoded,
-    Flat7Points,
+    CarrierPoints,
 }
 
 /// Copies a decoded plane into a reusable buffer and applies the frame's
@@ -178,19 +178,48 @@ impl SpeakerRenderer {
         let flat7_rows = frame.uses_flat7_qmf()
             && frame.decoded.reconstruction_basis.rows.len() == 15
             && base.lfe.is_some();
+        // On a height target the causal floor renderer cannot own this 5.X +
+        // Phase point presentation. Its rows already contain the programme;
+        // use the same exclusive row ownership on the spatial projector instead
+        // of adding the implicit compatibility downmix to those rows.
+        let phase_height_points = self.panning_policy == SpeakerPanning::Automatic
+            && !common_binding
+            && frame.joc.header.downmix_index == 3
+            && frame.sample_rate == 48_000
+            && frame.sample_range.len() == 1536
+            && frame.decoded.reconstruction_basis.rows.len() == 15
+            && base.lfe.is_some()
+            && pcm_planes.compatibility_pcm.lfe.is_some()
+            // Presets have no caller-provided speaker coordinates.
+            && self.layout.channel_coordinates().is_empty()
+            && !self.layout.is_system_h()
+            && self
+                .layout
+                .spatial()
+                .topology()
+                .layers
+                .iter()
+                .any(|layer| layer.z > 0.0);
+        let point_rows = flat7_rows || phase_height_points;
         let use_legacy = self.panning_policy.uses_legacy_presentation();
         #[cfg(not(target_arch = "wasm32"))]
         let point_start =
             super::decode_timing::start(self.render_timing.enabled && can_start_causal);
-        let point_event = if (flat7_rows || can_start_causal) && (use_legacy || !common_binding) {
+        let point_event = if (point_rows || can_start_causal) && (use_legacy || !common_binding) {
             flat7_speaker::point_event(frame, self.reference_screen)
         } else {
             None
         };
+        // This ownership is proven for complete AU-aligned phase-point updates,
+        // not for the part of an AU preceding a delayed update.
+        let complete_points = point_event.as_ref().is_some_and(|event| {
+            !phase_height_points
+                || usize::try_from(frame.sample_range.start_sample) == Ok(event.start_sample)
+        });
         let object_binding = if common_binding {
             Some(ObjectRowBinding::Decoded)
-        } else if flat7_rows && (point_event.is_some() || self.retains_flat7_points(frame)) {
-            Some(ObjectRowBinding::Flat7Points)
+        } else if point_rows && (complete_points || self.retains_carrier_points(frame)) {
+            Some(ObjectRowBinding::CarrierPoints)
         } else {
             None
         };
@@ -270,10 +299,11 @@ impl SpeakerRenderer {
         Ok(rendered)
     }
 
-    /// An AU can hold the previous Flat7 point metadata without repeating it.
-    fn retains_flat7_points(&self, frame: &DecodedPayloadFrame) -> bool {
+    /// An AU can hold the previous carrier point metadata without repeating it.
+    fn retains_carrier_points(&self, frame: &DecodedPayloadFrame) -> bool {
         self.pending_frames.back().is_some_and(|previous| {
-            previous.object_binding == Some(ObjectRowBinding::Flat7Points)
+            previous.object_binding == Some(ObjectRowBinding::CarrierPoints)
+                && previous.frame.joc.header.downmix_index == frame.joc.header.downmix_index
                 && previous.frame.programme_layout == frame.programme_layout
                 && !frame
                     .oamd
