@@ -1201,6 +1201,9 @@ impl JocSpeakerRenderer {
                 let aligned = self.timeline.finish(tail)?;
                 rendered = self.render_aligned_outputs(aligned)?;
             }
+            if let Some(assembler) = &self.assembler {
+                assembler.finish_epoch()?;
+            }
             self.bridge.reset();
             self.timeline.reset();
             self.pending_frames.clear();
@@ -1734,6 +1737,9 @@ impl JocSpeakerRenderer {
     }
 
     pub fn finish(&self) -> Result<(), JocRenderError> {
+        if let Some(assembler) = &self.assembler {
+            assembler.finish_epoch()?;
+        }
         if let Some(control) = &self.control {
             control.finish()
         } else {

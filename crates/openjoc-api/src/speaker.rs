@@ -146,6 +146,7 @@ impl SpeakerRenderer {
                 let aligned = self.timeline.finish(tail)?;
                 rendered = self.render_aligned_outputs(aligned)?;
             }
+            self.assembler.finish_epoch()?;
             self.timeline.reset();
             self.pending_frames.clear();
             self.assembler.reset();
@@ -473,6 +474,7 @@ impl SpeakerRenderer {
                 .front()
                 .is_some_and(|next| next.dependent_channels_only != pending.dependent_channels_only)
             {
+                self.assembler.finish_epoch()?;
                 self.assembler.reset();
                 self.bridge.reset();
             }
@@ -827,6 +829,7 @@ impl SpeakerRenderer {
         }
         let aligned = self.timeline.finish(tail)?;
         let mut rendered = self.render_aligned_outputs(aligned)?;
+        self.assembler.finish_epoch()?;
         if !self.pending_frames.is_empty() {
             return Err(OpenJocError::Render(
                 "reconstruction timeline left pending frames".to_owned(),

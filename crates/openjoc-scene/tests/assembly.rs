@@ -258,3 +258,28 @@ fn row_shape_failure_does_not_mutate_metadata_or_basis() {
     assert_eq!(scene.duration_samples, 3);
     assert_eq!(scene.reconstruction_basis.unwrap().rows.len(), 1);
 }
+
+#[test]
+fn captured_scene_retains_cross_au_timestamp_ramp_and_payload_order() {
+    let timed = |start, gain| {
+        let mut oamd = payload();
+        let OamdElement::Objects(objects) = &mut oamd.elements[0].element else {
+            unreachable!()
+        };
+        objects.timing.blocks[0].start_sample = start;
+        objects.objects[0][0].basic.gain = Gain::Decibels(gain);
+        oamd
+    };
+    let (early, local) = (timed(1920, -9), timed(384, -3));
+    let rows = [vec![0.25; 1536]];
+    let mut builder = SceneBuilder::new(48000, &early.prefix).unwrap();
+    builder.append_frame(&rows, &early, None).unwrap();
+    builder.append_frame(&rows, &local, None).unwrap();
+    let scene = builder.finish().unwrap();
+    let events: Vec<_> = scene
+        .metadata_timeline
+        .iter()
+        .map(|e| (e.start_sample, e.ramp_duration, e.gain_db))
+        .collect();
+    assert_eq!(events, [(1920, 2, Some(-9.0)), (1920, 2, Some(-3.0))]);
+}
