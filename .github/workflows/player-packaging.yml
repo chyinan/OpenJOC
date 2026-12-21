@@ -291,7 +291,6 @@ jobs:
             pkgconf
             meson
             ninja
-            yasm
             nasm
             mingw-w64-x86_64-toolchain
             mingw-w64-x86_64-cmake
