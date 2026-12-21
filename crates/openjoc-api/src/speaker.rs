@@ -508,6 +508,24 @@ impl SpeakerRenderer {
         let stereo = self.layout.is_stereo();
         let common_profile_stereo = self.uses_compatibility_stereo(frame);
         let calibrated_base = base.with_dialnorm_applied();
+        if frame.is_null_spliced_standard_bed() {
+            let samples = usize::try_from(frame.sample_range.len())
+                .map_err(|_| OpenJocError::Render("sample count overflow".to_owned()))?;
+            let mut active = vec![vec![0.0; samples]; self.layout.spatial().active_channel_count()];
+            // The label order is immaterial for identically zero essences.
+            // This is not a Base downmix: §6.3.2.2 bypasses only the LFE.
+            if stereo {
+                self.fold_independent_lfe(&mut active, &calibrated_base, 0)?;
+            }
+            return self.finish_aligned_speaker_block(
+                frame,
+                &calibrated_base,
+                &active,
+                samples,
+                logical_start_sample,
+                false,
+            );
+        }
         let mut calibrated_frame = frame.clone();
         if dependent_channels_only {
             // The fallback projects decoded channels, not unbound object events.
@@ -660,23 +678,7 @@ impl SpeakerRenderer {
         if stereo && object_start < sample_count {
             // The decoded rows already carry the full-band programme. RcLfe is
             // the separate PCM plane, with its own metadata-selected fold.
-            let matrix = openjoc_eac3::stereo_downmix_matrix(
-                super::stereo_downmix_mode(self.downmix_policy),
-                base.downmix,
-                &base.channel_locations,
-            )
-            .map_err(|error| OpenJocError::Render(error.to_string()))?;
-            if let (Some(gain), Some(lfe)) =
-                (matrix.lfe_coefficient(), calibrated_base.lfe.as_deref())
-            {
-                for channel in &mut active {
-                    for (sample, lfe_sample) in
-                        channel[object_start..].iter_mut().zip(&lfe[object_start..])
-                    {
-                        *sample += gain * lfe_sample;
-                    }
-                }
-            }
+            self.fold_independent_lfe(&mut active, &calibrated_base, object_start)?;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(elapsed) = super::decode_timing::finish(spatial_start) {
@@ -685,6 +687,47 @@ impl SpeakerRenderer {
                 .spatial_bridge_render
                 .saturating_add(elapsed);
         }
+        self.finish_aligned_speaker_block(
+            frame,
+            &calibrated_base,
+            &active,
+            sample_count,
+            logical_start_sample,
+            object_start < sample_count,
+        )
+    }
+
+    fn fold_independent_lfe(
+        &self,
+        active: &mut [Vec<f64>],
+        base: &DecodedAccessUnitPcm,
+        start: usize,
+    ) -> Result<(), OpenJocError> {
+        let matrix = openjoc_eac3::stereo_downmix_matrix(
+            super::stereo_downmix_mode(self.downmix_policy),
+            base.downmix,
+            &base.channel_locations,
+        )
+        .map_err(|error| OpenJocError::Render(error.to_string()))?;
+        if let (Some(gain), Some(lfe)) = (matrix.lfe_coefficient(), base.lfe.as_deref()) {
+            for channel in active {
+                for (sample, lfe_sample) in channel[start..].iter_mut().zip(&lfe[start..]) {
+                    *sample += gain * lfe_sample;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_aligned_speaker_block(
+        &mut self,
+        frame: &DecodedPayloadFrame,
+        calibrated_base: &DecodedAccessUnitPcm,
+        active: &[Vec<f64>],
+        sample_count: usize,
+        logical_start_sample: u64,
+        rendered_objects: bool,
+    ) -> Result<RenderedBlock, OpenJocError> {
         let mut channels = vec![vec![0.0; sample_count]; self.layout.channel_count()];
         let mut active_index = 0;
         for (output_index, channel) in self.layout.spatial().channels().iter().enumerate() {
@@ -702,7 +745,7 @@ impl SpeakerRenderer {
             &mut channels,
             calibrated_base.lfe.as_deref(),
         )?;
-        self.render_decoded_objects = object_start < sample_count;
+        self.render_decoded_objects = rendered_objects;
         self.expected_frame = self.expected_frame.saturating_add(1);
         self.expected_sample = self.expected_sample.saturating_add(sample_count as u64);
         Ok(RenderedBlock {

@@ -59,7 +59,86 @@ fn flat7_qmf_frame(joc: &JocFrame, sample_rate: u32, samples: u64) -> bool {
         && samples == 1536
 }
 
+// This is only a structural family; the coefficients and reset boundary are
+// checked separately. Never infer a speaker permutation from a row count.
+fn spliced_standard_bed(joc: &JocFrame, oamd: &OamdPayload, layout: &ProgrammeLayout) -> bool {
+    use openjoc_oamd::{
+        BedAssignment, ContentDescription, Gain, GlobalTrim, OamdElement, WarpMode,
+    };
+    let ContentDescription::Mixed {
+        beds,
+        intermediate_spatial_format: None,
+        dynamic_objects: None,
+        ..
+    } = &oamd.prefix.content
+    else {
+        return false;
+    };
+    if !matches!(beds.as_slice(), [BedAssignment::StandardV111(_)])
+        || joc.sequence_count != 0
+        || joc.header.downmix_index != 3
+        || layout.lfe_count != 1
+        || layout.bed_count == 0
+        || usize::from(joc.header.object_count) != layout.bed_count
+    {
+        return false;
+    }
+    let Some(entry) = layout
+        .bindings
+        .iter()
+        .find(|e| e.anchor == crate::ProgrammeAnchor::Speaker(crate::SpeakerLabel::RcLfe))
+    else {
+        return false;
+    };
+    let Some((first, rest)) = oamd.elements.split_first() else {
+        return false;
+    };
+    let OamdElement::Objects(objects) = &first.element else {
+        return false;
+    };
+    // The bypass below does not implement a gain ramp or custom trims for LFE.
+    matches!(objects.timing.blocks.as_slice(), [t] if t.start_sample == 0)
+        && matches!(objects.objects.get(entry.oamd_index).map(Vec::as_slice),
+            Some([u]) if u.active && u.basic.gain == Gain::Decibels(0))
+        && rest.iter().all(|elem| matches!(&elem.element, OamdElement::Trim(t)
+            if t.warp_mode == WarpMode::None && matches!(t.global_trim, GlobalTrim::Default | GlobalTrim::Disabled)))
+}
+
+fn zero_contribution_at_splice(frame: &DecodedJocFrame, first: bool) -> bool {
+    // Every stage must be explicitly transmitted. Check the actual interpolated
+    // matrices, not whether this frame happened to contain quiet/silent PCM.
+    // A zero matrix does not prove that the synthesis bank has no residual.
+    // Preserve both planes on any disagreement, including a single tiny sample.
+    let silent = |basis: &ReconstructionBasis| {
+        !basis.rows.is_empty() && basis.rows.iter().flatten().all(|v| *v == 0.0)
+    };
+    (first || frame.state_reset)
+        && silent(&frame.reconstruction_basis)
+        && silent(&frame.quadrature_basis)
+        && !frame.stages.is_empty()
+        && frame.stages.iter().all(|stage| {
+            stage.as_ref().is_some_and(|stage| {
+                !stage.interpolated.is_empty()
+                    && stage
+                        .interpolated
+                        .iter()
+                        .flatten()
+                        .flatten()
+                        .all(|value| *value == 0.0)
+            })
+        })
+}
+
 impl DecodedPayloadFrame {
+    /// A new epoch with no non-LFE essence under §6.6.6; this does not
+    /// identify or supply a general binding for nonzero fixed-bed rows.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_null_spliced_standard_bed(&self) -> bool {
+        spliced_standard_bed(&self.joc, &self.oamd, &self.programme_layout)
+            && zero_contribution_at_splice(&self.decoded, self.frame_index == 0)
+    }
+
     /// Whether this access unit has the Flat7 single-precision filterbank timing.
     #[must_use]
     pub fn uses_flat7_qmf(&self) -> bool {
@@ -312,7 +391,12 @@ impl PayloadDecoder {
             },
         };
         let layout = ProgrammeLayout::from_prefix(&oamd.prefix)?;
-        layout.validate_reconstruction_basis(usize::from(joc.header.object_count))?;
+        let null_bed_candidate = self.streaming
+            && input.base_lfe_pcm.is_some()
+            && spliced_standard_bed(&joc, &oamd, &layout);
+        if !null_bed_candidate {
+            layout.validate_reconstruction_basis(usize::from(joc.header.object_count))?;
+        }
 
         let mut next_joc = self.joc.clone();
         let flat7 = flat7_qmf_frame(
@@ -330,6 +414,10 @@ impl PayloadDecoder {
         } else {
             next_joc.decode_pcm_frame(&joc, input.downmix_pcm)?
         };
+        if null_bed_candidate && !zero_contribution_at_splice(&decoded, self.next_frame_index == 0)
+        {
+            layout.validate_reconstruction_basis(usize::from(joc.header.object_count))?;
+        }
         let binding_facts = DecodedJocBindingFacts::from_programme_layout_with_profile(
             binding_profile,
             usize::from(joc.header.object_count),
@@ -366,7 +454,7 @@ impl PayloadDecoder {
             .checked_add(1)
             .ok_or(PayloadDecodeError::FrameIndexOverflow)?;
         if let Some(builder) = self.builder.as_mut() {
-            builder.append_frame_with_layout_and_binding_profile(
+            builder.append_validated_payload_frame(
                 &decoded.reconstruction_basis.rows,
                 input.base_lfe_pcm,
                 &oamd,
@@ -374,6 +462,8 @@ impl PayloadDecoder {
                 &layout,
                 usize::from(joc.header.object_count),
                 binding_profile,
+                null_bed_candidate,
+                joc.sequence_count == 0,
             )?;
         } else {
             let mut builder = if self.streaming {
@@ -381,7 +471,7 @@ impl PayloadDecoder {
             } else {
                 SceneBuilder::new(input.sample_rate, &oamd.prefix)?
             };
-            builder.append_frame_with_layout_and_binding_profile(
+            builder.append_validated_payload_frame(
                 &decoded.reconstruction_basis.rows,
                 input.base_lfe_pcm,
                 &oamd,
@@ -389,6 +479,8 @@ impl PayloadDecoder {
                 &layout,
                 usize::from(joc.header.object_count),
                 binding_profile,
+                null_bed_candidate,
+                joc.sequence_count == 0,
             )?;
             self.builder = Some(builder);
         }

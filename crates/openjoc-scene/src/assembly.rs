@@ -96,6 +96,7 @@ pub struct SceneBuilder {
     scene: ObjectScene,
     anchors: Vec<ObjectAnchor>,
     retention: SceneRetention,
+    previous_null_bed: bool,
     streaming_stats: StreamingSceneStats,
     binding_admitted: Option<bool>,
     binding_profile: Option<BindingCodecProfile>,
@@ -174,6 +175,7 @@ impl SceneBuilder {
             },
             anchors,
             retention: SceneRetention::Capture,
+            previous_null_bed: false,
             streaming_stats: StreamingSceneStats::default(),
             binding_admitted: None,
             binding_profile: None,
@@ -250,13 +252,64 @@ impl SceneBuilder {
         joc_object_count: usize,
         codec_profile: BindingCodecProfile,
     ) -> Result<(), SceneBuildError> {
+        self.append_validated_payload_frame(
+            reconstruction_rows,
+            base_lfe_pcm,
+            oamd,
+            reference_screen,
+            layout,
+            joc_object_count,
+            codec_profile,
+            false,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn append_validated_payload_frame(
+        &mut self,
+        reconstruction_rows: &[Vec<f64>],
+        base_lfe_pcm: Option<&[f64]>,
+        oamd: &OamdPayload,
+        reference_screen: Option<ReferenceScreen>,
+        layout: &ProgrammeLayout,
+        joc_object_count: usize,
+        codec_profile: BindingCodecProfile,
+        null_bed: bool,
+        splice: bool,
+    ) -> Result<(), SceneBuildError> {
         if oamd.prefix.object_anchors()? != self.anchors {
+            if self.retention == SceneRetention::Streaming
+                && splice
+                && (null_bed || self.previous_null_bed)
+            {
+                // Atomic epoch transition: keep the absolute clock and bounded
+                // counters; never attach the previous epoch's IDs to new slots.
+                let mut next = Self::new_streaming(self.scene.sample_rate, &oamd.prefix)?;
+                next.streaming_stats = self.streaming_stats;
+                next.scene.duration_samples = self.scene.duration_samples;
+                next.append_validated_payload_frame(
+                    reconstruction_rows,
+                    base_lfe_pcm,
+                    oamd,
+                    reference_screen,
+                    layout,
+                    joc_object_count,
+                    codec_profile,
+                    null_bed,
+                    false,
+                )?;
+                *self = next;
+                return Ok(());
+            }
             return Err(SceneBuildError::ContentDescriptionChanged);
         }
         if ProgrammeLayout::from_prefix(&oamd.prefix)? != *layout {
             return Err(SceneBuildError::ProgrammeLayoutMismatch);
         }
-        layout.validate_reconstruction_basis(reconstruction_rows.len())?;
+        if !null_bed {
+            layout.validate_reconstruction_basis(reconstruction_rows.len())?;
+        }
         let frame_samples = reconstruction_rows
             .first()
             .map_or_else(|| base_lfe_pcm.map_or(0, <[f64]>::len), Vec::len);
@@ -360,6 +413,7 @@ impl SceneBuilder {
                 });
             }
         }
+        self.previous_null_bed = null_bed;
         self.scene.duration_samples = next_duration;
         self.binding_admitted = next_binding_admitted;
         if self.binding_admitted == Some(true) {
