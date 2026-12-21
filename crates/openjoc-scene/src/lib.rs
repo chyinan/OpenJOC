@@ -702,3 +702,10 @@ pub(crate) fn trim_is_finite(trim: &TrimElement) -> bool {
         openjoc_oamd::GlobalTrim::Default | openjoc_oamd::GlobalTrim::Disabled => true,
     }
 }
+
+// TS 103 420 §§5.3.2, 5.5.6–7 and 5.6.2: a 48 kHz codec frame advances
+// 1536 samples, but its 5-bit sample offset plus 32 × 6-bit block factor
+// can reach sample 2047. Other input frame/time domains keep their contract.
+fn can_carry_oamd_update(rate: u32, frame_samples: u64, offset: u64) -> bool {
+    rate == 48_000 && frame_samples == 1536 && offset <= 31 + 32 * 63
+}

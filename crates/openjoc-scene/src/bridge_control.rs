@@ -242,6 +242,44 @@ struct CoordinateBinding {
     anchor: Option<ObjectAnchor>,
 }
 
+#[derive(Clone, Debug)]
+struct CarriedBlock {
+    next_frame_start: u64,
+    quantum: u64,
+    ramp: u16,
+    updates: Vec<ObjectUpdate>,
+    screen: Option<ReferenceScreen>,
+}
+
+// Borrow current payloads as before; only clone an individual resolved block
+// when its speaker event belongs to the next frame.
+#[derive(Clone, Copy)]
+enum BlockUpdates<'a> {
+    Current(&'a [Vec<ObjectUpdate>], usize),
+    Carried(&'a [ObjectUpdate]),
+}
+
+impl<'a> BlockUpdates<'a> {
+    fn get(self, obj: usize) -> Result<&'a ObjectUpdate, BridgeControlAssemblyError> {
+        match self {
+            Self::Current(rows, i) => rows.get(obj).and_then(|row| row.get(i)).ok_or(
+                BridgeControlAssemblyError::InvalidObjectBlock {
+                    object: obj,
+                    block: i,
+                },
+            ),
+            Self::Carried(updates) => {
+                updates
+                    .get(obj)
+                    .ok_or(BridgeControlAssemblyError::InvalidObjectBlock {
+                        object: obj,
+                        block: 0,
+                    })
+            }
+        }
+    }
+}
+
 /// Stateful clean bridge-control assembler.
 #[derive(Clone, Debug)]
 pub struct BridgeControlAssembler {
@@ -250,6 +288,7 @@ pub struct BridgeControlAssembler {
     base_projection_enabled: bool,
     topology_epoch: u64,
     positioned_dynamic: bool,
+    pending: Vec<CarriedBlock>,
     signature: Option<Vec<(SpatialSourceClass, String)>>,
     records: Option<Vec<SpatialBindingRecord>>,
 }
@@ -276,6 +315,7 @@ impl BridgeControlAssembler {
             base_projection_enabled,
             topology_epoch: 0,
             positioned_dynamic: false,
+            pending: Vec::new(),
             signature: None,
             records: None,
         }
@@ -285,8 +325,25 @@ impl BridgeControlAssembler {
     pub fn reset(&mut self) {
         self.topology_epoch = 0;
         self.positioned_dynamic = false;
+        self.pending.clear();
         self.signature = None;
         self.records = None;
+    }
+
+    /// Checks that all announced speaker events had a renderable quantum before
+    /// an end of stream or an in-band metadata epoch change. An explicit caller
+    /// reset, in contrast, intentionally discards outstanding state.
+    ///
+    /// # Errors
+    /// Returns a timing error if there was no following programme AU for an event.
+    pub fn finish_epoch(&self) -> Result<(), BridgeControlAssemblyError> {
+        if let Some(block) = self.pending.first() {
+            return Err(BridgeControlAssemblyError::UnsupportedTiming {
+                sample: 1536 + block.quantum * 32,
+                frame_samples: 1536,
+            });
+        }
+        Ok(())
     }
 
     /// Returns the current epoch, or zero before the first valid topology.
@@ -403,7 +460,26 @@ impl BridgeControlAssembler {
         let frame_samples = frame.sample_range.len();
         let mut events = Vec::new();
         let mut raw_events = Vec::new();
-        for (element_index, element) in frame.oamd.elements.iter().enumerate() {
+        let mut next_pending = Vec::new();
+        for block in &self.pending {
+            if topology_changed
+                || frame.sample_rate != 48_000
+                || frame_samples != 1536
+                || frame.sample_range.start_sample != block.next_frame_start
+            {
+                return Err(BridgeControlAssemblyError::UnsupportedTiming {
+                    sample: block.next_frame_start.saturating_add(block.quantum * 32),
+                    frame_samples,
+                });
+            }
+            raw_events.push((
+                block.quantum,
+                block.ramp,
+                BlockUpdates::Carried(&block.updates),
+                block.screen,
+            ));
+        }
+        for element in &frame.oamd.elements {
             let OamdElement::Objects(objects) = &element.element else {
                 continue;
             };
@@ -419,22 +495,33 @@ impl BridgeControlAssembler {
                 let output_sample = quantum
                     .checked_mul(32)
                     .ok_or(BridgeControlAssemblyError::TopologyEpochOverflow)?;
-                if output_sample >= frame_samples {
+                let data = BlockUpdates::Current(&objects.objects, block_index);
+                if output_sample < frame_samples {
+                    raw_events.push((quantum, block.ramp_duration, data, reference_screen));
+                } else if crate::can_carry_oamd_update(
+                    frame.sample_rate,
+                    frame_samples,
+                    relative_sample,
+                ) {
+                    let updates = (0..objects.objects.len())
+                        .map(|i| data.get(i).cloned())
+                        .collect::<Result<_, _>>()?;
+                    next_pending.push(CarriedBlock {
+                        next_frame_start: frame.sample_range.end_sample,
+                        quantum: (output_sample - frame_samples) / 32,
+                        ramp: block.ramp_duration,
+                        updates,
+                        screen: reference_screen,
+                    });
+                } else {
                     return Err(BridgeControlAssemblyError::UnsupportedTiming {
                         sample: output_sample,
                         frame_samples,
                     });
                 }
-                raw_events.push((
-                    quantum,
-                    element_index,
-                    block_index,
-                    block.ramp_duration,
-                    objects,
-                ));
             }
         }
-        raw_events.sort_by_key(|(quantum, element, block, _, _)| (*quantum, *element, *block));
+        raw_events.sort_by_key(|event| event.0);
         let mut event_index = 0;
         let mut positioned_dynamic = !topology_changed && self.positioned_dynamic;
         let mut first_object_quantum = None;
@@ -453,15 +540,9 @@ impl BridgeControlAssembler {
             let mut after = before.to_vec();
             let mut ramp_duration = 0;
             while event_index < raw_events.len() && raw_events[event_index].0 == quantum {
-                let (_, _, block_index, block_ramp, objects) = &raw_events[event_index];
-                self.apply_block(
-                    &bindings,
-                    &mut after,
-                    &objects.objects,
-                    *block_index,
-                    reference_screen,
-                )?;
-                ramp_duration = *block_ramp;
+                let (_, ramp, data, screen) = raw_events[event_index];
+                self.apply_block(&bindings, &mut after, data, screen)?;
+                ramp_duration = ramp;
                 event_index += 1;
             }
             if let Some(bound) = automatic_object_rows {
@@ -498,6 +579,7 @@ impl BridgeControlAssembler {
             self.records = Some(records);
         }
         self.positioned_dynamic = positioned_dynamic;
+        self.pending = next_pending;
         Ok((
             BridgeControlFrame {
                 topology_epoch,
@@ -546,21 +628,14 @@ impl BridgeControlAssembler {
         &self,
         bindings: &[CoordinateBinding],
         records: &mut [SpatialBindingRecord],
-        objects: &[Vec<ObjectUpdate>],
-        block_index: usize,
+        data: BlockUpdates<'_>,
         reference_screen: Option<ReferenceScreen>,
     ) -> Result<(), BridgeControlAssemblyError> {
         for (ordinal, binding) in bindings.iter().enumerate() {
             let Some(object_index) = binding.object_index else {
                 continue;
             };
-            let update = objects
-                .get(object_index)
-                .and_then(|updates| updates.get(block_index))
-                .ok_or(BridgeControlAssemblyError::InvalidObjectBlock {
-                    object: object_index,
-                    block: block_index,
-                })?;
+            let update = data.get(object_index)?;
             let count = records.len();
             let Some(record) = records.get_mut(ordinal) else {
                 return Err(BridgeControlAssemblyError::UnsupportedCoordinateOrdinal {

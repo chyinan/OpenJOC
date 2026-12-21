@@ -97,6 +97,7 @@ pub struct SceneBuilder {
     anchors: Vec<ObjectAnchor>,
     retention: SceneRetention,
     previous_null_bed: bool,
+    pending_metadata: Vec<MetadataUpdate>,
     streaming_stats: StreamingSceneStats,
     binding_admitted: Option<bool>,
     binding_profile: Option<BindingCodecProfile>,
@@ -176,6 +177,7 @@ impl SceneBuilder {
             anchors,
             retention: SceneRetention::Capture,
             previous_null_bed: false,
+            pending_metadata: Vec::new(),
             streaming_stats: StreamingSceneStats::default(),
             binding_admitted: None,
             binding_profile: None,
@@ -278,6 +280,10 @@ impl SceneBuilder {
         null_bed: bool,
         splice: bool,
     ) -> Result<(), SceneBuildError> {
+        if splice && !self.pending_metadata.is_empty() {
+            // An update announced in the old epoch cannot target the new epoch.
+            return Err(self.pending_error());
+        }
         if oamd.prefix.object_anchors()? != self.anchors {
             if self.retention == SceneRetention::Streaming
                 && splice
@@ -374,9 +380,17 @@ impl SceneBuilder {
             self.binding_profile = frame_binding_profile;
         }
 
-        let frame_metadata = metadata_updates_for_frame(oamd, frame_offset, reference_screen)?;
+        let mut frame_metadata = metadata_updates_for_frame(oamd, frame_offset, reference_screen)?;
+        let mut carries = false;
         for update in &frame_metadata {
-            if update.start_sample >= next_duration {
+            carries |= update.start_sample >= next_duration;
+            if update.start_sample >= next_duration
+                && !crate::can_carry_oamd_update(
+                    self.scene.sample_rate,
+                    frame_samples_u64,
+                    update.start_sample - frame_offset,
+                )
+            {
                 return Err(SceneBuildError::Scene(SceneError::MetadataOutsideScene {
                     object_id: update.object_id,
                     start_sample: update.start_sample,
@@ -443,6 +457,24 @@ impl SceneBuilder {
             .checked_add(u64::try_from(frame_trims.len()).unwrap_or(u64::MAX))
             .ok_or(SceneBuildError::DurationOverflow)?;
 
+        if !self.pending_metadata.is_empty() {
+            // On equal timestamps the earlier payload precedes the later one.
+            carries |= self
+                .pending_metadata
+                .iter()
+                .any(|u| u.start_sample >= next_duration);
+            let mut due = std::mem::take(&mut self.pending_metadata);
+            due.append(&mut frame_metadata);
+            due.sort_by_key(|u| u.start_sample);
+            frame_metadata = due;
+        }
+        if carries {
+            let (current, pending) = frame_metadata
+                .into_iter()
+                .partition(|u| u.start_sample < next_duration);
+            frame_metadata = current;
+            self.pending_metadata = pending;
+        }
         if self.retention == SceneRetention::Capture {
             let basis = self
                 .scene
@@ -481,6 +513,9 @@ impl SceneBuilder {
         if self.retention == SceneRetention::Streaming {
             return Err(SceneBuildError::StreamingCaptureUnavailable);
         }
+        if !self.pending_metadata.is_empty() {
+            return Err(self.pending_error());
+        }
         self.scene.validate()?;
         Ok(self.scene)
     }
@@ -489,6 +524,9 @@ impl SceneBuilder {
     pub fn finish_streaming(self) -> Result<StreamingSceneSummary, SceneBuildError> {
         if self.retention != SceneRetention::Streaming {
             return Err(SceneBuildError::StreamingSummaryUnavailable);
+        }
+        if !self.pending_metadata.is_empty() {
+            return Err(self.pending_error());
         }
         self.validate_streaming()?;
         Ok(StreamingSceneSummary {
@@ -501,6 +539,15 @@ impl SceneBuilder {
             metadata_events: self.streaming_stats.metadata_events,
             trim_events: self.streaming_stats.trim_events,
         })
+    }
+
+    fn pending_error(&self) -> SceneBuildError {
+        let update = &self.pending_metadata[0];
+        SceneError::MetadataOutsideScene {
+            object_id: update.object_id,
+            start_sample: update.start_sample,
+        }
+        .into()
     }
 
     fn validate_streaming(&self) -> Result<(), SceneError> {

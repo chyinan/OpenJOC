@@ -16,6 +16,10 @@ The observed raw OAMD `warp=3` value is represented as `ReservedWarpMode` under 
 
 OpenJOC retains decoded position events in the sample domain. Multiple updates remain distinct, and a discontinuity resets timing state rather than applying stale metadata to the next segment.
 
+For 48 kHz, 1,536-sample access units with a stable topology, an object update can be announced in one AU but take effect in the next (ETSI TS 103 420 §§5.5.6–5.5.7). For example, AU 0 + 1,920 and AU 1 + 384 address the same source sample. Scene capture keeps the exact sample and ramp; the generic speaker bridge uses its existing 32-sample control grid. Updates tied on that grid retain payload order. Ending the programme or changing metadata epoch before an outstanding update can be applied is an error, not an instruction to apply it early or to the next programme. An explicit session reset discards pending state.
+
+This support concerns the object element’s timing relative to the payload base already supplied by the decoder. It does not add EMDF transport-offset scheduling, support for other frame sizes/rates, or cross-AU scheduling for the separate legacy Flat7 point renderer.
+
 For reconstructed ADM export, supported finite OAMD room coordinates are converted once at the ADM boundary. The exporter does not reuse the OAMD coordinate convention as if it were ADM Cartesian space.
 
 ## Unsupported metadata
