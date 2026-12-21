@@ -72,6 +72,11 @@ The current presets are:
 A preset defines speaker identities, geometry, LFE destinations, and PCM
 channel order. Object panning uses the same XYZ projector across presets.
 
+System H (22.2) uses the spatial projector for Flat7 point presentations as
+well. Height content can reach the upper speakers, including when using the
+legacy override. The decoded LFE plane feeds both existing LFE destinations;
+this does not reconstruct a second independent source LFE.
+
 `2.0` means physical `FL, FR` speakers. With object panning, a centered point
 feeds both speakers equally and LFE follows the stream's downmix coefficient.
 The compatibility stereo path uses the selected E-AC-3 downmix policy.
@@ -87,13 +92,8 @@ control. This option and isolated contribution modes (`base-only` or
 `reconstruction-only`) select the diagnostic renderer and require the
 `objects` override to be unset.
 
-There is one height-bearing exception to the legacy point-layout rule:
-when an access unit qualifies for the causal point renderer, the session's
-built-in `22.2` map copies seven floor channels and LFE1; the other 16 outputs
-are zero on that path. This does not mean the source has no height content.
-Ordinary height presets such as `7.1.4` do not use this map. The diagnostic
-renderer does not select the causal point path for stereo or `22.2`, and
-explicit topology always uses the supplied bridge control.
+The diagnostic renderer leaves stereo on the aligned spatial path.
+Explicit topology always uses the supplied bridge control.
 
 An initial or rebuilt automatic topology installs the pre-event state. Timed
 metadata takes effect at its quantized event boundary; the frame-end metadata
