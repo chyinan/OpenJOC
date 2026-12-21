@@ -82,6 +82,61 @@ fn render_object_fixture(
     Ok(blocks.pop().unwrap().channels)
 }
 
+#[test]
+fn null_bed_preserves_only_the_independent_lfe_without_claiming_objects() {
+    // Original 16-slot V1.1.1 standard bed with all unity slot gains, and
+    // an idx3, 15-row, one-band JOC frame of zero coefficients at a splice.
+    let joc = [
+        103, 8, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let oamd = [
+        30, 25, 127, 194, 54, 0, 2, 33, 8, 66, 16, 132, 33, 8, 66, 16, 132,
+    ];
+    let (_, mut planes) = decoded_object_fixture(PHASE_OBJECT_FIXTURE);
+    for plane in [&mut planes.joc_input_pcm, &mut planes.compatibility_pcm] {
+        for ch in &mut plane.channels {
+            ch.fill(0.75);
+        }
+        plane.lfe.as_mut().unwrap()[123] = 0.125;
+    }
+    let mut decoder = PayloadDecoder::streaming_with_oamd_profile(
+        PayloadDecoderConfig {
+            reference_screen: None,
+            oamd: OamdDecoderConfig::default(),
+        },
+        OamdParseProfile::ObservedVendorCompat,
+    );
+    let frame = decoder
+        .decode_frame(JocFrameInput {
+            sample_rate: 48_000,
+            frame_index: 0,
+            downmix_pcm: &planes.joc_input_pcm.channels,
+            base_lfe_pcm: planes.compatibility_pcm.lfe.as_deref(),
+            joc_payload: &joc,
+            oamd_payload: &oamd,
+        })
+        .unwrap();
+    assert!(frame.is_null_spliced_standard_bed());
+    let layout = SpeakerLayout::from_preset(SpeakerLayoutPreset::for_name("7.1.4").unwrap());
+    let index = layout
+        .spatial()
+        .channels()
+        .iter()
+        .position(|c| c.lfe)
+        .unwrap();
+    let mut speaker =
+        SpeakerRenderer::new_with_linked_gain(layout, DownmixPolicy::Auto, None, false, true);
+    let channels = render_object_fixture(&mut speaker, &frame, &planes).unwrap();
+    for (n, ch) in channels.iter().enumerate() {
+        if n == index {
+            assert_eq!(ch, planes.joc_input_pcm.lfe.as_ref().unwrap());
+        } else {
+            assert!(ch.iter().all(|x| *x == 0.0));
+        }
+    }
+    assert!(!speaker.render_decoded_objects);
+}
+
 fn activate_object(frame: &mut DecodedPayloadFrame, row: usize, x: f64, y: f64, z: f64) {
     let OamdElement::Objects(element) = &mut frame.oamd.elements[0].element else {
         panic!("expected object updates");
