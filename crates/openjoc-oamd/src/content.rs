@@ -8,6 +8,8 @@ use openjoc_bitio::{BitRead, BitReader};
 pub enum BedAssignment {
     LfeOnly,
     Standard(u16),
+    /// V1.1.1 table 10: mask bit zero starts with the L/R pair.
+    StandardV111(u16),
     Nonstandard(u32),
 }
 
@@ -86,15 +88,20 @@ impl BedAssignment {
         ];
         match self {
             Self::LfeOnly => Ok(vec![RcLfe]),
-            Self::Standard(mask) => {
+            Self::Standard(mask) | Self::StandardV111(mask) => {
                 if mask & !0x03ff != 0 {
                     return Err(OamdError::InvalidPropertyCode);
                 }
-                Ok(STANDARD
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| mask & (1 << index) != 0)
-                    .flat_map(|(_, labels)| labels.iter().copied())
+                let groups = 0..STANDARD.len();
+                Ok(groups
+                    .filter(|index| mask & (1 << index) != 0)
+                    .flat_map(|index| {
+                        let group = match self {
+                            Self::StandardV111(_) => STANDARD.len() - 1 - index,
+                            _ => index,
+                        };
+                        STANDARD[group].iter().copied()
+                    })
                     .collect())
             }
             Self::Nonstandard(mask) => {
@@ -260,6 +267,48 @@ pub(crate) fn parse_oamd_content_prefix_reader(
         alternate_object_data_present,
         element_count,
         consumed_bits: initial_bits - reader.bits_remaining(),
+    })
+}
+
+/// The single standard bed shared by the observed stream and TS 103 420
+/// V1.1.1 §5.5.3. Numeric fields are still MSB-first. Only the semantics
+/// of the assignment masks differ; this is not a general bit reversal.
+pub(crate) fn parse_v111_standard_bed(
+    reader: &mut BitReader<'_>,
+) -> Result<OamdContentPrefix, OamdError> {
+    let start = reader.bits_remaining();
+    let header = read_u8(reader, 8)?;
+    // Version zero, non-extended count (one standard bed has <=17 slots),
+    // mixed programme and V1.1.1 bed-only mask 0x1.
+    if header & 0xc1 != 0 || read_u8(reader, 4)? != 1 {
+        return Err(OamdError::InvalidPropertyCode);
+    }
+    let object_count = u16::from(header >> 1) + 1;
+    let distribute = reader.read_bit()?;
+    // One bed, not LFE-only, standard ten-bit assignment.
+    if read_u8(reader, 3)? != 1 {
+        return Err(OamdError::InvalidPropertyCode);
+    }
+    let mask = read_u16(reader, 10)?;
+    if reader.read_bit()? {
+        return Err(OamdError::InvalidPropertyCode);
+    }
+    let element_count = read_u8(reader, 4)?;
+    if !(1..=2).contains(&element_count) {
+        return Err(OamdError::InvalidPropertyCode);
+    }
+    Ok(OamdContentPrefix {
+        syntax_version: 0,
+        object_count,
+        content: ContentDescription::Mixed {
+            bed_channel_distribute: Some(distribute),
+            beds: vec![BedAssignment::StandardV111(mask)],
+            intermediate_spatial_format: None,
+            dynamic_objects: None,
+        },
+        alternate_object_data_present: false,
+        element_count,
+        consumed_bits: start - reader.bits_remaining(),
     })
 }
 

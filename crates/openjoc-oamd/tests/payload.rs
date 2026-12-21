@@ -149,6 +149,77 @@ fn rejects_content_description_object_count_mismatch() {
     );
 }
 
+// Self-authored subset: V1.1.1 §5.5.3 single ordinary standard bed,
+// one property block (only the first slot muted); no media sample bytes.
+fn standard_bed_mask_payload(count: u8, mask: u16, assignment: u8) -> Vec<u8> {
+    let mut bits = Vec::new();
+    push(&mut bits, 0, 2);
+    push(&mut bits, u64::from(count - 1), 5);
+    push(&mut bits, 0, 1);
+    push(&mut bits, u64::from(assignment), 4);
+    push(&mut bits, 0b1001, 4); // distribute, single bed, not LFE-only, standard
+    push(&mut bits, u64::from(mask), 10);
+    push(&mut bits, 0, 1);
+    push(&mut bits, 2, 4);
+    let mut body = vec![false]; // b_discard_unknown_element
+    push(&mut body, 0, 13); // offset 0, one block, no ramp
+    push(&mut body, 1, 1);
+    for index in 0..count {
+        push(&mut body, 0, 1); // active
+        push(&mut body, u64::from(index == 0), 2); // mute first, others 0 dB
+        push(&mut body, 1, 1); // default priority
+        push(&mut body, 0, 1); // no additional data
+    }
+    push_element(
+        &mut bits,
+        1,
+        u8::try_from(body.len().div_ceil(8)).unwrap(),
+        &body,
+    );
+    push_element(&mut bits, 2, 1, &[false; 8]); // current-edition default trim
+    pack(bits)
+}
+
+#[test]
+fn legacy_single_bed_preserves_slot_order_and_strict_profile() {
+    use openjoc_oamd::{ObjectAnchor::Speaker, SpeakerLabel::*};
+    let raw = standard_bed_mask_payload(16, 0x1ff, 1);
+    let config = OamdDecoderConfig::default();
+    let compat = |raw: &[u8]| {
+        parse_oamd_payload_with_profile(raw, config, OamdParseProfile::ObservedVendorCompat, 11)
+    };
+    assert_eq!(
+        parse_oamd_payload(&raw),
+        Err(OamdError::ObjectCountMismatch {
+            declared: 16,
+            described: 0
+        })
+    );
+    let parsed = compat(&raw).unwrap();
+    let labels = [
+        RcL, RcR, RcC, RcLfe, RcLs, RcRs, RcLb, RcRb, RcTfl, RcTfr, RcTsl, RcTsr, RcTbl, RcTbr,
+        RcLw, RcRw,
+    ];
+    assert_eq!(parsed.prefix.object_anchors().unwrap(), labels.map(Speaker));
+    let OamdElement::Objects(ref obj) = parsed.elements[0].element else {
+        panic!("object element")
+    };
+    assert_eq!(obj.objects[0][0].basic.gain, Gain::NegativeInfinity);
+    assert_eq!(obj.objects[1][0].basic.gain, Gain::Decibels(0));
+    // A modern mask which actually describes all sixteen slots must win.
+    let modern = standard_bed_mask_payload(16, 0x3fe, 8);
+    assert_eq!(
+        compat(&modern).unwrap(),
+        parse_oamd_payload(&modern).unwrap()
+    );
+    // Recount the historical mask; do not fill missing slots or accept truncation.
+    assert!(compat(&standard_bed_mask_payload(15, 0x1ff, 1)).is_err());
+    assert!(compat(&raw[..raw.len() - 1]).is_err());
+    let mut corrupt = raw;
+    *corrupt.last_mut().unwrap() |= 1;
+    assert!(compat(&corrupt).is_err());
+}
+
 #[test]
 fn rejects_dynamic_only_lfe_without_a_dynamic_object() {
     let mut bits = Vec::new();
