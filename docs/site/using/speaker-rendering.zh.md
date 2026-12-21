@@ -57,6 +57,8 @@ openjoc render-joc input.m4a --layout 2.0 --downmix ltrt -o stereo-ltrt.wav
 
 使用 `--topology bridge-control.json` 可为诊断提供完整的桥接控制信息。此选项和单独输出声部的 `--diagnostic-contribution base-only|reconstruction-only` 都会选择诊断渲染器。使用这些参数前，请清除显式设置的 `objects` 模式。
 
+诊断渲染器对立体声使用通用空间路径；显式拓扑始终使用提供的桥接控制。
+
 首次建立或重建的自动拓扑会安装事件发生前的状态。定时元数据在量化后的事件边界生效，帧结束时的元数据状态会保留到下一帧。重置渲染器不会使未来的事件提前生效。
 
 ## 自定义扬声器几何

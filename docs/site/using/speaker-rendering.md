@@ -92,6 +92,9 @@ control. This option and isolated contribution modes (`base-only` or
 `reconstruction-only`) select the diagnostic renderer and require the
 `objects` override to be unset.
 
+The diagnostic renderer leaves stereo on the aligned spatial path.
+Explicit topology always uses the supplied bridge control.
+
 An initial or rebuilt automatic topology installs the pre-event state. Timed
 metadata takes effect at its quantized event boundary; the frame-end metadata
 state is retained for the next frame. Resetting the renderer does not apply a

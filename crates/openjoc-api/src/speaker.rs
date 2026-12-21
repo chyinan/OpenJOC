@@ -76,6 +76,7 @@ impl SpeakerRenderer {
             ),
             frame_bridge: JocSpatialFrameBridge,
             bridge: JocSpatialBridge::new(),
+            flat7_plan: flat7_speaker::point_layout(&layout),
             layout,
             expected_coordinates: None,
             next_input_frame: 0,
@@ -175,7 +176,7 @@ impl SpeakerRenderer {
         // Once the bridge queues its first AU, keep its timeline until a splice.
         let can_start_causal = self.base_coordinates.is_none()
             && (splice_tail.is_none() || self.final_linked_gain.is_none())
-            && flat7_speaker::point_layout(&self.layout).is_some();
+            && self.flat7_plan.is_some();
         let flat7_rows = frame.uses_flat7_qmf()
             && frame.decoded.reconstruction_basis.rows.len() == 15
             && base.lfe.is_some();
@@ -323,7 +324,7 @@ impl SpeakerRenderer {
         base: &DecodedAccessUnitPcm,
         event: &openjoc_render::Flat7PointEvent,
     ) -> Result<RenderedBlock, OpenJocError> {
-        let plan = flat7_speaker::point_layout(&self.layout).ok_or_else(|| {
+        let plan = self.flat7_plan.as_ref().ok_or_else(|| {
             OpenJocError::Render(
                 "the Flat7 point presentation does not own this speaker layout".to_owned(),
             )
@@ -349,7 +350,7 @@ impl SpeakerRenderer {
         let latency = self.timeline.active_qmf_latency_samples();
         let state = self.flat7_point.get_or_insert_with(|| {
             flat7_speaker::Flat7Speaker::new(
-                plan.rows,
+                plan.rows(),
                 latency,
                 self.panning_policy == SpeakerPanning::Phase,
             )
@@ -359,7 +360,7 @@ impl SpeakerRenderer {
         // presentation, and summing the carriers back in double-counts it.
         // A 2.0 target sums the base stereo downmix with the objects, so the
         // bed arrives as two already downmixed planes.
-        let stereo = if plan.rows == openjoc_render::Flat7PointRows::FrontOnly {
+        let stereo = if plan.rows() == openjoc_render::Flat7PointRows::FrontOnly {
             let matrix = openjoc_eac3::stereo_downmix_matrix(
                 openjoc_eac3::StereoDownmixMode::Auto,
                 base.downmix,
@@ -386,31 +387,13 @@ impl SpeakerRenderer {
                     right[index] += value;
                 }
             }
-            Some((
-                vec![left, right],
-                vec![
-                    openjoc_eac3::ChannelLocation::Left,
-                    openjoc_eac3::ChannelLocation::Right,
-                ],
-            ))
+            Some([left, right])
         } else {
             None
         };
-        let (bed_source, bed_locations): (&[Vec<f64>], &[openjoc_eac3::ChannelLocation]) =
-            match &stereo {
-                Some((planes, locations)) => (planes, locations),
-                None => (&[], &[]),
-            };
         #[cfg(not(target_arch = "wasm32"))]
         let spatial_start = super::decode_timing::start(self.render_timing.enabled);
-        let rendered = state.render(
-            &rows,
-            &quadrature_rows,
-            lfe,
-            bed_source,
-            bed_locations,
-            event,
-        );
+        let rendered = state.render(&rows, &quadrature_rows, lfe, stereo.as_ref(), event);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(elapsed) = super::decode_timing::finish(spatial_start) {
             self.render_timing.spatial_bridge_render += elapsed;
@@ -419,13 +402,7 @@ impl SpeakerRenderer {
         // not cost the next one an allocation.
         self.flat7_row_scratch = rows;
         self.flat7_quadrature_scratch = quadrature_rows;
-        let rendered = rendered?;
-        let empty = vec![0.0; lfe.len()];
-        let channels = plan
-            .order
-            .into_iter()
-            .map(|source| source.map_or_else(|| empty.clone(), |index| rendered[index].clone()))
-            .collect();
+        let channels = plan.output_planes(&rendered?);
         Ok(RenderedBlock {
             sample_rate: frame.sample_rate,
             logical_start_sample: frame.sample_range.start_sample,

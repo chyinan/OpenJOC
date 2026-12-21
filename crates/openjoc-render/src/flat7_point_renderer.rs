@@ -126,12 +126,11 @@ const PHASE_MATRIX_QUADRATURE: [[f32; LANES - 1]; OUTPUTS] = [
 pub const FLAT7_POINT_CHANNEL_IDENTITIES: [&str; OUTPUTS] =
     ["FL", "FR", "FC", "LFE", "Ls", "Rs", "Lb", "Rb"];
 
-/// Identities the point presentation leaves silent.
+/// Extra identities not carried by the eight-channel legacy point renderer.
 ///
-/// The legacy point presentation contributes only to the eight bed speakers,
-/// so a layout that adds wide or upper-layer speakers still receives an
-/// exactly silent remainder. The reference renderer behaves the same way:
-/// larger layouts reproduce the bed unchanged with zeroed extras.
+/// This list describes that renderer only; it is not a layout admission
+/// policy. Standard height layouts use spatial rendering, not zero-filled
+/// extensions of the point bed.
 pub const FLAT7_POINT_SILENT_IDENTITIES: [&str; 12] = [
     "Lw", "Rw", "TFL", "TFR", "TBL", "TBR", "Ltf", "Rtf", "Ltm", "Rtm", "Ltr", "Rtr",
 ];
@@ -290,7 +289,14 @@ impl Flat7PointRenderer {
         Self::with_rows(Flat7PointRows::WithoutRearRow)
     }
 
-    fn with_rows(rows: Flat7PointRows) -> Self {
+    /// Starts a fresh renderer for the rows owned by the selected layout.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the built-in limiter configuration is invalid,
+    /// independently of the selected rows.
+    #[must_use]
+    pub fn with_rows(rows: Flat7PointRows) -> Self {
         Self {
             next_sample: 0,
             pending: VecDeque::new(),

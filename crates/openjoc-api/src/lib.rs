@@ -65,7 +65,9 @@ pub use decode_timing::OpenJocDecodeStageTiming;
 pub use openjoc_eac3::Eac3DecodeStageTiming;
 #[cfg(not(target_arch = "wasm32"))]
 pub use openjoc_joc::ReconstructionStageTiming;
-mod flat7_speaker;
+// Shared with the in-tree CLI diagnostics, not a second session entry point.
+#[doc(hidden)]
+pub mod flat7_speaker;
 pub mod listener_orientation;
 #[cfg(not(target_arch = "wasm32"))]
 mod render_timing;
@@ -1146,6 +1148,7 @@ struct SpeakerRenderer {
     common_profile_stereo_enabled: bool,
     panning_policy: speaker::SpeakerPanning,
     render_decoded_objects: bool,
+    flat7_plan: Option<flat7_speaker::PointLayout>,
     flat7_point: Option<flat7_speaker::Flat7Speaker>,
     /// Scratch planes reused per access unit so the point presentation does
     /// not allocate the in-phase and quadrature rows for every frame.
