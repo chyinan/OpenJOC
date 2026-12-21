@@ -87,6 +87,14 @@ control. This option and isolated contribution modes (`base-only` or
 `reconstruction-only`) select the diagnostic renderer and require the
 `objects` override to be unset.
 
+There is one height-bearing exception to the legacy point-layout rule:
+when an access unit qualifies for the causal point renderer, the session's
+built-in `22.2` map copies seven floor channels and LFE1; the other 16 outputs
+are zero on that path. This does not mean the source has no height content.
+Ordinary height presets such as `7.1.4` do not use this map. The diagnostic
+renderer does not select the causal point path for stereo or `22.2`, and
+explicit topology always uses the supplied bridge control.
+
 An initial or rebuilt automatic topology installs the pre-event state. Timed
 metadata takes effect at its quantized event boundary; the frame-end metadata
 state is retained for the next frame. Resetting the renderer does not apply a

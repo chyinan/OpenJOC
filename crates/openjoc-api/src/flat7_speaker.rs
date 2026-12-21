@@ -1,8 +1,6 @@
 //! Causal PCM and OAMD adaptation for the Flat7 point renderer.
 
 use crate::OpenJocError;
-use openjoc_eac3::ChannelLocation;
-use openjoc_joc::FLAT7_QMF_LATENCY_SAMPLES;
 use openjoc_render::{
     CartesianPosition, FLAT7_POINT_CHANNEL_IDENTITIES, Flat7PointEvent, Flat7PointPanning,
     Flat7PointRenderer, Flat7PointRows, SampleDelay, flat7_point_channel_index,
@@ -19,37 +17,20 @@ pub(super) struct Flat7Speaker {
     renderer: Flat7PointRenderer,
     phase_requested: bool,
     lfe: SampleDelay,
-    bed: Vec<SampleDelay>,
-    row_delays: Vec<SampleDelay>,
-}
-
-impl Default for Flat7Speaker {
-    fn default() -> Self {
-        Self::new(Flat7PointRows::FullBed, FLAT7_QMF_LATENCY_SAMPLES, false)
-    }
+    stereo_bed: [SampleDelay; 2],
 }
 
 impl Flat7Speaker {
     /// Creates the presentation for the given speaker row set and latency.
     ///
     /// `latency` is the frame's own filterbank latency: the base LFE and the
-    /// base bed wait for it, while the reconstruction rows already carry the
-    /// QMF round trip and only need the remaining carrier displacement.
+    /// optional stereo bed wait for it. Session reconstruction rows arrive aligned.
     pub(super) fn new(rows: Flat7PointRows, latency: usize, phase_requested: bool) -> Self {
         Self {
             phase_requested,
-            renderer: match rows {
-                Flat7PointRows::FullBed => Flat7PointRenderer::new(),
-                Flat7PointRows::WithoutRearRow => Flat7PointRenderer::without_rear_row(),
-                Flat7PointRows::FrontOnly => Flat7PointRenderer::front_only(),
-            },
+            renderer: Flat7PointRenderer::with_rows(rows),
             lfe: SampleDelay::new(latency),
-            bed: (0..FLAT7_POINT_CHANNEL_IDENTITIES.len())
-                .map(|_| SampleDelay::new(latency))
-                .collect(),
-            // The reconstruction rows already arrive aligned with each other;
-            // only the base LFE waits for the filterbank latency.
-            row_delays: (0..15).map(|_| SampleDelay::new(0)).collect(),
+            stereo_bed: std::array::from_fn(|_| SampleDelay::new(latency)),
         }
     }
 }
@@ -58,7 +39,7 @@ impl Flat7Speaker {
 ///
 /// Returns `None` when the access unit does not carry the single point update
 /// per lane that the presentation is defined for.
-pub(super) fn point_event(
+pub fn point_event(
     frame: &DecodedPayloadFrame,
     reference_screen: Option<openjoc_oamd::ReferenceScreen>,
 ) -> Option<Flat7PointEvent> {
@@ -120,10 +101,9 @@ impl Flat7Speaker {
         rows: &[Vec<f64>],
         quadrature_rows: &[Vec<f64>],
         lfe: &[f64],
-        bed_source: &[Vec<f64>],
-        locations: &[ChannelLocation],
+        stereo_bed: Option<&[Vec<f64>; 2]>,
         event: &Flat7PointEvent,
-    ) -> Result<Vec<Vec<f64>>, OpenJocError> {
+    ) -> Result<Vec<[f32; FLAT7_POINT_CHANNEL_IDENTITIES.len()]>, OpenJocError> {
         if rows.len() != 15 || lfe.len() != 1536 || rows.iter().any(|row| row.len() != lfe.len()) {
             return Err(OpenJocError::Render(
                 "invalid Flat7 causal speaker frame".into(),
@@ -137,32 +117,19 @@ impl Flat7Speaker {
                 "invalid quadrature rows for the Flat7 point presentation".into(),
             ));
         }
-        if bed_source.len() != locations.len() || bed_source.iter().any(|ch| ch.len() != lfe.len())
-        {
+        if stereo_bed.is_some_and(|planes| planes.iter().any(|ch| ch.len() != lfe.len())) {
             return Err(OpenJocError::Render(
                 "invalid base bed for the Flat7 point presentation".into(),
             ));
         }
-        // The rows already carry the QMF round trip, so only the remaining
-        // carrier displacement is added here; the base LFE and the base bed
-        // need the whole filterbank latency.
-        let Self {
-            renderer,
-            lfe: lfe_delay,
-            bed: bed_delays,
-            row_delays,
-            ..
-        } = self;
-        let bed_index: Vec<Option<usize>> = locations
-            .iter()
-            .map(|location| bed_channel(*location))
-            .collect();
+        // The session's only bed contribution here is the already downmixed
+        // stereo pair. Keep the zero bed on other layouts for identical DSP.
         let mut bed = vec![[0.0_f32; FLAT7_POINT_CHANNEL_IDENTITIES.len()]; lfe.len()];
-        for (channel, index) in bed_source.iter().zip(&bed_index) {
-            let Some(index) = *index else { continue };
-            let delay = &mut bed_delays[index];
-            for (frame, sample) in bed.iter_mut().zip(channel.iter()) {
-                frame[index] = delay.process_sample(*sample) as f32;
+        if let Some(planes) = stereo_bed {
+            for (index, (channel, delay)) in planes.iter().zip(&mut self.stereo_bed).enumerate() {
+                for (frame, sample) in bed.iter_mut().zip(channel) {
+                    frame[index] = delay.process_sample(*sample) as f32;
+                }
             }
         }
         let input: Vec<_> = lfe
@@ -170,12 +137,9 @@ impl Flat7Speaker {
             .enumerate()
             .map(|(i, &sample)| {
                 let mut lanes = [0.0; 16];
-                lanes[0] = lfe_delay.process_sample(sample) as f32;
-                for (lane, (row, delay)) in lanes[1..]
-                    .iter_mut()
-                    .zip(rows.iter().zip(row_delays.iter_mut()))
-                {
-                    *lane = delay.process_sample(row[i]) as f32;
+                lanes[0] = self.lfe.process_sample(sample) as f32;
+                for (lane, row) in lanes[1..].iter_mut().zip(rows) {
+                    *lane = row[i] as f32;
                 }
                 lanes
             })
@@ -202,29 +166,22 @@ impl Flat7Speaker {
         // channel. The profile is therefore opt-in: set
         // OPENJOC_POINT_PANNING=phase to select it.
         if quadrature.is_some() && self.phase_requested {
-            renderer.set_panning(Flat7PointPanning::ObservedPhaseMatrix);
+            self.renderer
+                .set_panning(Flat7PointPanning::ObservedPhaseMatrix);
             let read = |name: &str, fallback: f32| {
                 std::env::var(name)
                     .ok()
                     .and_then(|value| value.parse::<f32>().ok())
                     .unwrap_or(fallback)
             };
-            renderer.set_panning_scales(
+            self.renderer.set_panning_scales(
                 read("OPENJOC_POINT_SCALE_FRONT", 2.0),
                 read("OPENJOC_POINT_SCALE_SURROUND", 2.25),
             );
         }
-        let output = renderer
+        self.renderer
             .render_access_unit_split(&input, quadrature.as_deref(), Some(&bed), Some(event))
-            .map_err(|error| OpenJocError::Render(error.to_string()))?;
-        let mut channels =
-            vec![Vec::with_capacity(output.len()); FLAT7_POINT_CHANNEL_IDENTITIES.len()];
-        for frame in output {
-            for (channel, sample) in channels.iter_mut().zip(frame) {
-                channel.push(f64::from(sample));
-            }
-        }
-        Ok(channels)
+            .map_err(|error| OpenJocError::Render(error.to_string()))
     }
 }
 
@@ -235,30 +192,47 @@ pub(super) fn phase_panning_requested(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| value == "phase")
 }
 
-/// Maps a base channel identity onto the renderer bed channel.
-fn bed_channel(location: ChannelLocation) -> Option<usize> {
-    match location {
-        ChannelLocation::Left => flat7_point_channel_index("FL"),
-        ChannelLocation::Right => flat7_point_channel_index("FR"),
-        ChannelLocation::Centre => flat7_point_channel_index("FC"),
-        ChannelLocation::LeftSurround => flat7_point_channel_index("Ls"),
-        ChannelLocation::RightSurround => flat7_point_channel_index("Rs"),
-        ChannelLocation::LeftBack => flat7_point_channel_index("Lb"),
-        ChannelLocation::RightBack => flat7_point_channel_index("Rb"),
-        ChannelLocation::Lfe(_)
-        | ChannelLocation::TopFrontLeft
-        | ChannelLocation::TopFrontRight
-        | ChannelLocation::Other(_) => None,
-    }
-}
-
 /// Speaker-row plan for one layout.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct PointLayout {
+pub struct PointLayout {
     /// Output channel to renderer channel, with `None` for silent extras.
-    pub order: Vec<Option<usize>>,
+    order: Vec<Option<usize>>,
     /// Speaker rows the presentation renders into.
-    pub rows: Flat7PointRows,
+    rows: Flat7PointRows,
+}
+
+impl PointLayout {
+    /// The diagnostic CLI uses the aligned spatial path for stereo and System H.
+    /// Other targets are admitted by the exact same rules as the session.
+    pub fn for_diagnostics(layout: &SpeakerLayout) -> Option<Self> {
+        if layout.is_system_h() {
+            return None;
+        }
+        point_layout(layout).filter(|plan| plan.rows != Flat7PointRows::FrontOnly)
+    }
+
+    /// Rows used for the point renderer before output channel reordering.
+    #[must_use]
+    pub fn rows(&self) -> Flat7PointRows {
+        self.rows
+    }
+
+    /// Transpose renderer frames directly into the layout's output order.
+    pub fn output_planes(
+        &self,
+        frames: &[[f32; FLAT7_POINT_CHANNEL_IDENTITIES.len()]],
+    ) -> Vec<Vec<f64>> {
+        self.order
+            .iter()
+            .map(|source| match source {
+                Some(index) => frames
+                    .iter()
+                    .map(|frame| f64::from(frame[*index]))
+                    .collect(),
+                None => vec![0.0; frames.len()],
+            })
+            .collect()
+    }
 }
 
 /// Plans the point presentation for `layout`.
@@ -269,11 +243,9 @@ pub(super) struct PointLayout {
 /// or with identities the presentation does not own, are refused.
 pub(super) fn point_layout(layout: &SpeakerLayout) -> Option<PointLayout> {
     let channels = layout.spatial().channels();
-    // The 22.2 preset carries the seven floor positions the presentation can
-    // address plus two LFE and fifteen further speakers. Route the presentation
-    // onto the matching floor speakers and leave the rest silent, instead of
-    // letting the general bridge distribute the same objects over speakers the
-    // stream never addresses.
+    // Preserve the session's historical System H output for an admitted
+    // point presentation: seven floor channels and LFE1. Silence in the
+    // other 16 channels describes this mapper, not the input positions.
     if layout.is_system_h() {
         let mut order = Vec::with_capacity(channels.len());
         let mut seen = [false; FLAT7_POINT_CHANNEL_IDENTITIES.len()];
@@ -520,6 +492,35 @@ mod tests {
     }
 
     #[test]
+    fn output_planes_preserve_channel_identity_and_the_sign_of_zero() {
+        let plan = point_layout(&layout("9.1")).unwrap();
+        let frames = [
+            [1.0, -0.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            [-2.0, 0.0, -3.0, -4.0, -5.0, -6.0, -7.0, -8.0],
+        ];
+        let expected: [[f64; 2]; 10] = [
+            [1.0, -2.0],
+            [-0.0, 0.0],
+            [3.0, -3.0],
+            [4.0, -4.0],
+            [7.0, -7.0],
+            [8.0, -8.0],
+            [5.0, -5.0],
+            [6.0, -6.0],
+            [0.0, 0.0],
+            [0.0, 0.0],
+        ];
+        let planes = plan.output_planes(&frames);
+        assert_eq!(planes.len(), expected.len());
+        for (plane, values) in planes.iter().zip(expected) {
+            assert_eq!(
+                plane.iter().copied().map(f64::to_bits).collect::<Vec<_>>(),
+                values.map(f64::to_bits)
+            );
+        }
+    }
+
+    #[test]
     fn height_extensions_do_not_use_the_bed_point_plan() {
         for name in [
             "5.1.2", "5.1.4", "7.1.2", "7.1.4", "7.1.6", "9.1.2", "9.1.4", "9.1.6",
@@ -595,7 +596,7 @@ mod tests {
         for slot in [6, 7, 8, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] {
             assert_eq!(
                 plan.order[slot], None,
-                "slot {slot} stays silent because the stream never addresses it"
+                "slot {slot} has no source in the historical System H mapping"
             );
         }
     }
