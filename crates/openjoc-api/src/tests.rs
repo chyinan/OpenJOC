@@ -891,6 +891,80 @@ fn legacy_flat7_height_target_uses_spatial_rendering() {
     }
 }
 
+#[test]
+fn system_h_flat7_routes_height_and_independent_lfe_through_spatial_rendering() {
+    let (mut frame, mut planes) = unbound_point_fixture(include_bytes!(
+        "../tests/fixtures/admission/legacy-flat7x.ec3"
+    ));
+    assert!(frame.uses_flat7_qmf());
+    for row in &mut frame.decoded.reconstruction_basis.rows {
+        row.fill(0.0);
+    }
+    let layout = SpeakerLayout::preset("22.2").unwrap();
+    let labels = layout.spatial().channels();
+    let lfe_outputs = ["LFE1", "LFE2"].map(|name| {
+        labels
+            .iter()
+            .position(|channel| channel.identity == name)
+            .unwrap()
+    });
+    let height_outputs = labels
+        .iter()
+        .enumerate()
+        .filter_map(|(i, ch)| ch.identity.starts_with("Tp").then_some(i))
+        .collect::<Vec<_>>();
+    assert_eq!(height_outputs.len(), 9);
+    planes.joc_input_pcm.lfe.as_mut().unwrap()[10..40].fill(0.125);
+    planes.compatibility_pcm.lfe.as_mut().unwrap()[10..40].fill(0.125);
+
+    for policy in [
+        speaker::SpeakerPanning::Legacy,
+        speaker::SpeakerPanning::Phase,
+        speaker::SpeakerPanning::Automatic,
+    ] {
+        for with_height in [true, false] {
+            activate_object(&mut frame, 0, 0.0, 0.0, 1.0);
+            frame.decoded.reconstruction_basis.rows[0][100..1400].fill(if with_height {
+                0.25
+            } else {
+                0.0
+            });
+            let mut renderer = SpeakerRenderer::new_with_linked_gain(
+                layout.clone(),
+                DownmixPolicy::Auto,
+                None,
+                false,
+                true,
+            );
+            renderer.panning_policy = policy;
+            let channels = render_object_fixture(&mut renderer, &frame, &planes).unwrap();
+            assert_eq!(channels.len(), 24);
+            assert!(channels.iter().all(|c| c.len() == 1536));
+            let height_present = height_outputs
+                .iter()
+                .any(|&i| channels[i].iter().any(|x| x.abs() > 0.0));
+            assert_eq!(
+                height_present, with_height,
+                "System H height projection with {policy:?}"
+            );
+            for i in lfe_outputs {
+                assert_eq!(
+                    &channels[i][10..40],
+                    &[0.125; 30],
+                    "independent LFE at source samples"
+                );
+                assert!(
+                    channels[i][..10]
+                        .iter()
+                        .chain(&channels[i][40..])
+                        .all(|x| *x == 0.0)
+                );
+            }
+            assert!(renderer.flat7_point.is_none());
+        }
+    }
+}
+
 fn binaural_probe_frame(channels: usize, count: usize, start: u64) -> RenderedBlock {
     RenderedBlock {
         sample_rate: 48_000,

@@ -88,6 +88,8 @@ openjoc render-joc input.m4a \\
 
 22.2 预设对应 ITU-R BS.2051 Sound System H，包含 22 个空间扬声器和两个语义 LFE 输出目的地。LFE 声道永远不是投影顶点。
 
+22.2 的 Flat7 点呈现也使用通用空间投影，包括选择旧版兼容模式时。有高度的内容可以到达天空声道，不再只映射到地面。解出的单路 LFE 仍按通用规则复制到两个 LFE 输出，不代表源有第二路独立 LFE。
+
 ## 双耳与 SOFA
 
 `--binaural` 会把虚拟扬声器场渲染为两个输出声道。如果没有 SOFA 路径，OpenJOC 会使用内置的离线 SADIE II D1 通用 HRTF。默认虚拟布局是 7.1.4：

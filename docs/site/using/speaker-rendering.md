@@ -72,6 +72,11 @@ The current presets are:
 A preset defines speaker identities, geometry, LFE destinations, and PCM
 channel order. Object panning uses the same XYZ projector across presets.
 
+System H (22.2) uses the spatial projector for Flat7 point presentations as
+well. Height content can reach the upper speakers, including when using the
+legacy override. The decoded LFE plane feeds both existing LFE destinations;
+this does not reconstruct a second independent source LFE.
+
 `2.0` means physical `FL, FR` speakers. With object panning, a centered point
 feeds both speakers equally and LFE follows the stream's downmix coefficient.
 The compatibility stereo path uses the selected E-AC-3 downmix policy.
