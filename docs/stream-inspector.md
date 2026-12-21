@@ -220,3 +220,16 @@ Metadata errors do not discard previous census results. A malformed candidate ca
 The tests use project-owned bitstream builders: ordinary and short/mixed E-AC-3; profiles 0–4 and reserved values; strict and deployed skip fields; multiple independent and dependent streams; legacy core; LFE ownership; malformed metadata, ordering, and truncated tails; object activity changes; stable text/JSON; and MP4/fragmented container delivery. External container tests require FFmpeg tools. No private music is committed.
 
 An initial Windows release-build measurement inspected a 307.2-second project-owned synthetic stream (9,600 AUs, 37.5 MiB) in 0.620 seconds, about 15,475 AUs/s. Observed peak working set was 5.67 MiB and maximum retained AU data was 4,096 bytes. The file repeats the public WASM fixture; this is a reproducible throughput check, not a claim about every stream or machine.
+
+### Legacy single-bed programme assignment
+
+The default V1.2.1 parser remains strict. When exporting positions, the compatibility
+parser can also recognize a legacy single standard bed if the V1.2.1 interpretation
+describes zero of the declared objects. This is the numeric bed mask in
+[ETSI TS 103 420 V1.1.1 §5.5.3 and Table 10](https://www.etsi.org/deliver/etsi_ts/103400_103499/103420/01.01.01_60/ts_103420v010101p.pdf#page=27):
+bit zero denotes L/R, and object slots follow ascending mask-bit order.
+The fallback requires an exact cardinality match, a complete one-block object
+update, and valid padding. A following recognized trim element is interpreted
+using V1.2.1. This is not a claim of general V1.1.1 support or an inferred
+mapping from JOC audio rows to bed speakers. A positions export can succeed
+even if speaker rendering does not support that programme layout.

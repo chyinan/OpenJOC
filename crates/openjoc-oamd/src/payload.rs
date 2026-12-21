@@ -285,12 +285,14 @@ pub fn parse_oamd_payload_with_config(
     payload: &[u8],
     config: OamdDecoderConfig,
 ) -> Result<OamdPayload, OamdError> {
-    parse_oamd_payload_inner(payload, config, OamdParseProfile::EtsiStrict, None)
+    parse_oamd_payload_inner(payload, config, OamdParseProfile::EtsiStrict, None, false)
 }
 
 /// Parses OAMD using an explicit profile and EMDF payload identifier.
 ///
-/// The observed-vendor profile is deliberately narrow: it only retains a complete
+/// The observed-vendor profile also admits a verified single-standard-bed
+/// V1.1.1 mask after the V1.2.1 interpretation describes zero objects.
+/// Independently, it retains a complete
 /// element-2 trim body opaquely when the bounded, formal trim parser's first
 /// error is reserved warp value 3. It does not remap or otherwise interpret
 /// that value. The payload identifier is required so callers cannot enable the
@@ -304,7 +306,22 @@ pub fn parse_oamd_payload_with_profile(
     if profile == OamdParseProfile::ObservedVendorCompat && payload_id != OAMD_PAYLOAD_ID {
         return Err(OamdError::VendorProfilePayloadId { payload_id });
     }
-    parse_oamd_payload_inner(payload, config, profile, Some(payload_id))
+    let primary = parse_oamd_payload_inner(payload, config, profile, Some(payload_id), false);
+    if profile == OamdParseProfile::ObservedVendorCompat
+        && matches!(
+            primary,
+            Err(OamdError::ObjectCountMismatch { described: 0, .. })
+        )
+    {
+        // A reserved-only V1.2.1 description may instead be a V1.1.1
+        // standard bed. Never select it on a count match alone: validate the
+        // full bounded object element, optional trim, and padding.
+        if let Ok(old) = parse_oamd_payload_inner(payload, config, profile, Some(payload_id), true)
+        {
+            return Ok(old);
+        }
+    }
+    primary
 }
 
 fn parse_oamd_payload_inner(
@@ -312,6 +329,7 @@ fn parse_oamd_payload_inner(
     config: OamdDecoderConfig,
     profile: OamdParseProfile,
     payload_id: Option<u64>,
+    legacy_bed: bool,
 ) -> Result<OamdPayload, OamdError> {
     let payload_bits = payload
         .len()
@@ -319,7 +337,11 @@ fn parse_oamd_payload_inner(
         .ok_or(OamdError::ValueOverflow)?;
     let mut reader = BitReader::new(payload);
     let initial_bits = reader.bits_remaining();
-    let prefix = parse_oamd_content_prefix_reader(&mut reader)?;
+    let prefix = if legacy_bed {
+        crate::content::parse_v111_standard_bed(&mut reader)?
+    } else {
+        parse_oamd_content_prefix_reader(&mut reader)?
+    };
     let object_classes = derive_object_classes(&prefix)?;
     let mut elements: Vec<OamdElementMetadata> =
         Vec::with_capacity(usize::from(prefix.element_count));
@@ -459,6 +481,16 @@ fn parse_oamd_payload_inner(
         });
     }
     consume_zero_padding(&mut reader)?;
+    if legacy_bed {
+        let object = &elements[0].element;
+        if !matches!(object, OamdElement::Objects(obj) if obj.timing.blocks.len() == 1)
+            || elements
+                .get(1)
+                .is_some_and(|e| !matches!(e.element, OamdElement::Trim(_)))
+        {
+            return Err(OamdError::InvalidPropertyCode);
+        }
+    }
     Ok(OamdPayload {
         prefix,
         object_classes,
