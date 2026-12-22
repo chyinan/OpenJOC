@@ -626,7 +626,21 @@ impl DynamicBinauralRenderer {
     ) -> Result<(), RenderError> {
         left.fill(0.0);
         right.fill(0.0);
-        for offset in 0..left.len() {
+        // Validation has already checked coverage and lengths. Resolve source IDs
+        // once for the entire block, including any fade and the history update.
+        let mut source_samples = [&[][..]; MAX_DYNAMIC_BINAURAL_SOURCES];
+        if let Some(blocks) = blocks {
+            for (source, samples) in self.sources.iter().zip(&mut source_samples) {
+                *samples = blocks
+                    .iter()
+                    .find(|block| block.id() == source.id)
+                    .ok_or(RenderError::MissingBinauralSource { id: source.id })?
+                    .samples();
+            }
+        }
+        let mut offset = 0;
+        let mut use_steady_path = blocks.is_some();
+        while offset < left.len() {
             if blocks.is_some() && self.lifecycle == DynamicLifecycle::Active {
                 let logical_start = self
                     .logical_sample_count
@@ -647,6 +661,36 @@ impl DynamicBinauralRenderer {
                 });
             }
             let transitioning = self.transition_progress.is_some();
+            if use_steady_path && !transitioning {
+                // Any target that can begin in this block has been handled,
+                // so kernels are fixed for the rest of the block.
+                let result = self
+                    .sources
+                    .iter()
+                    .enumerate()
+                    .try_for_each(|(index, source)| {
+                        let pair = self.current_kernels[index].pair();
+                        crate::direct_fir::accumulate_source::<true>(
+                            (pair.left_taps(), pair.right_taps()),
+                            source.gain,
+                            &source.history,
+                            source_samples[index],
+                            left,
+                            right,
+                            offset,
+                        )
+                    });
+                if result.is_ok() {
+                    break;
+                }
+                // Source-major accumulation may encounter a later failure first.
+                // Replay this suffix in sample/ear order. The fast path changed
+                // neither history nor pose state, and adding taps to a nonfinite
+                // accumulator cannot make it finite again.
+                left[offset..].fill(0.0);
+                right[offset..].fill(0.0);
+                use_steady_path = false;
+            }
             let mut old_left = 0.0;
             let mut old_right = 0.0;
             let mut new_left = 0.0;
@@ -655,37 +699,50 @@ impl DynamicBinauralRenderer {
                 if blocks.is_none() && offset >= source.tail_remaining {
                     continue;
                 }
-                let input_block =
-                    blocks.and_then(|blocks| blocks.iter().find(|block| block.id() == source.id));
+                let samples = source_samples[source_index];
                 let current_pair = self.current_kernels[source_index].pair();
                 let target_pair = transitioning.then(|| self.target_kernels[source_index].pair());
-                let history_len = source.history.len();
-                for tap_index in 0..current_pair.tap_count() {
-                    let input = if blocks.is_some() && tap_index <= offset {
-                        input_block.map_or(0.0, |block| {
-                            block.samples()[offset - tap_index] * source.gain
-                        })
-                    } else if tap_index <= offset {
-                        0.0
-                    } else {
-                        source.history[history_len - (tap_index - offset)]
-                    };
-                    old_left += input * current_pair.left_taps()[tap_index];
-                    old_right += input * current_pair.right_taps()[tap_index];
-                }
-                if let Some(target_pair) = target_pair {
-                    for tap_index in 0..target_pair.tap_count() {
-                        let input = if blocks.is_some() && tap_index <= offset {
-                            input_block.map_or(0.0, |block| {
-                                block.samples()[offset - tap_index] * source.gain
-                            })
-                        } else if tap_index <= offset {
+                if blocks.is_some() {
+                    let input = (samples, source.gain);
+                    crate::direct_fir::accumulate_sample(
+                        (current_pair.left_taps(), current_pair.right_taps()),
+                        input,
+                        &source.history,
+                        offset,
+                        &mut old_left,
+                        &mut old_right,
+                    );
+                    if let Some(target_pair) = target_pair {
+                        crate::direct_fir::accumulate_sample(
+                            (target_pair.left_taps(), target_pair.right_taps()),
+                            input,
+                            &source.history,
+                            offset,
+                            &mut new_left,
+                            &mut new_right,
+                        );
+                    }
+                } else {
+                    let history_len = source.history.len();
+                    for tap_index in 0..current_pair.tap_count() {
+                        let input = if tap_index <= offset {
                             0.0
                         } else {
                             source.history[history_len - (tap_index - offset)]
                         };
-                        new_left += input * target_pair.left_taps()[tap_index];
-                        new_right += input * target_pair.right_taps()[tap_index];
+                        old_left += input * current_pair.left_taps()[tap_index];
+                        old_right += input * current_pair.right_taps()[tap_index];
+                    }
+                    if let Some(target_pair) = target_pair {
+                        for tap_index in 0..target_pair.tap_count() {
+                            let input = if tap_index <= offset {
+                                0.0
+                            } else {
+                                source.history[history_len - (tap_index - offset)]
+                            };
+                            new_left += input * target_pair.left_taps()[tap_index];
+                            new_right += input * target_pair.right_taps()[tap_index];
+                        }
                     }
                 }
             }
@@ -713,15 +770,16 @@ impl DynamicBinauralRenderer {
                     self.transition_progress = Some(progress);
                 }
             }
+            offset += 1;
         }
         match blocks {
-            Some(blocks) => {
+            Some(_) => {
                 for (source_index, source) in self.sources.iter_mut().enumerate() {
-                    let block = blocks
-                        .iter()
-                        .find(|block| block.id() == source.id)
-                        .ok_or(RenderError::MissingBinauralSource { id: source.id })?;
-                    update_binaural_history(&mut source.history, block.samples(), source.gain);
+                    update_binaural_history(
+                        &mut source.history,
+                        source_samples[source_index],
+                        source.gain,
+                    );
                     source.tail_remaining = self.current_kernels[source_index]
                         .pair()
                         .tap_count()
@@ -1105,13 +1163,19 @@ mod tests {
             8,
         )
         .unwrap();
-        let input_a = [0.2, -0.1, 0.7, 0.4, -0.3, 0.0, 0.9, -0.2];
-        let input_b = [-0.4, 0.1, 0.3, -0.8, 0.5, 0.6, -0.1, 0.2];
+        let input_a = [
+            0.2, -0.1, 0.7, 0.4, -0.3, 0.0, 0.9, -0.2, 0.4, -0.0, 0.8, 0.2, -0.7, -0.1, 0.1, -0.9,
+        ];
+        let input_b = [
+            -0.4, 0.1, 0.3, -0.8, 0.5, 0.6, -0.1, 0.2, -0.6, -0.2, 0.0, 0.5, 0.3, -0.7, -0.3, 0.0,
+        ];
         let mut static_left = Vec::new();
         let mut static_right = Vec::new();
         let mut dynamic_left = Vec::new();
         let mut dynamic_right = Vec::new();
-        for range in [0..1, 1..5, 5..8] {
+        // Short history prefix, a block long enough for SIMD with each
+        // distinct tap count, then another short block.
+        for range in [0..1, 1..13, 13..16] {
             let a = &input_a[range.clone()];
             let b = &input_b[range];
             let reversed_blocks = [
@@ -1133,8 +1197,18 @@ mod tests {
             dynamic_left.extend(left);
             dynamic_right.extend(right);
         }
-        assert_eq!(dynamic_left, static_left);
-        assert_eq!(dynamic_right, static_right);
+        assert!(
+            dynamic_left
+                .iter()
+                .zip(&static_left)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert!(
+            dynamic_right
+                .iter()
+                .zip(&static_right)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
         assert_eq!(dynamic_renderer.remaining_tail_samples(), 3);
         let mut static_left = vec![0.0; 3];
         let mut static_right = vec![0.0; 3];
@@ -1146,8 +1220,18 @@ mod tests {
         dynamic_renderer
             .drain_tail_block(&mut dynamic_left, &mut dynamic_right)
             .unwrap();
-        assert_eq!(dynamic_left, static_left);
-        assert_eq!(dynamic_right, static_right);
+        assert!(
+            dynamic_left
+                .iter()
+                .zip(&static_left)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert!(
+            dynamic_right
+                .iter()
+                .zip(&static_right)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
     }
 
     #[test]
@@ -1530,6 +1614,54 @@ mod tests {
                 .unwrap_err(),
             RenderError::BinauralRequiresReset
         );
+    }
+
+    #[test]
+    fn steady_failure_reports_earliest_sample_before_source_or_ear() {
+        // Source A overflows left at offset 5. Source B overflows right at
+        // offset 2; registration order and left-ear priority must not hide it.
+        let mut renderer = DynamicBinauralRenderer::new(
+            RATE,
+            update_two(0, 0, pair(&[1.0e308], &[1.0]), pair(&[1.0], &[1.0e308])),
+            vec![
+                DynamicBinauralSource::new(ID, 1.0).unwrap(),
+                DynamicBinauralSource::new(ID_2, 1.0).unwrap(),
+            ],
+            4,
+            8,
+            4,
+        )
+        .unwrap();
+        let a = [0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0];
+        let b = [0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let blocks = [
+            BinauralSourceBlock::new(ID_2, &b),
+            BinauralSourceBlock::new(ID, &a),
+        ];
+        let (mut left, mut right) = ([42.0; 8], [42.0; 8]);
+        assert_eq!(
+            renderer.render_block(&blocks, &mut left, &mut right),
+            Err(RenderError::NonFiniteOutput {
+                channel: crate::OutputChannel::Right,
+                sample_index: 2,
+            }),
+        );
+        assert_eq!((left, right), ([0.0; 8], [0.0; 8]));
+        assert_eq!(
+            renderer.render_block(&blocks, &mut left, &mut right),
+            Err(RenderError::BinauralRequiresReset),
+        );
+        let identity = || pair(&[1.0], &[1.0]);
+        drop(
+            renderer
+                .reset_to(update_two(1, 0, identity(), identity()))
+                .unwrap(),
+        );
+        renderer
+            .render_block(&blocks, &mut left, &mut right)
+            .unwrap();
+        let expected = [0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0];
+        assert_eq!((left, right), (expected, expected));
     }
 
     #[test]
