@@ -1,4 +1,4 @@
-//! Adjacent-output SIMD for the current-input interior of the static FIR.
+//! Shared scalar and adjacent-output SIMD for direct binaural FIR.
 //!
 //! Each lane is a separate output sample, initialized with the preceding
 //! sources' accumulated output. Tap order and gain/multiply/add rounding stay
@@ -6,10 +6,123 @@
 
 use crate::{BinauralRegisteredSource, OutputChannel};
 
+// The same SIMD implementation specializes for the existing static source and
+// for a borrowed dynamic kernel, without changing static call sites or allocating.
+pub(crate) trait FirKernel {
+    fn left_taps(&self) -> &[f64];
+    fn right_taps(&self) -> &[f64];
+    fn gain(&self) -> f64;
+}
+
+impl FirKernel for BinauralRegisteredSource {
+    #[inline]
+    fn left_taps(&self) -> &[f64] {
+        &self.left_taps
+    }
+
+    #[inline]
+    fn right_taps(&self) -> &[f64] {
+        &self.right_taps
+    }
+
+    #[inline]
+    fn gain(&self) -> f64 {
+        self.definition.gain
+    }
+}
+
+struct BorrowedKernel<'a> {
+    taps: (&'a [f64], &'a [f64]),
+    gain: f64,
+}
+
+impl FirKernel for BorrowedKernel<'_> {
+    #[inline]
+    fn left_taps(&self) -> &[f64] {
+        self.taps.0
+    }
+
+    #[inline]
+    fn right_taps(&self) -> &[f64] {
+        self.taps.1
+    }
+
+    #[inline]
+    fn gain(&self) -> f64 {
+        self.gain
+    }
+}
+
+/// Accumulates one source in ascending tap order, starting at the given offset.
+/// History holds gained samples and may be longer than this filter.
+#[inline]
+pub(crate) fn accumulate_source<const ACCELERATE: bool>(
+    taps: (&[f64], &[f64]),
+    gain: f64,
+    history: &[f64],
+    samples: &[f64],
+    left: &mut [f64],
+    right: &mut [f64],
+    mut offset: usize,
+) -> Result<(), (OutputChannel, usize)> {
+    let block_length = samples.len();
+    let interior_start = offset.max(taps.0.len() - 1);
+    while offset < block_length {
+        if ACCELERATE && offset == interior_start && block_length - offset >= 4 {
+            offset =
+                accumulate_interior(&BorrowedKernel { taps, gain }, samples, left, right, offset)?;
+            if offset == block_length {
+                break;
+            }
+        }
+        accumulate_sample(
+            taps,
+            (samples, gain),
+            history,
+            offset,
+            &mut left[offset],
+            &mut right[offset],
+        );
+        if !left[offset].is_finite() {
+            return Err((OutputChannel::Left, offset));
+        }
+        if !right[offset].is_finite() {
+            return Err((OutputChannel::Right, offset));
+        }
+        offset += 1;
+    }
+    Ok(())
+}
+
+/// Scalar accumulation for one sample in a block with input.
+#[inline]
+pub(crate) fn accumulate_sample(
+    (left_taps, right_taps): (&[f64], &[f64]),
+    (samples, gain): (&[f64], f64),
+    history: &[f64],
+    offset: usize,
+    left: &mut f64,
+    right: &mut f64,
+) {
+    let current_taps = left_taps.len().min(offset + 1);
+    // Keep ascending tap order across both ranges. Current-block samples
+    // need gain; history already contains gained samples.
+    for tap_index in 0..current_taps {
+        let input = samples[offset - tap_index] * gain;
+        *left += input * left_taps[tap_index];
+        *right += input * right_taps[tap_index];
+    }
+    for tap_index in current_taps..left_taps.len() {
+        let input = history[history.len() - (tap_index - offset)];
+        *left += input * left_taps[tap_index];
+        *right += input * right_taps[tap_index];
+    }
+}
+
 /// Advances over complete SIMD groups, or leaves `offset` unchanged when this
 /// machine has no supported accelerator. Errors retain sample-then-ear order.
 pub(crate) fn accumulate_interior(
-    source: &BinauralRegisteredSource,
+    source: &impl FirKernel,
     samples: &[f64],
     left: &mut [f64],
     right: &mut [f64],
@@ -40,19 +153,19 @@ pub(crate) fn accumulate_interior(
 #[cfg(target_arch = "aarch64")]
 #[inline(never)]
 fn accumulate_aarch64_unrolled(
-    source: &BinauralRegisteredSource,
+    source: &impl FirKernel,
     samples: &[f64],
     left: &mut [f64],
     right: &mut [f64],
     mut offset: usize,
 ) -> Result<usize, (OutputChannel, usize)> {
-    let tap_count = source.left_taps.len();
+    let tap_count = source.left_taps().len();
     assert!(tap_count > 0);
-    assert_eq!(tap_count, source.right_taps.len());
+    assert_eq!(tap_count, source.right_taps().len());
     assert_eq!(samples.len(), left.len());
     assert_eq!(samples.len(), right.len());
     assert!(offset >= tap_count - 1 && offset <= samples.len());
-    let gain = source.definition.gain;
+    let gain = source.gain();
     while samples.len() - offset >= 4 {
         let mut left_0 = left[offset];
         let mut right_0 = right[offset];
@@ -63,8 +176,8 @@ fn accumulate_aarch64_unrolled(
         let mut left_3 = left[offset + 3];
         let mut right_3 = right[offset + 3];
         for tap_index in 0..tap_count {
-            let left_tap = source.left_taps[tap_index];
-            let right_tap = source.right_taps[tap_index];
+            let left_tap = source.left_taps()[tap_index];
+            let right_tap = source.right_taps()[tap_index];
 
             let input_0 = samples[offset - tap_index] * gain;
             left_0 += input_0 * left_tap;
@@ -109,7 +222,7 @@ fn accumulate_aarch64_unrolled(
 #[allow(unsafe_code)]
 #[target_feature(enable = "avx")]
 unsafe fn accumulate_avx(
-    source: &BinauralRegisteredSource,
+    source: &impl FirKernel,
     samples: &[f64],
     left: &mut [f64],
     right: &mut [f64],
@@ -124,13 +237,13 @@ unsafe fn accumulate_avx(
         _mm256_add_pd, _mm256_loadu_pd, _mm256_mul_pd, _mm256_set1_pd, _mm256_storeu_pd,
     };
 
-    let tap_count = source.left_taps.len();
+    let tap_count = source.left_taps().len();
     assert!(tap_count > 0);
-    assert_eq!(tap_count, source.right_taps.len());
+    assert_eq!(tap_count, source.right_taps().len());
     assert_eq!(samples.len(), left.len());
     assert_eq!(samples.len(), right.len());
     assert!(offset >= tap_count - 1 && offset <= samples.len());
-    let gain = _mm256_set1_pd(source.definition.gain);
+    let gain = _mm256_set1_pd(source.gain());
     while samples.len() - offset >= 4 {
         // SAFETY: offset + 3 < every output length. loadu/storeu accept any
         // alignment; the distinct mutable slices cannot alias each other/input.
@@ -147,11 +260,11 @@ unsafe fn accumulate_avx(
             let input = _mm256_mul_pd(input, gain);
             left_acc = _mm256_add_pd(
                 left_acc,
-                _mm256_mul_pd(input, _mm256_set1_pd(source.left_taps[tap_index])),
+                _mm256_mul_pd(input, _mm256_set1_pd(source.left_taps()[tap_index])),
             );
             right_acc = _mm256_add_pd(
                 right_acc,
-                _mm256_mul_pd(input, _mm256_set1_pd(source.right_taps[tap_index])),
+                _mm256_mul_pd(input, _mm256_set1_pd(source.right_taps()[tap_index])),
             );
         }
         // SAFETY: the same four in-bounds output elements loaded above.
