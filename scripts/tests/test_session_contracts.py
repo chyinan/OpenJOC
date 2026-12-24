@@ -1,6 +1,7 @@
 from pathlib import Path
 import hashlib
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -83,21 +84,63 @@ class SessionContractTests(unittest.TestCase):
             with self.assertRaisesRegex(gate.ContractError, "escaped comparison"):
                 gate.check_mutation_sensitivity(self.capture, self.expected, self.root / "negative")
 
-    def test_persisted_expected_values_are_original_not_new_capture_values(self):
+    def test_persisted_expected_values_preserve_independent_recapture(self):
         manifest = gate.load_manifest(gate.ROOT / gate.MANIFEST)
-        # Live file-map digests after the Linux clip-gain recapture. The PR 53
-        # archive identity remains in each suite's origin_sha256.
+        # Pin the entire previous manifest, not just its origin archive.
+        # Previous live file maps and the new independent zero-continuation
+        # file maps must both remain exact; no expected-value generation.
+        previous_commit = "bae6322ee5cc12679baba57c4fea561fb50c7975"
+        previous_sha256 = "67cbadaa7dece4e009427fb0c5c2069fe7982c2a5b8cf23d3c6c8f14453bae3b"
+        previous_bytes = subprocess.check_output(
+            ["git", "show", f"{previous_commit}:{gate.MANIFEST.as_posix()}"],
+            cwd=gate.ROOT,
+        )
+        self.assertEqual(hashlib.sha256(previous_bytes).hexdigest(), previous_sha256)
+        previous = json.loads(previous_bytes)
+        recapture = manifest["provenance"]["tail_clip_gain_recapture"]
+        self.assertEqual(recapture["previous_manifest_commit"], previous_commit)
+        self.assertEqual(recapture["previous_manifest_sha256"], previous_sha256)
+        self.assertEqual(recapture["contract_revision"], "tail-clip-gain-1")
+        ref_patch = gate.ROOT / gate.MANIFEST.parent / "tail-clip-gain-continuation.patch"
+        self.assertEqual(
+            hashlib.sha256(ref_patch.read_bytes()).hexdigest(),
+            "706e03a699581aed3124e601d11464b498912d76f954e06e1f7c7523c5540059",
+        )
+        for key, value in previous["provenance"].items():
+            self.assertEqual(manifest["provenance"][key], value)
+        self.assertEqual(manifest["inputs"], previous["inputs"])
+        self.assertEqual(manifest["schema_version"], previous["schema_version"])
         frozen = {
-            "constructors": (16, "4b98cf35d42b9b1dee14edc0572c703b4bdc9e5290086b4a50fb5909d424302a"),
-            "terminal": (28, "6a33a9b48b79ed17571480e39e44257b260588fcd592f373031b7d7cbb0b9f5c"),
-            "lifecycle": (48, "61321ba0c56fd3feb2baf61e63e4c093e84db33e339063265453b8af8c81c2a6"),
+            "constructors": (16, 16, "4b98cf35d42b9b1dee14edc0572c703b4bdc9e5290086b4a50fb5909d424302a",
+                             "de0cbbfd7afee2d3f774c12679c3e6964fc714bc6fa95c8f60a895b7e76f1e53"),
+            "terminal": (28, 28, "6a33a9b48b79ed17571480e39e44257b260588fcd592f373031b7d7cbb0b9f5c",
+                         "2a95007bc2f6415db435f24fa2b415f804afd480e1f336a7af20b3b3a38d101a"),
+            "lifecycle": (48, 44, "61321ba0c56fd3feb2baf61e63e4c093e84db33e339063265453b8af8c81c2a6",
+                          "5c2f4866a7b09f085b6d8163bb69bf0395fa388f6e9984e6de161ce36b6da883"),
         }
-        for name, (cases, digest) in frozen.items():
+        for name, (cases, changes, previous_digest, corrected_digest) in frozen.items():
             suite = manifest["suites"][name]
+            old_suite = previous["suites"][name]
             self.assertEqual(suite["cases"], cases)
             self.assertEqual(len(suite["files"]), cases * 2)
-            encoded = json.dumps(suite["files"], sort_keys=True, separators=(",", ":")).encode()
-            self.assertEqual(hashlib.sha256(encoded).hexdigest(), digest)
+            self.assertEqual(
+                {key: value for key, value in suite.items() if key != "files"},
+                {key: value for key, value in old_suite.items() if key != "files"},
+            )
+            self.assertEqual(set(suite["files"]), set(old_suite["files"]))
+            for files, digest in ((old_suite["files"], previous_digest),
+                                  (suite["files"], corrected_digest)):
+                encoded = json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
+                self.assertEqual(hashlib.sha256(encoded).hexdigest(), digest)
+            changed = 0
+            for filename, record in suite["files"].items():
+                old = old_suite["files"][filename]
+                self.assertEqual(record["bytes"], old["bytes"])
+                if record != old:
+                    self.assertTrue(filename.endswith(".f32le"))
+                    self.assertGreater(record["bytes"], 0)
+                    changed += 1
+            self.assertEqual(changed, changes)
         gate.verify_inputs(gate.ROOT, manifest)
 
     def test_release_lock_admission_is_version_only_and_preserves_frozen_hash(self):

@@ -615,3 +615,81 @@ fn streaming_splice_admits_only_an_explicit_null_bed_without_claiming_a_binding(
         Err(PayloadDecodeError::ProgrammeLayout(_))
     ));
 }
+
+#[test]
+fn explicit_splice_tail_preserves_the_outgoing_clip_gain() {
+    // One valid full-coarse matrix with a nonzero first coefficient. These
+    // are actual parsed JOC payloads; the PCM is a numerical codec input,
+    // not a rendered speaker signal. Inactive OAMD here exercises raw row
+    // reconstruction without making any semantic object-audio claim.
+    let joc = |sequence: u16, clip_x: u8, present: bool| {
+        let mut bits = Vec::new();
+        for (value, width) in [
+            (0, 3),
+            (0, 6),
+            (0, 3),
+            (u64::from(clip_x), 3),
+            (0, 5),
+            (u64::from(sequence), 10),
+            (u64::from(present), 1),
+        ] {
+            push(&mut bits, value, width);
+        }
+        if present {
+            push(&mut bits, 0, 7); // one-band full coarse smooth matrix
+            push(&mut bits, 3, 2); // Huffman symbol 1
+            for _ in 1..5 {
+                push(&mut bits, 0, 1); // Huffman symbol 0
+            }
+        }
+        pack(bits)
+    };
+    let config = PayloadDecoderConfig {
+        reference_screen: None,
+        oamd: OamdDecoderConfig::default(),
+    };
+    let oamd = inactive_oamd_payload();
+    let mut input = vec![vec![0.0; 1536]; 5];
+    input[0][1535] = 0.125;
+    let silence = vec![vec![0.0; 1536]; 5];
+    for (old_gain, new_gain) in [(3, 5), (5, 3), (4, 3)] {
+        let first = joc(0, old_gain, true);
+        let continued = joc(1, old_gain, false);
+        let spliced = joc(0, new_gain, true);
+        let frame = |idx, payload, pcm| JocFrameInput {
+            sample_rate: 48_000,
+            frame_index: idx,
+            downmix_pcm: pcm,
+            base_lfe_pcm: None,
+            joc_payload: payload,
+            oamd_payload: &oamd,
+        };
+        let mut reference = PayloadDecoder::streaming(config);
+        reference.decode_frame(frame(0, &first, &input)).unwrap();
+        let reference = reference
+            .decode_frame(frame(1, &continued, &silence))
+            .unwrap();
+        let expected = &reference.decoded.reconstruction_basis.rows[0];
+        let mut eof = PayloadDecoder::streaming(config);
+        eof.decode_frame(frame(0, &first, &input)).unwrap();
+        let (summary, eof_tail) = eof.finish_streaming_with_reconstruction_tail().unwrap();
+        assert_eq!(summary.duration_samples, 1536);
+        let mut joined = PayloadDecoder::streaming(config);
+        joined.decode_frame(frame(0, &first, &input)).unwrap();
+        let next = joined.decode_frame(frame(1, &spliced, &input)).unwrap();
+        assert!(next.decoded.state_reset);
+        assert_eq!(next.sample_range.start_sample, 1536);
+        let tail = joined
+            .take_splice_reconstruction_tail()
+            .expect("old epoch tail");
+        assert!(joined.take_splice_reconstruction_tail().is_none());
+        assert_eq!(tail, eof_tail);
+        assert!(tail.rows[0].iter().any(|sample| *sample != 0.0));
+        assert!(
+            tail.rows[0]
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+}

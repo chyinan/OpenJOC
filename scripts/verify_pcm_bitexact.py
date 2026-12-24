@@ -27,6 +27,12 @@ BASELINE_REVISION = "d2939cd835798d8c0593f42004ea0f16cc1318ce"
 # Cargo metadata used by the 0.18.0 allowance tests. It is not the PCM oracle.
 DEPENDENCY_FIXTURE_REVISION = "15aefe1baa7b40f37950df252b6dbf6179894d6d"
 BASELINE_LOCK_SHA256 = "503673e74e25c306b008e22787bb5f6040c2280b4bcadc75a674d6d75a3c7bc2"
+# Preserve d2939cd as the independent acoustic pin, but correct its
+# previously unscaled non-unity reconstruction drain. Both source hashes
+# are fixed; no candidate decoder file is copied into the oracle.
+BASELINE_TAIL_DECODER = "crates/openjoc-joc/src/decoder.rs"
+BASELINE_TAIL_ORIGINAL_SHA256 = "e650553481320b882e9cdc7a9eeedb541c17f964785b018f84614be6a08b88c6"
+BASELINE_TAIL_CORRECTED_SHA256 = "8cab1a3a2c787bd9a45977d61515c84571754875f92806031f5c30d8ba8dcd81"
 DEPENDENCY_FIXTURE_LOCK_SHA256 = "40f4a91c662652bef309f2bf57d01cfa811c5d004ebf9d194bf9e688d4ab45e7"
 DEFAULT_TOOLCHAIN = "1.89.0"
 PROBE = "crates/openjoc-api/examples/pcm_regression_probe.rs"
@@ -731,6 +737,56 @@ def install_baseline_feature_overlay(baseline_root: Path) -> None:
         path.write_bytes(expected)
 
 
+def expected_baseline_tail_decoder(original: bytes) -> bytes:
+    """Derive the exact historical tail correction from the pinned source."""
+    if hashlib.sha256(original).hexdigest() != BASELINE_TAIL_ORIGINAL_SHA256:
+        raise GateError("pinned baseline decoder source hash differs")
+    replacements = (
+        (b"    previous_matrices: Vec<Vec<[f64; QMF_SUBBANDS]>>,\n",
+         b"    previous_matrices: Vec<Vec<[f64; QMF_SUBBANDS]>>,\n"
+         b"    previous_clip_gain: Option<f64>,\n"),
+        (b"        let blocks = QMF_ROUNDTRIP_LATENCY_SAMPLES.div_ceil(QMF_SUBBANDS);\n",
+         b"        let clip_gain = self.previous_clip_gain.unwrap_or(1.0);\n"
+         b"        let blocks = QMF_ROUNDTRIP_LATENCY_SAMPLES.div_ceil(QMF_SUBBANDS);\n"),
+        (b"                row.extend_from_slice(&synthesis.synthesize(&subbands));\n",
+         b"                if clip_gain != 1.0 {\n"
+         b"                    for bin in &mut subbands {\n"
+         b"                        *bin *= clip_gain;\n"
+         b"                    }\n"
+         b"                }\n"
+         b"                row.extend_from_slice(&synthesis.synthesize(&subbands));\n"),
+        (b"        self.previous_matrices = previous;\n",
+         b"        self.previous_matrices = previous;\n"
+         b"        self.previous_clip_gain = Some(joc_clip_gain(\n"
+         b"            frame.clip_gain_x_bits,\n"
+         b"            frame.clip_gain_y_bits,\n"
+         b"        ));\n"),
+    )
+    result = original
+    for before, after in replacements:
+        if result.count(before) != 1:
+            raise GateError("pinned baseline tail correction marker differs")
+        result = result.replace(before, after, 1)
+    if hashlib.sha256(result).hexdigest() != BASELINE_TAIL_CORRECTED_SHA256:
+        raise GateError("corrected baseline decoder source hash differs")
+    return result
+
+
+def install_baseline_tail_clip_gain_overlay(baseline_root: Path) -> None:
+    """Install only the verified historical correction; reject local edits."""
+    if git_head(baseline_root) != BASELINE_REVISION:
+        raise GateError("tail correction requires the pinned baseline")
+    original = subprocess.check_output(
+        ["git", "show", f"HEAD:{BASELINE_TAIL_DECODER}"], cwd=baseline_root
+    )
+    expected = expected_baseline_tail_decoder(original)
+    path = baseline_root / BASELINE_TAIL_DECODER
+    if path.is_symlink() or path.read_bytes() not in (original, expected):
+        raise GateError("refusing to overwrite unexpected baseline tail decoder")
+    path.write_bytes(expected)
+
+
+
 HRTF_DATA_CRATES = (
     "openjoc-hrtf-sadie-ii-d1-ku100",
     "openjoc-hrtf-sadie-ii-d2-kemar",
@@ -993,9 +1049,9 @@ def validate_baseline_worktree(baseline_root: Path, candidate_root: Path) -> Non
         ).splitlines()
     )
     allowed_manifests = {"crates/openjoc-api/Cargo.toml", "crates/openjoc-eac3/Cargo.toml"}
-    if staged_changes or not tracked_changes.issubset(allowed_manifests):
+    if staged_changes or not tracked_changes.issubset(allowed_manifests | {BASELINE_TAIL_DECODER}):
         raise GateError(
-            f"frozen baseline contains changes outside allowlisted feature manifests: "
+            f"frozen baseline contains changes outside allowlisted feature manifests and tail correction: "
             f"staged={sorted(staged_changes)}, tracked={sorted(tracked_changes)}"
         )
     for package_path, package in (
@@ -1009,6 +1065,13 @@ def validate_baseline_worktree(baseline_root: Path, candidate_root: Path) -> Non
         expected = _expected_feature_manifest(committed, package)
         if current not in (committed, expected):
             raise GateError(f"frozen baseline {package_path} differs beyond the one-line allocator feature overlay")
+    if git_head(baseline_root) == BASELINE_REVISION or BASELINE_TAIL_DECODER in tracked_changes:
+        path = baseline_root / BASELINE_TAIL_DECODER
+        original = subprocess.check_output(
+            ["git", "show", f"HEAD:{BASELINE_TAIL_DECODER}"], cwd=baseline_root
+        )
+        if path.is_symlink() or path.read_bytes() != expected_baseline_tail_decoder(original):
+            raise GateError("frozen baseline requires the exact tail clip-gain correction")
     untracked = set(
         subprocess.check_output(
             ["git", "ls-files", "--others", "--exclude-standard"], cwd=baseline_root, text=True

@@ -60,6 +60,7 @@ fn synthetic_payload(
     sparse: bool,
     sequence_count: u16,
     object_present: bool,
+    clip_gain_bits: (u8, u8),
 ) -> Vec<u8> {
     assert!(sequence_count <= 1023);
     let tables = all_huffman_tables();
@@ -67,8 +68,8 @@ fn synthetic_payload(
     push_bits(&mut bits, u64::from(downmix_index), 3);
     push_bits(&mut bits, 0, 6); // one object
     push_bits(&mut bits, 0, 3); // no extension
-    push_bits(&mut bits, 0, 3); // clip gain X
-    push_bits(&mut bits, 0, 5); // clip gain Y
+    push_bits(&mut bits, u64::from(clip_gain_bits.0), 3); // clip gain X
+    push_bits(&mut bits, u64::from(clip_gain_bits.1), 5); // clip gain Y
     push_bits(&mut bits, u64::from(sequence_count), 10);
     push_bits(&mut bits, u64::from(object_present), 1);
     if !object_present {
@@ -562,7 +563,7 @@ fn reconstruction_timing_is_opt_in_and_tracks_qmf_stages() {
 fn idx234_full_and_sparse_payloads_decode_the_declared_input_dimensions() {
     for (downmix_index, channel_count) in [(2, 7), (3, 5), (4, 7)] {
         for sparse in [false, true] {
-            let payload = synthetic_payload(downmix_index, channel_count, sparse, 1, true);
+            let payload = synthetic_payload(downmix_index, channel_count, sparse, 1, true, (0, 0));
             let inputs = synthetic_inputs(channel_count);
             let mut decoder_state = JocDecoderState::new();
             let (frame, decoded) = decoder_state
@@ -622,14 +623,14 @@ fn phase_shift_indices_do_not_rotate_pcm_again() {
         let mut base_state = JocDecoderState::new();
         let (_, base) = base_state
             .decode_payload(
-                &synthetic_payload(base_index, channel_count, false, 1, true),
+                &synthetic_payload(base_index, channel_count, false, 1, true, (0, 0)),
                 &inputs,
             )
             .expect("base synthetic payload");
         let mut phase_state = JocDecoderState::new();
         let (_, phase) = phase_state
             .decode_payload(
-                &synthetic_payload(phase_index, channel_count, false, 1, true),
+                &synthetic_payload(phase_index, channel_count, false, 1, true, (0, 0)),
                 &inputs,
             )
             .expect("phase-index synthetic payload");
@@ -653,7 +654,7 @@ fn quadrature_pcm_preserves_history_until_a_splice_or_profile_change() {
     for (sequence, profile) in [(1, 3), (2, 3), (0, 3), (1, 0), (2, 3)] {
         let (_, decoded) = state
             .decode_payload(
-                &synthetic_payload(profile, 5, false, sequence, true),
+                &synthetic_payload(profile, 5, false, sequence, true, (0, 0)),
                 &downmix,
             )
             .expect("valid access unit");
@@ -682,7 +683,7 @@ fn idx234_payload_state_reuses_absent_objects_resets_and_resets_on_topology_chan
         let mut state = JocDecoderState::new();
         let (first_frame, first) = state
             .decode_payload(
-                &synthetic_payload(downmix_index, channel_count, false, 1, true),
+                &synthetic_payload(downmix_index, channel_count, false, 1, true, (0, 0)),
                 &inputs,
             )
             .expect("present idx2/idx3/idx4 payload");
@@ -693,7 +694,7 @@ fn idx234_payload_state_reuses_absent_objects_resets_and_resets_on_topology_chan
 
         let (reused_frame, reused) = state
             .decode_payload(
-                &synthetic_payload(downmix_index, channel_count, false, 2, false),
+                &synthetic_payload(downmix_index, channel_count, false, 2, false, (0, 0)),
                 &inputs,
             )
             .expect("absent idx2/idx3/idx4 payload");
@@ -706,7 +707,7 @@ fn idx234_payload_state_reuses_absent_objects_resets_and_resets_on_topology_chan
 
         let (reset_frame, reset) = state
             .decode_payload(
-                &synthetic_payload(downmix_index, channel_count, false, 0, false),
+                &synthetic_payload(downmix_index, channel_count, false, 0, false, (0, 0)),
                 &inputs,
             )
             .expect("sequence-zero idx2/idx3/idx4 payload");
@@ -734,15 +735,108 @@ fn idx234_payload_state_reuses_absent_objects_resets_and_resets_on_topology_chan
     let mut transition_state = JocDecoderState::new();
     transition_state
         .decode_payload(
-            &synthetic_payload(3, 5, false, 1, true),
+            &synthetic_payload(3, 5, false, 1, true, (0, 0)),
             &single_timeslot_inputs(5),
         )
         .expect("5-channel idx3 transition source");
     let (_, transitioned) = transition_state
         .decode_payload(
-            &synthetic_payload(2, 7, false, 2, true),
+            &synthetic_payload(2, 7, false, 2, true, (0, 0)),
             &single_timeslot_inputs(7),
         )
         .expect("7-channel idx2 transition target");
     assert!(transitioned.state_reset);
+}
+
+#[test]
+fn eof_reconstruction_tail_preserves_the_last_committed_clip_gain() {
+    use openjoc_joc::{
+        FLAT7_QMF_LATENCY_SAMPLES, QMF_ROUNDTRIP_LATENCY_SAMPLES, parse_joc_payload,
+    };
+
+    // A valid inherited matrix on a zero-input continuation provides an
+    // independent reference for the decoder-owned EOF tail. Exercise all
+    // admitted JOC downmix indices, and both regular and Flat7 filterbanks.
+    for (index, channel_count, single_precision) in [
+        (0, 5, false),
+        (1, 7, true),
+        (2, 7, false),
+        (3, 5, false),
+        (3, 5, true),
+        (4, 7, false),
+    ] {
+        let input: Vec<Vec<f64>> = (1..=channel_count)
+            .map(|channel| {
+                let mut pcm = vec![0.0; 1536];
+                for sample in [0, 63, 575, 1024, 1510, 1535] {
+                    pcm[sample] = f64::from(channel) * 0.001;
+                }
+                pcm
+            })
+            .collect();
+        let silence = vec![vec![0.0; 1536]; usize::from(channel_count)];
+        let decode = |decoder: &mut JocDecoderState, seq, present, gain, pcm: &[Vec<f64>]| {
+            let payload = synthetic_payload(index, channel_count, false, seq, present, gain);
+            let frame = parse_joc_payload(&payload).expect("valid payload");
+            if index == 1 {
+                decoder
+                    .decode_flat7_pcm_frame(&frame, pcm)
+                    .expect("Flat7 PCM")
+            } else {
+                decoder.decode_pcm_frame(&frame, pcm).expect("JOC PCM")
+            }
+        };
+        let latency = if index == 1 {
+            FLAT7_QMF_LATENCY_SAMPLES
+        } else {
+            QMF_ROUNDTRIP_LATENCY_SAMPLES
+        };
+
+        for gain in [(4, 0), (3, 0), (5, 0), (4, 7)] {
+            let mut decoder = JocDecoderState::new();
+            decoder.set_single_precision_matrix_timing(single_precision);
+            decode(&mut decoder, 0, true, (4, 0), &input);
+            decode(&mut decoder, 1, true, gain, &input);
+
+            // Last (not first) frame's gain is authoritative. Flushing a
+            // clone models the old state before an in-band splice.
+            let mut eof = decoder.clone();
+            let tail = eof.flush_reconstruction();
+            assert_eq!(tail.rows.len(), 1);
+            assert_eq!(tail.rows[0].len(), latency);
+            assert_eq!(eof.flush_reconstruction().rows, [] as [Vec<f64>; 0]);
+
+            let continuation = decode(&mut decoder.clone(), 2, false, gain, &silence);
+            assert!(!continuation.state_reset);
+            let expected = &continuation.reconstruction_basis.rows[0][..latency];
+            assert!(expected.iter().any(|sample| *sample != 0.0));
+            assert!(
+                tail.rows[0]
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "idx {index}, precision {single_precision}, clip gain {gain:?}"
+            );
+
+            // New epoch at a different gain must use fresh state, while the
+            // already obtained old tail remains attributable to old samples.
+            let mut fresh = JocDecoderState::new();
+            fresh.set_single_precision_matrix_timing(single_precision);
+            let new_frame = decode(&mut fresh, 0, true, (4, 0), &input);
+            let reset = decode(&mut decoder, 0, true, (4, 0), &input);
+            assert!(reset.state_reset);
+            assert_eq!(reset.reconstruction_basis, new_frame.reconstruction_basis);
+            assert_eq!(decoder.flush_reconstruction(), fresh.flush_reconstruction());
+
+            // Explicit reset clears the previous gain as well as filter state.
+            decoder.reset();
+            let mut fresh = JocDecoderState::new();
+            fresh.set_single_precision_matrix_timing(single_precision);
+            assert_eq!(
+                decode(&mut decoder, 0, true, gain, &input).reconstruction_basis,
+                decode(&mut fresh, 0, true, gain, &input).reconstruction_basis
+            );
+            assert_eq!(decoder.flush_reconstruction(), fresh.flush_reconstruction());
+        }
+    }
 }
