@@ -303,8 +303,6 @@ jobs:
             mingw-w64-x86_64-SDL2
             mingw-w64-x86_64-lcms2
             mingw-w64-x86_64-vulkan-loader
-            mingw-w64-x86_64-gstreamer
-            mingw-w64-x86_64-gst-plugins-base
 
       # MSYS2 removed LuaJIT from the MINGW64 repository during its deprecation.
       # Keep the MSVCRT/MinGW ABI: do not substitute the UCRT64 or MSYS package.
@@ -340,6 +338,33 @@ jobs:
           pacman --config "$package_dir/pacman.conf" --noconfirm -U "$package"
           /mingw64/bin/luajit.exe -e 'assert(jit.os == "Windows" and jit.arch == "x64"); print(jit.version)'
           pkg-config --modversion luajit
+
+      # These two MINGW64 packages are also absent from the current pacman index.
+      # Install the matching signed pair in one transaction, retaining the MSVCRT ABI.
+      - name: Install pinned native MINGW64 GStreamer
+        run: |
+          set -euo pipefail
+          package_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$package_dir"' EXIT
+          cd "$package_dir"
+          packages=(
+            mingw-w64-x86_64-gstreamer-1.28.10-1-any.pkg.tar.zst
+            mingw-w64-x86_64-gst-plugins-base-1.28.10-1-any.pkg.tar.zst
+          )
+          for package in "${packages[@]}"; do
+            url="https://repo.msys2.org/mingw/mingw64/$package"
+            curl --fail --location --retry 3 --output "$package" "$url"
+            curl --fail --location --retry 3 --output "$package.sig" "$url.sig"
+          done
+          printf '%s  %s\n' \
+            4505d3ec6dca5c54d9dfb0f63499b2ce923cc90af2eec7bce31a1e9c60cdf947 "${packages[0]}" \
+            52f9ee63f1164f35ec7acd95502e30e6121e166aa3ffb6836a79a73c45de4525 "${packages[1]}" \
+            | sha256sum --check --strict
+          cat /etc/pacman.conf > "$package_dir/pacman.conf"
+          printf '\n[options]\nLocalFileSigLevel = Required TrustedOnly\n' >> "$package_dir/pacman.conf"
+          pacman --config "$package_dir/pacman.conf" --noconfirm -U --print "${packages[@]}"
+          pacman --config "$package_dir/pacman.conf" --noconfirm -U "${packages[@]}"
+          pkg-config --modversion gstreamer-1.0 gstreamer-base-1.0 gstreamer-audio-1.0
 
       - name: Test the mocked mpv settings menu
         run: luajit integrations/mpv/test-openjoc-settings.lua
