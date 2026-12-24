@@ -11,7 +11,9 @@ use openjoc_scene::{
     Position, SemanticBindingState, admit_decoded_joc_binding,
 };
 mod coordinate;
+mod epoch;
 use coordinate::{AdmCartesianPosition, OamdCartesianPosition};
+pub use epoch::{AdmEpochTransport, AdmSourceEpoch, AdmSourceEpochReport};
 use serde::Serialize;
 use std::fmt::Write as _;
 use std::{
@@ -898,60 +900,22 @@ impl AdmExportPlan {
                 "decoded JOC/OAMD object population differs from the ADM plan".to_owned(),
             ));
         }
-        let bound_objects = profile
-            .bind_decoded_objects()
-            .map_err(|error| AdmError::UnsupportedDynamicMetadata(error.to_string()))?;
-        let mut dynamic_blocks = Vec::with_capacity(bound_objects.len());
-        for bound in &bound_objects {
-            let updates = metadata_timeline
-                .iter()
-                .filter(|update| {
-                    update.object_id == u32::try_from(bound.oamd_total_index.0).unwrap_or(u32::MAX)
-                })
-                .collect::<Vec<_>>();
-            if updates.is_empty() {
-                return Err(AdmError::UnsupportedDynamicMetadata(format!(
-                    "no OAMD metadata updates for admitted dynamic ordinal {}",
-                    bound.oamd_dynamic_ordinal.0
-                )));
-            }
-            if updates.iter().any(|update| !update.active) {
-                return Err(AdmError::UnsupportedDynamicMetadata(format!(
-                    "inactive transition is not admitted for dynamic ordinal {}",
-                    bound.oamd_dynamic_ordinal.0
-                )));
-            }
-            let mut blocks = Vec::with_capacity(updates.len());
-            for (index, update) in updates.iter().enumerate() {
-                let next_start = updates
-                    .get(index + 1)
-                    .map_or(self.duration_samples, |next| next.start_sample);
-                if update.start_sample >= next_start || next_start > self.duration_samples {
-                    return Err(AdmError::UnsupportedDynamicMetadata(format!(
-                        "non-contiguous OAMD timing for dynamic ordinal {}",
-                        bound.oamd_dynamic_ordinal.0
-                    )));
-                }
-                let position = position_for_adm(&update.position)?;
-                blocks.push(AdmDynamicBlock {
-                    start_sample: update.start_sample,
-                    duration_samples: next_start - update.start_sample,
-                    position,
-                });
-            }
-            if blocks[0].start_sample != 0
-                || blocks.last().is_none_or(|block| {
-                    block.start_sample + block.duration_samples != self.duration_samples
-                })
-            {
-                return Err(AdmError::UnsupportedDynamicMetadata(format!(
-                    "dynamic ordinal {} does not cover the complete programme",
-                    bound.oamd_dynamic_ordinal.0
-                )));
-            }
-            dynamic_blocks.push(blocks);
-        }
+        let dynamic_blocks = epoch::dynamic_blocks_for_epoch(
+            metadata_timeline,
+            profile,
+            0,
+            self.duration_samples,
+            self.duration_samples,
+        )?;
 
+        self.apply_bound_dynamic_blocks(dynamic_blocks, profile.profile_name())
+    }
+
+    fn apply_bound_dynamic_blocks(
+        &mut self,
+        dynamic_blocks: Vec<Vec<AdmDynamicBlock>>,
+        profile_name: &'static str,
+    ) -> Result<(), AdmError> {
         for (index, blocks) in dynamic_blocks.into_iter().enumerate() {
             let track = self
                 .tracks
@@ -973,7 +937,7 @@ impl AdmExportPlan {
         self.report.unsupported_binding_reason = None;
         self.report.semantic_binding_state = "resolved_within_carrier";
         self.report.decoded_joc_object_binding_state = "resolved_within_carrier";
-        self.report.decoded_joc_binding_profile = Some(profile.profile_name());
+        self.report.decoded_joc_binding_profile = Some(profile_name);
         self.report.generated_signal_identities = self
             .tracks
             .iter()
@@ -1025,6 +989,11 @@ impl AdmExportPlan {
 
     fn refresh_serialized_layout(&mut self) -> Result<(), AdmError> {
         let axml_len = u64::try_from(self.xml.len()).map_err(|_| AdmError::SizeOverflow)?;
+        if axml_len > MAX_AXML_BYTES {
+            return Err(AdmError::InvalidScene(
+                "generated ADM XML exceeds the existing 64 MiB validation boundary".to_owned(),
+            ));
+        }
         let chna_len =
             u64::try_from(chna_payload(&self.tracks)?.len()).map_err(|_| AdmError::SizeOverflow)?;
         let dbmd_len = u64::try_from(dbmd_payload().len()).map_err(|_| AdmError::SizeOverflow)?;

@@ -667,6 +667,17 @@ impl PayloadDecoder {
             .map_err(Into::into)
     }
 
+    /// Finishes a retained diagnostic scene without altering its causal
+    /// reconstruction rows, returning the actual terminal QMF tail separately.
+    /// A caller aligning a capture must keep source epoch boundaries and the
+    /// active filterbank timing; this tail closes only the final epoch.
+    pub fn finish_with_reconstruction_tail(
+        mut self,
+    ) -> Result<(ObjectScene, ReconstructionBasis), PayloadDecodeError> {
+        let tail = self.joc.flush_reconstruction();
+        Ok((self.finish()?, tail))
+    }
+
     /// Finalizes a streaming decoder without materializing a full scene.
     pub fn finish_streaming(self) -> Result<StreamingSceneSummary, PayloadDecodeError> {
         self.builder

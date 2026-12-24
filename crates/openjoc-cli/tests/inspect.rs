@@ -349,6 +349,71 @@ fn five_channel_audio_frame(emdf: &[u8]) -> Vec<u8> {
 }
 
 fn audio_frame_with_metadata(emdf: &[u8], addbsi: &[u8], base_lfe: bool) -> Vec<u8> {
+    audio_frame_with_metadata_and_lfe(emdf, addbsi, base_lfe, false)
+}
+
+// The optional LFE control uses ordinary allocated signed mantissas, not
+// manually injected PCM; the full-band and LFE extents share normal grouping.
+fn audio_frame_with_metadata_and_lfe(
+    emdf: &[u8],
+    addbsi: &[u8],
+    base_lfe: bool,
+    nonzero_lfe: bool,
+) -> Vec<u8> {
+    assert!(!nonzero_lfe || base_lfe);
+    let coarse = if nonzero_lfe { 24 } else { 0 };
+    let exponent = if nonzero_lfe { 6 } else { 0 };
+    let parameters = openjoc_eac3::BitAllocationParameters {
+        slow_decay_code: 2,
+        fast_decay_code: 1,
+        slow_gain_code: 1,
+        db_per_bit_code: 2,
+        floor_code: 7,
+    };
+    let baps = |n| {
+        openjoc_eac3::compute_element_bap(
+            &vec![exponent; n],
+            0,
+            n,
+            parameters,
+            4,
+            coarse,
+            0,
+            0,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let full_band_baps = if nonzero_lfe { baps(73) } else { vec![0; 73] };
+    let lfe_baps = if nonzero_lfe { baps(7) } else { vec![0; 7] };
+    assert!(
+        !nonzero_lfe || lfe_baps.iter().any(|&bap| bap != 0),
+        "LFE control must allocate nonzero bits: {lfe_baps:?}"
+    );
+    let write_mantissas = |bits: &mut Bits| {
+        let mut used = [0_u8; 16];
+        for &bap in (0..5)
+            .flat_map(|_| full_band_baps.iter())
+            .chain(lfe_baps.iter().take(if base_lfe { 7 } else { 0 }))
+        {
+            if bap == 0 {
+                continue;
+            }
+            let q = openjoc_eac3::mantissa_quantizer(bap).unwrap();
+            if used[usize::from(bap)] == 0 {
+                // Code zero is a valid nonzero symmetric quantization group.
+                // Asymmetric quantizers get a small positive signed value.
+                let code = if q.symmetric {
+                    0
+                } else {
+                    1_u64 << (q.group_bits - 2)
+                };
+                bits.push(code, q.group_bits);
+            }
+            used[usize::from(bap)] = (used[usize::from(bap)] + 1) % q.group_size;
+        }
+    };
     let size = 4096;
     let mut bits = Bits::default();
     for (value, width) in [
@@ -394,38 +459,40 @@ fn audio_frame_with_metadata(emdf: &[u8], addbsi: &[u8], base_lfe: bool) -> Vec<
     for _ in 0..5 {
         bits.push(0, 5); // converter exponent strategy
     }
-    bits.push(0, 6); // frame coarse SNR
+    bits.push(u64::from(coarse), 6); // frame coarse SNR
     bits.push(0, 4); // frame fine SNR
     bits.push(0, 1); // no block-start information
 
-    // First audio block: all BAPs become zero because the frame SNR offsets are
-    // zero. The exponents remain valid and provide the 73-bin channel extent.
+    // First audio block: zero-SNR controls omit mantissas; the nonzero
+    // LFE control writes actual allocated mantissas for each element.
     bits.push(0, 1); // dynamic range absent
     bits.push(0, 1); // no SPX
     for _ in 0..5 {
         bits.push(0, 6); // channel bandwidth code
     }
     for _ in 0..5 {
-        bits.push(0, 4); // initial exponent
+        bits.push(u64::from(exponent), 4); // initial exponent
         for _ in 0..24 {
             bits.push(62, 7); // zero D15 exponent deltas
         }
         bits.push(0, 2); // gain range
     }
     if base_lfe {
-        bits.push(0, 4);
+        bits.push(u64::from(exponent), 4);
         bits.push(62, 7);
         bits.push(62, 7);
     }
     bits.push(0, 1); // converter SNR offset absent
+    write_mantissas(&mut bits);
 
-    // Following blocks reuse exponents and all optional state. They contain no
-    // mantissa words because the zero-SNR special case keeps every BAP zero.
+    // Following blocks reuse exponents and all optional state.
     for _ in 1..6 {
         bits.push(0, 1); // dynamic range absent
         bits.push(0, 1); // SPX strategy reused
         bits.push(0, 1); // converter SNR offset absent
+        write_mantissas(&mut bits);
     }
+    assert!(bits.0.len() + emdf.len() * 8 + 32 <= size * 8);
 
     bits.0.resize(size * 8, false);
     let auxdatae_position = size * 8 - 18;
@@ -514,6 +581,26 @@ fn synthetic_joc_compressed_input() -> Vec<u8> {
     let emdf = joc_emdf(&inactive_oamd(), &bounded_one_object_joc());
     (0..8)
         .flat_map(|_| five_channel_audio_frame(&emdf))
+        .collect()
+}
+
+fn consecutive_adm_fixture(value: u16, count: u16) -> Vec<u8> {
+    (0..count)
+        .flat_map(|offset| {
+            let mut joc = one_object_joc_with_huffman_value(value);
+            // The ten sequence bits occupy bit 20..30 in the legal JOC syntax.
+            let seq = 42 + offset;
+            for bit in 0..10 {
+                let index = 20 + bit;
+                let mask = 0x80 >> (index % 8);
+                if seq & (1 << (9 - bit)) != 0 {
+                    joc[index / 8] |= mask;
+                } else {
+                    joc[index / 8] &= !mask;
+                }
+            }
+            five_channel_audio_frame(&joc_emdf(&inactive_oamd(), &joc))
+        })
         .collect()
 }
 
@@ -1226,6 +1313,520 @@ fn collect_binaural_session_frames(
     output
 }
 
+fn epoch_dynamic_oamd(count: u8, x: u64, warp3: bool) -> Vec<u8> {
+    let mut prefix = Vec::new();
+    for (value, width) in [
+        (0, 2),
+        (u64::from(count), 5),
+        (1, 1),
+        (1, 1),
+        (0, 1),
+        (1 + u64::from(warp3), 4),
+    ] {
+        push(&mut prefix, value, width);
+    }
+    let mut element = vec![false];
+    for (value, width) in [(0, 2 + 3 + 6 + 2), (1, 1), (1, 1), (0, 1)] {
+        push(&mut element, value, width);
+    }
+    for _ in 0..count {
+        for (value, width) in [
+            (0, 1),
+            (0, 2),
+            (1, 1),
+            (x, 6),
+            (31, 6),
+            (1, 1),
+            (12, 4),
+            (0, 1 + 3 + 1 + 2 + 1 + 1 + 1),
+        ] {
+            push(&mut element, value, width);
+        }
+    }
+    // OAMD variable_bits_max(width=4): larger legal object elements use
+    // one continuation group before their final size nibble.
+    let size = element.len().div_ceil(8);
+    let n = (size - 1) as u64;
+    push(&mut prefix, 1, 4);
+    if n >= 16 {
+        push(&mut prefix, n / 16 - 1, 4);
+        push(&mut prefix, 1, 1);
+    }
+    push(&mut prefix, n % 16, 4);
+    push(&mut prefix, 0, 1);
+    element.resize(size * 8, false);
+    prefix.extend(element);
+    if warp3 {
+        push_element(
+            &mut prefix,
+            2,
+            1,
+            &[false, true, true, true, false, true, false, true],
+        );
+    }
+    pack(prefix)
+}
+
+fn epoch_joc(count: u8, sequence: u16, symbol: u16) -> Vec<u8> {
+    let mut bits = Vec::new();
+    for (value, width) in [
+        (3, 3),
+        (u64::from(count - 1), 6),
+        (0, 3),
+        (2, 3),
+        (17, 5),
+        (u64::from(sequence), 10),
+    ] {
+        push(&mut bits, value, width);
+    }
+    for _ in 0..count {
+        push(&mut bits, 1, 1);
+        push(&mut bits, 0, 7);
+    }
+    let codeword = huffman_codeword_for(all_huffman_tables()[0].nodes, symbol);
+    for row in 0..count {
+        for channel in 0..5 {
+            if channel == row % 5 {
+                bits.extend_from_slice(&codeword);
+            } else {
+                push(&mut bits, 0, 1);
+            }
+        }
+    }
+    pack(bits)
+}
+
+// Same legal standard-bed null/reset representation as the native
+// PayloadDecoder's standard_bed_splice regression. Its zero matrix is
+// independently verified by the ordinary decoder, not by the test label.
+fn epoch_standard_bed(sequence: u16, live: bool) -> Vec<u8> {
+    let mut j = Vec::new();
+    for (n, w) in [
+        (3, 3),
+        (14, 6),
+        (0, 3),
+        (4, 3),
+        (0, 5),
+        (u64::from(sequence), 10),
+    ] {
+        push(&mut j, n, w);
+    }
+    for _ in 0..15 {
+        push(&mut j, 1, 1);
+        push(&mut j, 0, 7);
+    }
+    for i in 0..75 {
+        if live && i == 0 {
+            push(&mut j, 3, 2);
+        } else {
+            push(&mut j, 0, 1);
+        }
+    }
+    let mut o = Vec::new();
+    for (n, w) in [
+        (0, 2),
+        (15, 5),
+        (0, 1),
+        (1, 4),
+        (9, 4),
+        (511, 10),
+        (0, 1),
+        (1, 4),
+        (1, 4),
+        (11, 4),
+        (0, 1),
+    ] {
+        push(&mut o, n, w);
+    }
+    push(&mut o, 0, 14);
+    push(&mut o, 1, 1);
+    for _ in 0..16 {
+        push(&mut o, 2, 5);
+    }
+    push(&mut o, 0, 1);
+    audio_frame_with_metadata_and_lfe(&joc_emdf(&pack(o), &pack(j)), &[0x01, 16], true, true)
+}
+
+fn epoch_dynamic_au(count: u8, sequence: u16, x: u64, warp3: bool) -> Vec<u8> {
+    audio_frame_with_metadata_and_lfe(
+        &joc_emdf_for_profile(
+            &epoch_dynamic_oamd(count, x, warp3),
+            &epoch_joc(count, sequence, 1),
+            warp3,
+        ),
+        &[0x01, count + 1],
+        true,
+        true,
+    )
+}
+
+fn adm_chunk(wave: &[u8], id: [u8; 4]) -> &[u8] {
+    assert_eq!(&wave[..4], b"RIFF");
+    let mut pos = 12;
+    while pos + 8 <= wave.len() {
+        let size = u32::from_le_bytes(wave[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        if wave[pos..pos + 4] == id {
+            return &wave[pos + 8..pos + 8 + size];
+        }
+        pos += 8 + size + (size % 2);
+    }
+    panic!("missing ADM chunk {id:?}");
+}
+
+#[test]
+fn export_adm_explicit_source_epochs_keep_real_tails_and_transport_identity() {
+    let root = std::env::temp_dir().join(format!("openjoc-adm-epochs-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let prefix = [
+        epoch_dynamic_au(15, 1, 16, true),
+        epoch_dynamic_au(15, 2, 24, true),
+    ]
+    .concat();
+    let nulls = [epoch_standard_bed(0, false), epoch_standard_bed(0, false)].concat();
+    let resumed = [
+        epoch_dynamic_au(2, 0, 40, false),
+        epoch_dynamic_au(2, 1, 36, false),
+    ]
+    .concat();
+    let export = |name: &str, input: &[u8], policy: &str| {
+        let source = root.join(format!("{name}.ec3"));
+        let wave = root.join(format!("{name}.wav"));
+        fs::write(&source, input).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_openjoc"));
+        command.arg("export-adm").arg(&source).arg("-o").arg(&wave);
+        if policy != "best-effort" {
+            command.args(["--adm-policy", policy]);
+        }
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let validation = Command::new(env!("CARGO_BIN_EXE_openjoc"))
+            .arg("validate-adm")
+            .arg(&wave)
+            .output()
+            .unwrap();
+        assert!(
+            validation.status.success(),
+            "{}",
+            String::from_utf8_lossy(&validation.stderr)
+        );
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(wave.with_extension("adm-report.json")).unwrap())
+                .unwrap();
+        (fs::read(wave).unwrap(), report)
+    };
+    let (standalone, pr) = export("prefix", &prefix, "strict");
+    let frames = 3072;
+    let bytes_per_sample = 3;
+    let stride = 21 * bytes_per_sample;
+    let reference = adm_chunk(&standalone, *b"data");
+    assert_eq!(reference.len(), frames * stride);
+    assert!(
+        reference
+            .chunks_exact(stride)
+            .any(|f| f[6 * 3..].iter().any(|b| *b != 0))
+    );
+    assert_eq!(pr["reconstruction_pcm_time_domain"], "source_aligned");
+    let mixed = [prefix.clone(), nulls.clone()].concat();
+    let (wave, report) = export("mixed", &mixed, "best-effort");
+    let data = adm_chunk(&wave, *b"data");
+    assert_eq!(data.len(), 2 * frames * stride);
+    assert_eq!(
+        &data[..frames * stride],
+        reference,
+        "the previous epoch must include its real EOF-equivalent reconstruction tail"
+    );
+    assert!(
+        data[frames * stride..]
+            .chunks_exact(stride)
+            .all(|f| f[6 * 3..].iter().all(|b| *b == 0))
+    );
+    let epochs = report["source_reconstruction_epochs"].as_array().unwrap();
+    assert_eq!(epochs.len(), 3);
+    assert_eq!(epochs[0]["binding_state"], "resolved_within_epoch");
+    assert_eq!(epochs[0]["start_sample"], 0);
+    assert_eq!(epochs[0]["end_sample"], 3072);
+    for epoch in &epochs[1..] {
+        assert_eq!(epoch["binding_state"], "proven_null_reconstruction");
+        assert_eq!(epoch["transport_row_count"], 0);
+    }
+    assert_eq!(report["dynamic_objects_with_bound_pcm"], 15);
+    assert_eq!(report["decoded_joc_object_binding_state"], "epoch_scoped");
+    let xml = std::str::from_utf8(adm_chunk(&wave, *b"axml")).unwrap();
+    assert!(xml.contains("AO_100B"));
+    // A distinct future dynamic population does not inherit or overwrite the
+    // prior epoch's object slots; source-time silence remains explicit.
+    let resumed_stream = [mixed.clone(), resumed].concat();
+    let (wave, report) = export("resume", &resumed_stream, "best-effort");
+    let data = adm_chunk(&wave, *b"data");
+    let stride2 = 23 * 3;
+    assert_eq!(data.len(), 3 * frames * stride2);
+    for (a, b) in data[..frames * stride2]
+        .chunks_exact(stride2)
+        .zip(reference.chunks_exact(stride))
+    {
+        assert_eq!(&a[..stride], b);
+        assert!(a[stride..].iter().all(|v| *v == 0));
+    }
+    assert!(
+        data[frames * stride2..2 * frames * stride2]
+            .chunks_exact(stride2)
+            .all(|f| f[6 * 3..].iter().all(|b| *b == 0))
+    );
+    assert!(
+        data[2 * frames * stride2..]
+            .chunks_exact(stride2)
+            .all(|f| f[6 * 3..stride].iter().all(|b| *b == 0))
+    );
+    assert!(
+        data[2 * frames * stride2..]
+            .chunks_exact(stride2)
+            .any(|f| f[stride..].iter().any(|b| *b != 0))
+    );
+    assert_eq!(
+        report["source_reconstruction_epochs"][3]["first_transport_row"],
+        15
+    );
+    assert_eq!(
+        report["source_reconstruction_epochs"][3]["transport_row_count"],
+        2
+    );
+    // ADM transport position blocks retain real update timing. The old
+    // trajectory ends at its last position through the silent interval;
+    // the distinct resumed object starts with its own initial position.
+    let xml = std::str::from_utf8(adm_chunk(&wave, *b"axml")).unwrap();
+    for (id, rtime, duration, x) in [
+        (
+            "AB_00031007_00000001",
+            "00:00:00.000000000",
+            "00:00:00.032000000",
+            "-0.483871",
+        ),
+        (
+            "AB_00031007_00000002",
+            "00:00:00.032000000",
+            "00:00:00.160000000",
+            "-0.225806",
+        ),
+        (
+            "AB_00031016_00000001",
+            "00:00:00.000000000",
+            "00:00:00.160000000",
+            "0.290323",
+        ),
+        (
+            "AB_00031016_00000002",
+            "00:00:00.160000000",
+            "00:00:00.032000000",
+            "0.161290",
+        ),
+    ] {
+        let header = format!(r#"audioBlockFormatID="{id}" rtime="{rtime}" duration="{duration}""#);
+        let block = xml
+            .split_once(&header)
+            .unwrap()
+            .1
+            .split_once("</audioBlockFormat>")
+            .unwrap()
+            .0;
+        assert!(block.contains(&format!(r#"<position coordinate="X">{x}</position>"#)));
+    }
+    let mut decoder = openjoc_eac3::JocAccessUnitPcmDecoder::new();
+    let indexed = openjoc_eac3::index_syncframes(&resumed_stream).unwrap();
+    let units = openjoc_eac3::group_access_units(&indexed).unwrap();
+    let mut lfe_oracle = Vec::new();
+    for unit in units {
+        let pcm = decoder
+            .decode_pcm_planes_with_policy(
+                &resumed_stream,
+                &indexed,
+                unit,
+                &vec![0.0; 32768],
+                openjoc_eac3::InternalBasePolicy::CurrentDefault,
+            )
+            .unwrap();
+        let lfe = pcm.compatibility_pcm.lfe.unwrap();
+        assert_eq!(lfe, pcm.joc_input_pcm.lfe.unwrap());
+        for value in lfe {
+            let quantized = (value * 8_388_608.0)
+                .round()
+                .clamp(-8_388_608.0, 8_388_607.0) as i32;
+            lfe_oracle.extend_from_slice(&quantized.to_le_bytes()[..3]);
+        }
+    }
+    let exported_lfe = data
+        .chunks_exact(stride2)
+        .flat_map(|frame| frame[9..12].iter().copied())
+        .collect::<Vec<_>>();
+    assert_eq!(exported_lfe, lfe_oracle);
+    assert!(
+        exported_lfe
+            .chunks_exact(1536 * 3)
+            .all(|au| au.iter().any(|b| *b != 0))
+    );
+    assert_eq!(
+        report["source_reconstruction_epochs"][0]["binding_profile"],
+        "E_AC_3_JOC_OBSERVED_ORDINARY_COMPAT_WARP3_PROFILE"
+    );
+    // Strict retains its defined binding boundary; no nonzero unknown bed
+    // row or unsignalled discontinuity is silently skipped or relabeled.
+    for (name, bytes, policy) in [
+        ("strict-null", mixed, "strict"),
+        (
+            "nonzero-bed",
+            [prefix.clone(), epoch_standard_bed(0, true)].concat(),
+            "best-effort",
+        ),
+        (
+            "sequence-gap",
+            out_of_range_joc_compressed_input(),
+            "best-effort",
+        ),
+        (
+            "ordinary-gap",
+            synthetic_joc_compressed_input(),
+            "best-effort",
+        ),
+    ] {
+        let input = root.join(format!("{name}.ec3"));
+        let wave = root.join(format!("{name}.wav"));
+        fs::write(&input, bytes).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_openjoc"))
+            .arg("export-adm")
+            .arg(&input)
+            .arg("-o")
+            .arg(&wave)
+            .args(["--adm-policy", policy])
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "unexpected export for {name}");
+        assert!(!wave.exists());
+        assert!(!wave.with_extension("adm-report.json").exists());
+    }
+    // A new continuous capture retains the old raw diagnostic rows plus its
+    // actual QMF tail; export from it must equal the direct source exactly.
+    let capture = root.join("capture");
+    let input = root.join("prefix.ec3");
+    let result = Command::new(env!("CARGO_BIN_EXE_openjoc"))
+        .arg("decode")
+        .arg(&input)
+        .args(["--internal-base", "--output-format", "f64", "-o"])
+        .arg(&capture)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let captured = root.join("captured.wav");
+    let result = Command::new(env!("CARGO_BIN_EXE_openjoc"))
+        .arg("export-adm")
+        .arg(&capture)
+        .args(["--adm-policy", "strict", "-o"])
+        .arg(&captured)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read(&captured).unwrap(), standalone);
+    // Independently compute source-time sample k from raw causal sample
+    // k + the documented filterbank delay, concatenated with the actual tail.
+    let basis: openjoc_joc::ReconstructionBasis = serde_json::from_slice(
+        &fs::read(capture.join("diagnostics/reconstruction_basis.json")).unwrap(),
+    )
+    .unwrap();
+    let timing: serde_json::Value = serde_json::from_slice(
+        &fs::read(capture.join("diagnostics/reconstruction_tail.json")).unwrap(),
+    )
+    .unwrap();
+    let latency = timing["qmf_latency_samples"].as_u64().unwrap() as usize;
+    let tail: openjoc_joc::ReconstructionBasis =
+        serde_json::from_value(timing["tail"].clone()).unwrap();
+    assert_eq!(
+        latency,
+        openjoc_joc::ReconstructionOutputTimeline::qmf_latency_samples()
+    );
+    assert!(tail.rows.iter().flatten().any(|x| *x != 0.0));
+    let mut expected = vec![vec![]; basis.rows.len()];
+    let to_s24 = |v: f64| {
+        let word = (v * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32;
+        word.to_le_bytes()
+    };
+    for (row, raw) in basis.rows.iter().enumerate() {
+        assert_eq!(raw.len(), frames);
+        for &value in raw.iter().chain(&tail.rows[row]).skip(latency).take(frames) {
+            expected[row].extend_from_slice(&to_s24(value)[..3]);
+        }
+    }
+    for (sample, frame) in reference.chunks_exact(stride).enumerate() {
+        for (row, aligned) in expected.iter().enumerate() {
+            let offset = (6 + row) * 3;
+            assert_eq!(
+                &frame[offset..offset + 3],
+                &aligned[sample * 3..sample * 3 + 3]
+            );
+        }
+    }
+    // Older diagnostic captures never carried the actual delayed tail.
+    // Retain their existing raw samples instead of guessing or inventing it.
+    let manifest_path = capture.join("scene.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    assert_eq!(
+        manifest
+            .as_object_mut()
+            .unwrap()
+            .remove("source_reconstruction_timing")
+            .unwrap(),
+        "openjoc.causal-qmf-tail.v1"
+    );
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    fs::remove_file(capture.join("diagnostics/reconstruction_tail.json")).unwrap();
+    let legacy = root.join("legacy.wav");
+    let legacy_result = Command::new(env!("CARGO_BIN_EXE_openjoc"))
+        .arg("export-adm")
+        .arg(&capture)
+        .args(["--adm-policy", "strict", "-o"])
+        .arg(&legacy)
+        .output()
+        .unwrap();
+    assert!(
+        legacy_result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&legacy_result.stderr)
+    );
+    let legacy_bytes = fs::read(&legacy).unwrap();
+    for (sample, frame) in adm_chunk(&legacy_bytes, *b"data")
+        .chunks_exact(stride)
+        .enumerate()
+    {
+        for (row, raw) in basis.rows.iter().enumerate() {
+            let offset = (6 + row) * 3;
+            assert_eq!(&frame[offset..offset + 3], &to_s24(raw[sample])[..3]);
+        }
+    }
+    assert_ne!(legacy_bytes, standalone);
+    let legacy_report: serde_json::Value =
+        serde_json::from_slice(&fs::read(legacy.with_extension("adm-report.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        legacy_report["reconstruction_pcm_time_domain"],
+        "provided_capture_samples_unverified_alignment"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn export_adm_compressed_input_writes_report_validates_and_cleans_decode_root() {
     let _lock = ADM_EXPORT_TEST_LOCK.lock().expect("ADM export test lock");
@@ -1243,7 +1844,7 @@ fn export_adm_compressed_input_writes_report_validates_and_cleans_decode_root() 
     ));
     fs::create_dir_all(&root).expect("test directory");
     let input = root.join("input.ec3");
-    fs::write(&input, synthetic_joc_compressed_input()).expect("synthetic compressed input");
+    fs::write(&input, consecutive_adm_fixture(0, 8)).expect("synthetic compressed input");
     let wav_output = root.join("reconstructed.wav");
     let bw64_output = root.join("reconstructed.bw64");
     let report = root.join("reconstructed.adm-report.json");
@@ -1368,7 +1969,7 @@ fn export_adm_out_of_range_failure_preserves_existing_outputs_and_cleans_staging
     ));
     fs::create_dir_all(&root).expect("test directory");
     let input = root.join("out-of-range.ec3");
-    fs::write(&input, out_of_range_joc_compressed_input()).expect("synthetic compressed input");
+    fs::write(&input, consecutive_adm_fixture(48, 2)).expect("synthetic compressed input");
     let output = root.join("reconstructed.wav");
     let report = root.join("reconstructed.adm-report.json");
     fs::write(&output, b"previous output").expect("prior output");

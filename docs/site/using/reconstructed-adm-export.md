@@ -46,23 +46,63 @@ decoded object scene or export structure is invalid.
 
 `INPUT` may also be a captured OpenJOC scene directory or a complete
 `ObjectScene` JSON document. For raw E-AC-3 or seekable ordinary ISO BMFF, the
-CLI by default performs a lightweight sequential preflight, reopens the input once, and
-writes each bounded decoder AU directly from the renderer-independent
-reconstruction boundary into RIFF/RF64 ADM BWF. It does not create a captured scene or
+CLI performs a bounded sequential decode preflight, reopens the input once, and
+writes source-time-aligned reconstruction intervals into RIFF/RF64 ADM BWF. It does not create a captured scene or
 full-duration diagnostic row WAVs first. Explicit JSON and scene-directory
 inputs retain their existing diagnostic in-memory model.
 
 ## Production streaming and failure behavior
 
-Compressed-media preflight establishes the sample rate, exact sample duration,
-JOC/profile eligibility, stable ReconstructionBasis cardinality, Base LFE
-presence, metadata counts, final track order, and checked `u64` PCM size. A
-bounded first-AU PCM decode verifies the admitted Base topology; the PCM pass
-then occurs exactly once by default after reopening the seekable input.
+Compressed-media preflight decodes every source AU to establish the sample
+rate, exact sample duration, JOC/profile eligibility, source epochs, Base LFE
+presence, metadata and final track order. Both passes use the same native
+decoder and reconstruction timeline. The writing pass rechecks the plan and
+the digest of all source AUs before publication. Memory retains only bounded
+PCM for the current reconstruction interval, QMF latency/tail and the
+interleaving buffer, plus a size-limited XML/epoch metadata plan; PCM retention
+does not grow with programme duration.
 
-The streaming writer retains one decoded AU and one interleaving buffer. Its
-PCM retention is proportional to track count times maximum AU samples, not to
-programme duration. The 128 MiB diagnostic capture limit remains unchanged and
+The direct export removes the decoder's causal QMF delay and restores the
+actual tail at EOF and at an explicit JOC sequence-zero splice. Object PCM
+and OAMD events are on the source sample clock; independent Base LFE is not
+QMF-shifted. This corrects the earlier direct export's causal-row timing
+without changing the playback renderer or diagnostic row PCM. A new continuous
+fixed-topology capture records the filterbank delay and actual tail in
+`diagnostics/reconstruction_tail.json`, so a capture with exact PCM precision
+can export the same aligned rows. Older captures (or ones without a single
+continuous filterbank epoch) have no verified alignment marker: their
+provided samples are kept unchanged, with
+`reconstruction_pcm_time_domain: "provided_capture_samples_unverified_alignment"`
+in the report. Re-export from the original compressed source for verified
+alignment. Full mixed-topology retained scene capture is not supported; use
+direct `export-adm` instead.
+
+### Source programme epochs
+
+A JOC sequence-zero splice closes the previous source reconstruction and its
+tail. Admitted dynamic objects are bound only within that epoch. The exporter
+uses separate fixed ADM transport tracks for distinct epochs; they contain
+exact zero PCM outside their own source interval, with first/last positions
+extended into silence only to meet the ADM full-programme lifetime rule. No
+row identity or OAMD binding is inferred across a splice. In the default
+best-effort policy, a standard bed epoch whose non-LFE reconstruction and
+entire owned tail are proved exactly zero contributes no new object tracks,
+while retaining its actual independent Base LFE. It is not interpreted as an
+admitted spatial bed mapping. The adjacent `source_reconstruction_epochs`
+report states source sample intervals, AU counts, source populations, local
+binding profiles and transport row ranges; programme-wide identity remains
+unresolved across epochs. `--adm-policy strict` continues to reject unproved
+binding, even when its PCM contribution is zero.
+
+This does not relax topology, metadata or ADM validation. Unannounced
+sequence gaps, nonzero unsupported bed/ISF contributions, unresolved invalid
+layouts, rate or independent LFE-presence changes and exceeding the existing
+118-object/128-track limits fail explicitly. At least one reconstruction
+transport track is still required. No new flags or per-title fallback are
+needed; known ordinary compatibility carriers are selected by the existing
+per-AU profile resolution.
+
+ The 128 MiB diagnostic capture limit remains unchanged and
 continues to apply to explicit capture products, not production ADM export.
 
 Output is first written to a hidden sibling `partial` file. After exact sample
@@ -103,11 +143,14 @@ The ceiling also applies to the quantized file: if rounding would overshoot,
 the common gain uses the largest PCM24 magnitude at or below the target.
 Quiet programmes are never boosted. No limiter, per-object gain, clipping,
 re-timing, or change to OAMD metadata is involved. Non-finite PCM still fails.
-Compressed input takes **one additional full decode** to measure the peak,
-without retaining the programme PCM. Explicit scene inputs are measured in
+Compressed input measures peak during its existing complete decode preflight,
+without retaining the programme PCM or adding another decode pass. Explicit scene inputs are measured in
 their existing in-memory representation. The sidecar's optional
 `peak_attenuation` records `target_dbfs`, `pcm24_ceiling_linear`, `input_sample_peak` and `gain_linear`;
-`pcm_headroom_census` always describes the input **before** attenuation.
+`pcm_headroom_census` always describes the input **before** attenuation, on
+the source-aligned ADM transport rows: it counts their explicit inter-epoch
+zero padding and omits proven-null bed reconstruction rows that were not
+assigned transport tracks.
 
 Interactive stderr shows throttled analysis, export, finalization, and
 validation progress. Redirected/non-TTY execution is quiet apart from the final
@@ -275,8 +318,9 @@ directory, the CLI uses this optional label only for the report, never to
 grant a binding. Older captures, unrecognized labels and standalone
 `ObjectScene` JSON yield a `null` report profile: the object layout alone
 cannot distinguish these two carriers. This does not change the binding
-state or the audio. Re-export from the compressed source if the original
-profile is needed.
+state or the audio. Separately, the optional verified source timing marker
+controls alignment as described above. Re-export from the compressed source
+if the original profile or verified alignment is needed.
 
 Within the same programme/discontinuity epoch, the typed mapping is:
 

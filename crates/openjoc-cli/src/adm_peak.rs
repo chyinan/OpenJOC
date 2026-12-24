@@ -42,6 +42,10 @@ pub(crate) struct ExportReport<'a> {
     pub(crate) report: &'a openjoc_adm::AdmExportReport,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) peak_attenuation: Option<Attenuation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source_reconstruction_epochs: Option<&'a [openjoc_adm::AdmSourceEpochReport]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reconstruction_pcm_time_domain: Option<&'static str>,
 }
 
 impl Attenuation {

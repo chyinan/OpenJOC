@@ -1,6 +1,7 @@
 // pattern: Functional Core
 
 use crate::performance::DecodeStageTiming;
+use openjoc_adm::AdmSourceEpoch;
 use openjoc_api::classify_binding_codec_profile_for_frame;
 use openjoc_container::{InputMediaError, RawEac3AccessUnit, RawEac3AccessUnitReader};
 use openjoc_eac3::{
@@ -10,18 +11,21 @@ use openjoc_eac3::{
     parse_joc_access_unit, validate_complexity_index, validate_joc_access_unit,
 };
 use openjoc_emdf::{JocValidationProfile, OAMD_PAYLOAD_ID};
-use openjoc_joc::{JocParseError, ReconstructionBasis, parse_joc_payload};
+use openjoc_joc::{
+    AlignedReconstructionOutput, JocParseError, ReconstructionBasis, ReconstructionOutputTimeline,
+    parse_joc_payload,
+};
 use openjoc_oamd::{
-    OamdDecoderConfig, OamdError, OamdParseProfile, ObjectAnchor, ParsedOamdProof,
+    OamdDecoderConfig, OamdError, OamdParseProfile, ParsedOamdProof,
     parse_oamd_payload_with_config, parse_oamd_payload_with_profile,
 };
 use openjoc_scene::{
-    BindingCodecProfile, DecodedJocBindingFacts, DecodedJocBindingProfile, DecodedPayloadFrame,
-    JocFrameInput, ObjectScene, PayloadDecodeError, PayloadDecoder, PayloadDecoderConfig,
-    ProgrammeLayout, SemanticBindingState, StreamingSceneSummary, admit_decoded_joc_binding,
-    metadata_updates_for_frame,
+    BindingCodecProfile, DecodedJocBindingFacts, DecodedPayloadFrame, JocFrameInput, ObjectScene,
+    PayloadDecodeError, PayloadDecoder, PayloadDecoderConfig, StreamingSceneSummary,
+    admit_decoded_joc_binding, metadata_updates_for_frame,
 };
 use openjoc_wave::WavePcm;
+use sha2::{Digest, Sha256};
 use std::{fmt, io::Read, time::Instant};
 
 /// User-facing profile selection policy. The selected value passed downstream
@@ -56,16 +60,12 @@ pub(crate) struct AdmStreamPreflight {
     pub(crate) access_units: u64,
     pub(crate) duration_samples: u64,
     pub(crate) sample_rate: u32,
-    pub(crate) reconstruction_signal_count: usize,
     pub(crate) base_lfe_present: bool,
-    pub(crate) dynamic_object_count: usize,
-    pub(crate) metadata_object_count: usize,
     pub(crate) max_frame_samples: usize,
     pub(crate) max_au_bytes: usize,
-    pub(crate) metadata_timeline: Vec<openjoc_scene::MetadataUpdate>,
-    pub(crate) binding_profile: Option<DecodedJocBindingProfile>,
-    pub(crate) semantic_binding: SemanticBindingState,
-    pub(crate) binding_reason: Option<String>,
+    pub(crate) source_sha256: [u8; 32],
+    pub(crate) source_epochs: Vec<AdmSourceEpoch>,
+    pub(crate) peak_buffered_samples: usize,
 }
 
 #[cfg(test)]
@@ -425,7 +425,7 @@ pub fn decode_aligned_eac3_with_sink_and_lfe<S>(
     config: PayloadDecoderConfig,
     validation_profile: JocValidationProfile,
     mut sink: S,
-) -> Result<ObjectScene, DecodeEac3Error>
+) -> Result<(ObjectScene, ReconstructionBasis), DecodeEac3Error>
 where
     S: FnMut(usize, &JocMetadataFrame, &DecodedPayloadFrame) -> Result<(), DecodeEac3Error>,
 {
@@ -512,7 +512,7 @@ where
         )?;
         sample_offset = end;
     }
-    Ok(decoder.finish()?)
+    Ok(decoder.finish_with_reconstruction_tail()?)
 }
 
 /// Explicit-policy variant of the internal base decoder. The policy is
@@ -526,7 +526,7 @@ pub fn decode_internal_eac3_with_base_sink_and_policy<S, B>(
     base_policy: InternalBasePolicy,
     sink: S,
     base_sink: B,
-) -> Result<ObjectScene, DecodeEac3Error>
+) -> Result<(ObjectScene, ReconstructionBasis), DecodeEac3Error>
 where
     S: FnMut(usize, &JocMetadataFrame, &DecodedPayloadFrame) -> Result<(), DecodeEac3Error>,
     B: FnMut(usize, &DecodedAccessUnitPcm) -> Result<(), DecodeEac3Error>,
@@ -542,7 +542,7 @@ where
         sink,
         base_sink,
         |_, _, _, _, _| Ok(()),
-        PayloadDecoder::finish,
+        PayloadDecoder::finish_with_reconstruction_tail,
         None,
     )
 }
@@ -588,205 +588,6 @@ where
     )
 }
 
-/// Sequential metadata/topology pass for a production ADM export.
-///
-/// Every AU is framed and its JOC/OAMD syntax is validated, but only the first
-/// AU is decoded to PCM to establish the actual admitted Base/LFE topology.
-/// Retention is bounded to one AU and the returned counters.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn preflight_adm_reader<R: Read>(
-    reader: R,
-    max_frame_bytes: usize,
-    config: PayloadDecoderConfig,
-    validation_profile: ValidationProfileRequest,
-    dither_values: &[f64],
-    base_policy: InternalBasePolicy,
-) -> Result<AdmStreamPreflight, DecodeEac3Error> {
-    let mut access_units = RawEac3AccessUnitReader::new(reader, max_frame_bytes);
-    let mut audio_decoder = JocAccessUnitPcmDecoder::new();
-    audio_decoder.enable_legacy_flat7_dither();
-    let mut count = 0_u64;
-    let mut duration_samples = 0_u64;
-    let mut sample_rate = None;
-    let mut reconstruction_signal_count = None;
-    let mut base_lfe_present = None;
-    let mut anchors = None;
-    let mut topology = None;
-    let mut max_frame_samples = 0_usize;
-    let mut max_au_bytes = 0_usize;
-    let mut metadata_timeline = Vec::new();
-    let mut binding_admitted = true;
-    let mut binding_profile = None;
-    let mut binding_reason = None;
-
-    while let Some(access_unit) = access_units.next_access_unit()? {
-        if sample_rate.is_some_and(|expected| expected != access_unit.unit.sample_rate) {
-            return Err(DecodeEac3Error::Payload(
-                PayloadDecodeError::SampleRateChanged {
-                    expected: sample_rate.unwrap_or_default(),
-                    actual: access_unit.unit.sample_rate,
-                },
-            ));
-        }
-        sample_rate.get_or_insert(access_unit.unit.sample_rate);
-        let frame_offset = duration_samples;
-        duration_samples = duration_samples
-            .checked_add(u64::from(access_unit.unit.samples))
-            .ok_or(DecodeEac3Error::SampleCountOverflow)?;
-        count = count
-            .checked_add(1)
-            .ok_or(DecodeEac3Error::FrameIndexOverflow)?;
-        max_frame_samples = max_frame_samples.max(usize::from(access_unit.unit.samples));
-        max_au_bytes = max_au_bytes.max(access_unit.bytes.len());
-
-        let unit_topology = access_unit_topology(&access_unit)?;
-        if topology
-            .as_ref()
-            .is_some_and(|expected| expected != &unit_topology)
-        {
-            return Err(DecodeEac3Error::Sink(
-                "E-AC-3 channel topology changed during ADM preflight".to_owned(),
-            ));
-        }
-        topology.get_or_insert(unit_topology);
-
-        let unit_index =
-            usize::try_from(count - 1).map_err(|_| DecodeEac3Error::FrameIndexOverflow)?;
-        let (metadata, joc_profile) = select_metadata_for_request(
-            &access_unit.bytes,
-            &access_unit.frames,
-            access_unit.unit,
-            unit_index,
-            validation_profile,
-        )?;
-        let oamd_profile =
-            resolve_profile_for_oamd(&metadata.oamd, config.oamd, validation_profile)?;
-        let selected_profile = if joc_profile == JocValidationProfile::ObservedVendorCompat
-            || oamd_profile == OamdParseProfile::ObservedVendorCompat
-        {
-            JocValidationProfile::ObservedVendorCompat
-        } else {
-            JocValidationProfile::EtsiStrict
-        };
-        let parsed_oamd = parse_oamd_for_profile(&metadata.oamd, config.oamd, selected_profile)?;
-        validate_complexity_index(metadata.complexity_index, parsed_oamd.prefix.object_count)?;
-        let parsed_joc = parse_joc_payload(&metadata.joc)?;
-        let rows = usize::from(parsed_joc.header.object_count);
-        let layout =
-            ProgrammeLayout::from_prefix(&parsed_oamd.prefix).map_err(PayloadDecodeError::from)?;
-        layout
-            .validate_reconstruction_basis(rows)
-            .map_err(PayloadDecodeError::from)?;
-        if reconstruction_signal_count.is_some_and(|expected| expected != rows) {
-            return Err(DecodeEac3Error::Sink(
-                "reconstruction-basis row count changed during ADM preflight".to_owned(),
-            ));
-        }
-        reconstruction_signal_count.get_or_insert(rows);
-        let unit_anchors = parsed_oamd.prefix.object_anchors()?;
-        if anchors
-            .as_ref()
-            .is_some_and(|expected| expected != &unit_anchors)
-        {
-            return Err(DecodeEac3Error::Sink(
-                "OAMD content description changed during ADM preflight".to_owned(),
-            ));
-        }
-        anchors.get_or_insert(unit_anchors);
-
-        let codec_profile = classify_binding_codec_profile_for_frame(
-            &metadata,
-            &parsed_oamd,
-            joc_profile,
-            oamd_profile,
-        );
-        let facts = DecodedJocBindingFacts::from_programme_layout_with_profile(
-            codec_profile,
-            rows,
-            rows,
-            &layout,
-        );
-        match admit_decoded_joc_binding(&facts) {
-            Ok(profile) if binding_admitted => {
-                if binding_profile
-                    .as_ref()
-                    .is_some_and(|existing| existing != &profile)
-                {
-                    binding_admitted = false;
-                    binding_reason.get_or_insert_with(|| {
-                        "decoded JOC binding profile changed during ADM preflight".to_owned()
-                    });
-                    binding_profile = None;
-                } else {
-                    binding_profile = Some(profile);
-                }
-            }
-            Ok(_) => {}
-            Err(error) => {
-                binding_admitted = false;
-                binding_profile = None;
-                binding_reason.get_or_insert_with(|| error.to_string());
-            }
-        }
-
-        let frame_metadata =
-            metadata_updates_for_frame(&parsed_oamd, frame_offset, config.reference_screen)
-                .map_err(PayloadDecodeError::from)?;
-        if frame_metadata
-            .iter()
-            .any(|update| update.start_sample >= duration_samples)
-        {
-            return Err(DecodeEac3Error::Sink(
-                "OAMD metadata timing exceeds the current ADM frame boundary".to_owned(),
-            ));
-        }
-        metadata_timeline.extend(frame_metadata);
-
-        if base_lfe_present.is_none() {
-            let pcm = audio_decoder.decode_with_policy(
-                &access_unit.bytes,
-                &access_unit.frames,
-                access_unit.unit,
-                dither_values,
-                base_policy,
-            )?;
-            pcm.validate_joc_topology()?;
-            base_lfe_present = Some(pcm.lfe.is_some());
-        }
-    }
-    if count == 0 {
-        return Err(DecodeEac3Error::EmptyStream);
-    }
-    let anchors = anchors.ok_or(DecodeEac3Error::EmptyStream)?;
-    if binding_admitted && base_lfe_present != Some(true) {
-        binding_profile = None;
-        binding_reason = Some("Base LFE binding precondition not satisfied".to_owned());
-    }
-    Ok(AdmStreamPreflight {
-        access_units: count,
-        duration_samples,
-        sample_rate: sample_rate.ok_or(DecodeEac3Error::EmptyStream)?,
-        reconstruction_signal_count: reconstruction_signal_count
-            .ok_or(DecodeEac3Error::EmptyStream)?,
-        base_lfe_present: base_lfe_present.ok_or(DecodeEac3Error::EmptyStream)?,
-        dynamic_object_count: anchors
-            .iter()
-            .filter(|anchor| **anchor == ObjectAnchor::Dynamic)
-            .count(),
-        metadata_object_count: anchors.len(),
-        max_frame_samples,
-        max_au_bytes,
-        metadata_timeline,
-        binding_profile,
-        semantic_binding: if binding_admitted && base_lfe_present == Some(true) {
-            SemanticBindingState::ResolvedWithinCarrier
-        } else {
-            SemanticBindingState::Unresolved
-        },
-        binding_reason,
-    })
-}
-
 fn access_unit_topology(
     access_unit: &RawEac3AccessUnit,
 ) -> Result<Vec<(u8, bool, Option<u16>)>, DecodeEac3Error> {
@@ -809,102 +610,35 @@ fn access_unit_topology(
         .collect()
 }
 
-/// Direct sequential raw-E-AC-3 decode path with user-facing profile
-/// selection. The existing public function above remains an explicit-profile
-/// compatibility entry point.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn decode_internal_eac3_reader_with_base_sink_and_policy_request<R, S, B>(
-    reader: R,
-    max_frame_bytes: usize,
-    config: PayloadDecoderConfig,
-    validation_profile: ValidationProfileRequest,
-    dither_values: &[f64],
-    base_policy: InternalBasePolicy,
-    mut sink: S,
-    mut base_sink: B,
-) -> Result<StreamingSceneSummary, DecodeEac3Error>
-where
-    R: Read,
-    S: FnMut(usize, &JocMetadataFrame, &DecodedPayloadFrame) -> Result<(), DecodeEac3Error>,
-    B: FnMut(usize, &DecodedAccessUnitPcm) -> Result<(), DecodeEac3Error>,
-{
-    decode_internal_eac3_reader_combined(
-        reader,
-        max_frame_bytes,
-        config,
-        validation_profile,
-        dither_values,
-        base_policy,
-        None,
-        |unit_index, metadata, frame, pcm| {
-            sink(unit_index, metadata, frame)?;
-            base_sink(unit_index, &pcm.joc_input_pcm)
-        },
-    )
+/// One native compressed access unit, prepared identically for diagnostic
+/// streaming and source-time ADM export.
+struct PreparedAccessUnit {
+    unit_index: usize,
+    metadata: JocMetadataFrame,
+    pcm: DecodedJocAccessUnitPcm,
+    oamd_profile: OamdParseProfile,
+    binding_profile: BindingCodecProfile,
+    joc_sequence: u16,
+    topology: Vec<(u8, bool, Option<u16>)>,
+    byte_count: usize,
 }
 
-/// Direct sequential decode with matching ReconstructionBasis and Base/LFE
-/// exposed together while both belong to the current bounded AU.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn decode_internal_eac3_reader_with_combined_sink<R, S>(
+fn visit_prepared_access_units<R: Read>(
     reader: R,
     max_frame_bytes: usize,
     config: PayloadDecoderConfig,
     validation_profile: ValidationProfileRequest,
     dither_values: &[f64],
     base_policy: InternalBasePolicy,
-    expected_binding_profile: Option<BindingCodecProfile>,
-    sink: S,
-) -> Result<StreamingSceneSummary, DecodeEac3Error>
-where
-    R: Read,
-    S: FnMut(
-        usize,
-        &JocMetadataFrame,
-        &DecodedPayloadFrame,
-        &DecodedJocAccessUnitPcm,
-    ) -> Result<(), DecodeEac3Error>,
-{
-    decode_internal_eac3_reader_combined(
-        reader,
-        max_frame_bytes,
-        config,
-        validation_profile,
-        dither_values,
-        base_policy,
-        expected_binding_profile,
-        sink,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn decode_internal_eac3_reader_combined<R, S>(
-    reader: R,
-    max_frame_bytes: usize,
-    config: PayloadDecoderConfig,
-    validation_profile: ValidationProfileRequest,
-    dither_values: &[f64],
-    base_policy: InternalBasePolicy,
-    expected_binding_profile: Option<BindingCodecProfile>,
-    mut sink: S,
-) -> Result<StreamingSceneSummary, DecodeEac3Error>
-where
-    R: Read,
-    S: FnMut(
-        usize,
-        &JocMetadataFrame,
-        &DecodedPayloadFrame,
-        &DecodedJocAccessUnitPcm,
-    ) -> Result<(), DecodeEac3Error>,
-{
-    let mut decoder =
-        PayloadDecoder::streaming_with_oamd_profile(config, OamdParseProfile::EtsiStrict);
+    mut visit: impl FnMut(PreparedAccessUnit) -> Result<(), DecodeEac3Error>,
+) -> Result<[u8; 32], DecodeEac3Error> {
     let mut audio_decoder = JocAccessUnitPcmDecoder::new();
     audio_decoder.enable_legacy_flat7_dither();
     let mut access_units = RawEac3AccessUnitReader::new(reader, max_frame_bytes);
     let mut unit_index = 0_usize;
-
+    let mut source_digest = Sha256::new();
     while let Some(access_unit) = access_units.next_access_unit()? {
+        source_digest.update(&access_unit.bytes);
         let pcm_planes = audio_decoder.decode_pcm_planes_with_policy(
             &access_unit.bytes,
             &access_unit.frames,
@@ -953,35 +687,413 @@ where
             joc_profile,
             oamd_profile,
         );
-        if expected_binding_profile.is_some_and(|expected| expected != frame_binding_profile) {
-            return Err(DecodeEac3Error::Sink(
-                "decoded JOC binding profile changed during ADM export".to_owned(),
-            ));
-        }
-        let frame_number =
-            u64::try_from(unit_index).map_err(|_| DecodeEac3Error::FrameIndexOverflow)?;
-        decoder.decode_frame_with_profile_and_binding_profile(
-            JocFrameInput {
-                sample_rate: access_unit.unit.sample_rate,
-                downmix_pcm: &pcm.channels,
-                base_lfe_pcm: pcm_planes.compatibility_pcm.lfe.as_deref(),
-                joc_payload: &metadata.joc,
-                oamd_payload: &metadata.oamd,
-                frame_index: frame_number,
-            },
+        visit(PreparedAccessUnit {
+            unit_index,
+            metadata,
+            pcm: pcm_planes,
             oamd_profile,
-            frame_binding_profile,
-            |frame| sink(unit_index, &metadata, frame, &pcm_planes),
-        )?;
+            binding_profile: frame_binding_profile,
+            joc_sequence: parsed_joc.sequence_count,
+            topology: access_unit_topology(&access_unit)?,
+            byte_count: access_unit.bytes.len(),
+        })?;
         unit_index = unit_index
             .checked_add(1)
             .ok_or(DecodeEac3Error::FrameIndexOverflow)?;
     }
-
     if unit_index == 0 {
         return Err(DecodeEac3Error::EmptyStream);
     }
+    Ok(source_digest.finalize().into())
+}
+
+/// Direct sequential diagnostic decode. The existing capture keeps causal
+/// reconstruction rows; ADM export below uses the same prepared input and
+/// native decoder on its explicitly source-aligned timeline.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_internal_eac3_reader_with_base_sink_and_policy_request<R, S, B>(
+    reader: R,
+    max_frame_bytes: usize,
+    config: PayloadDecoderConfig,
+    validation_profile: ValidationProfileRequest,
+    dither_values: &[f64],
+    base_policy: InternalBasePolicy,
+    mut sink: S,
+    mut base_sink: B,
+) -> Result<StreamingSceneSummary, DecodeEac3Error>
+where
+    R: Read,
+    S: FnMut(usize, &JocMetadataFrame, &DecodedPayloadFrame) -> Result<(), DecodeEac3Error>,
+    B: FnMut(usize, &DecodedAccessUnitPcm) -> Result<(), DecodeEac3Error>,
+{
+    let mut decoder =
+        PayloadDecoder::streaming_with_oamd_profile(config, OamdParseProfile::EtsiStrict);
+    visit_prepared_access_units(
+        reader,
+        max_frame_bytes,
+        config,
+        validation_profile,
+        dither_values,
+        base_policy,
+        |unit| {
+            let pcm = &unit.pcm.joc_input_pcm;
+            let frame_number =
+                u64::try_from(unit.unit_index).map_err(|_| DecodeEac3Error::FrameIndexOverflow)?;
+            decoder.decode_frame_with_profile_and_binding_profile(
+                JocFrameInput {
+                    sample_rate: unit.metadata.sample_rate,
+                    downmix_pcm: &pcm.channels,
+                    base_lfe_pcm: unit.pcm.compatibility_pcm.lfe.as_deref(),
+                    joc_payload: &unit.metadata.joc,
+                    oamd_payload: &unit.metadata.oamd,
+                    frame_index: frame_number,
+                },
+                unit.oamd_profile,
+                unit.binding_profile,
+                |frame| {
+                    sink(unit.unit_index, &unit.metadata, frame)?;
+                    base_sink(unit.unit_index, pcm)
+                },
+            )
+        },
+    )?;
     Ok(decoder.finish_streaming()?)
+}
+
+// The writer's existing 64 MiB XML cap cannot hold more than this many
+// position blocks (each serialized block is over 256 bytes). Bound retained
+// metadata before allocation; non-admitted/zero epochs retain no trajectory.
+const MAX_ADM_POSITION_UPDATES: usize = 64 * 1024 * 1024 / 256;
+const MAX_ADM_SOURCE_EPOCHS: usize = MAX_ADM_POSITION_UPDATES;
+
+struct AdmEpochDecoder {
+    decoder: PayloadDecoder,
+    timeline: ReconstructionOutputTimeline,
+    topology: Vec<(u8, bool, Option<u16>)>,
+    source: AdmSourceEpoch,
+}
+
+fn adm_error(reason: impl Into<String>) -> DecodeEac3Error {
+    DecodeEac3Error::Sink(reason.into())
+}
+
+fn exact_lfe_equal(a: Option<&[f64]>, b: Option<&[f64]>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+        }
+        _ => false,
+    }
+}
+
+fn check_null_rows(epoch: &AdmSourceEpoch, rows: &[Vec<f64>]) -> Result<(), DecodeEac3Error> {
+    if epoch.proven_null_reconstruction
+        && (rows.len() != epoch.reconstruction_signal_count
+            || rows.iter().flatten().any(|sample| *sample != 0.0))
+    {
+        return Err(adm_error(
+            "proven-null source epoch contains nonzero or inconsistent reconstruction PCM",
+        ));
+    }
+    Ok(())
+}
+
+fn push_adm_frame(
+    epoch: &mut AdmEpochDecoder,
+    unit: &PreparedAccessUnit,
+    frame: &DecodedPayloadFrame,
+    range: (u64, u64),
+    retained_updates: &mut usize,
+    reference_screen: Option<openjoc_oamd::ReferenceScreen>,
+    sink: &mut impl FnMut(AlignedReconstructionOutput) -> Result<(), DecodeEac3Error>,
+) -> Result<(), DecodeEac3Error> {
+    let pcm = &unit.pcm.joc_input_pcm;
+    if epoch.topology != unit.topology || frame.decoded.state_reset {
+        return Err(adm_error(
+            "source reconstruction topology/reset changed without an explicit JOC splice",
+        ));
+    }
+    if frame.decoded.reconstruction_basis.rows.len() != epoch.source.reconstruction_signal_count
+        || frame.programme_layout.total_oamd_count != epoch.source.metadata_object_count
+        || frame.programme_layout.dynamic_slot_count != epoch.source.dynamic_object_count
+    {
+        return Err(adm_error(
+            "source reconstruction/metadata population changed within the ADM epoch",
+        ));
+    }
+    if epoch.source.proven_null_reconstruction && !frame.is_null_spliced_standard_bed() {
+        return Err(adm_error(
+            "null source epoch lost its admitted zero-contribution proof",
+        ));
+    }
+    if epoch.source.binding_profile.is_some()
+        && epoch.source.binding_profile.as_ref() != frame.decoded_joc_binding.as_ref()
+    {
+        *retained_updates -= epoch.source.metadata_timeline.len();
+        epoch.source.metadata_timeline.clear();
+        epoch.source.binding_profile = None;
+        epoch.source.binding_reason =
+            Some("decoded JOC/OAMD binding changed within source epoch".to_owned());
+    }
+    if epoch.source.binding_profile.is_some() || epoch.source.proven_null_reconstruction {
+        if !exact_lfe_equal(
+            unit.pcm.compatibility_pcm.lfe.as_deref(),
+            pcm.lfe.as_deref(),
+        ) {
+            return Err(adm_error(
+                "ADM source epoch has different independent and assembled LFE planes; binding not proved",
+            ));
+        }
+    }
+    if epoch.source.binding_profile.is_some() {
+        let updates = metadata_updates_for_frame(&frame.oamd, range.0, reference_screen)
+            .map_err(PayloadDecodeError::from)?;
+        // Only admitted dynamic ordinals are retained for the planned XML.
+        // SceneBuilder independently validates every OAMD update and carries
+        // legal deferred events to its correct AU, including EOF.
+        let updates = updates.into_iter().filter(|update| update.object_id != 0);
+        for update in updates {
+            if *retained_updates >= MAX_ADM_POSITION_UPDATES {
+                return Err(adm_error(
+                    "ADM source position metadata exceeds the bounded XML plan; export shorter source intervals",
+                ));
+            }
+            epoch.source.metadata_timeline.push(update);
+            *retained_updates += 1;
+        }
+    }
+    epoch
+        .timeline
+        .set_flat7_qmf(frame.uses_flat7_qmf())
+        .map_err(|e| adm_error(e.to_string()))?;
+    check_null_rows(&epoch.source, &frame.decoded.reconstruction_basis.rows)?;
+    let outputs = epoch
+        .timeline
+        .push_reconstruction_frame(
+            u64::try_from(unit.unit_index).map_err(|_| DecodeEac3Error::FrameIndexOverflow)?,
+            unit.metadata.sample_rate,
+            range.0,
+            range.1,
+            &frame.decoded.reconstruction_basis,
+            pcm.lfe.as_deref(),
+            false,
+        )
+        .map_err(|e| adm_error(e.to_string()))?;
+    for output in outputs {
+        check_null_rows(&epoch.source, &output.reconstruction_basis.rows)?;
+        sink(output)?;
+    }
+    epoch.source.access_units = epoch
+        .source
+        .access_units
+        .checked_add(1)
+        .ok_or(DecodeEac3Error::FrameIndexOverflow)?;
+    epoch.source.end_sample = range.1;
+    Ok(())
+}
+
+fn finish_adm_epoch(
+    epoch: AdmEpochDecoder,
+    epochs: &mut Vec<AdmSourceEpoch>,
+    peak_buffered_samples: &mut usize,
+    sink: &mut impl FnMut(usize, AlignedReconstructionOutput) -> Result<(), DecodeEac3Error>,
+) -> Result<(), DecodeEac3Error> {
+    let AdmEpochDecoder {
+        decoder,
+        mut timeline,
+        mut source,
+        ..
+    } = epoch;
+    let (summary, tail) = decoder.finish_streaming_with_reconstruction_tail()?;
+    if summary.duration_samples != source.end_sample - source.start_sample
+        || summary.frames != source.access_units
+        || summary.max_reconstruction_rows != source.reconstruction_signal_count
+        || summary.object_count != source.metadata_object_count
+    {
+        return Err(adm_error(
+            "decoded ADM source epoch disagrees with its committed duration or topology",
+        ));
+    }
+    check_null_rows(&source, &tail.rows)?;
+    for output in timeline
+        .finish(&tail)
+        .map_err(|e| adm_error(e.to_string()))?
+    {
+        check_null_rows(&source, &output.reconstruction_basis.rows)?;
+        sink(epochs.len(), output)?;
+    }
+    *peak_buffered_samples = (*peak_buffered_samples).max(timeline.peak_buffered_samples());
+    source
+        .metadata_timeline
+        .sort_by_key(|update| update.start_sample);
+    epochs.push(source);
+    Ok(())
+}
+
+/// A single source-time reconstruction path for compressed ADM preflight,
+/// normalization and writing. Explicit JOC sequence-zero starts a new
+/// decoder epoch; close the previous source clock with its actual QMF tail.
+/// Do not discard pending samples at an unproven discontinuity.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn visit_adm_reconstruction<R: Read>(
+    reader: R,
+    max_frame_bytes: usize,
+    config: PayloadDecoderConfig,
+    validation_profile: ValidationProfileRequest,
+    dither_values: &[f64],
+    base_policy: InternalBasePolicy,
+    mut sink: impl FnMut(usize, AlignedReconstructionOutput) -> Result<(), DecodeEac3Error>,
+) -> Result<AdmStreamPreflight, DecodeEac3Error> {
+    let mut current: Option<AdmEpochDecoder> = None;
+    let mut epochs = Vec::new();
+    let mut retained_updates = 0;
+    let mut access_units = 0u64;
+    let mut duration_samples = 0u64;
+    let mut sample_rate = None;
+    let mut base_lfe_present = None;
+    let mut max_frame_samples = 0;
+    let mut max_au_bytes = 0;
+    let mut peak_buffered_samples = 0;
+    let source_sha256 = visit_prepared_access_units(
+        reader,
+        max_frame_bytes,
+        config,
+        validation_profile,
+        dither_values,
+        base_policy,
+        |unit| {
+            let rate = unit.metadata.sample_rate;
+            if sample_rate.is_some_and(|expected| expected != rate) {
+                return Err(PayloadDecodeError::SampleRateChanged {
+                    expected: sample_rate.unwrap_or_default(),
+                    actual: rate,
+                }
+                .into());
+            }
+            sample_rate = Some(rate);
+            let pcm = &unit.pcm.joc_input_pcm;
+            let lfe = pcm.lfe.is_some();
+            if base_lfe_present.is_some_and(|expected| expected != lfe) {
+                return Err(adm_error(
+                    "ADM source Base-LFE presence changed between access units",
+                ));
+            }
+            base_lfe_present = Some(lfe);
+            let start = duration_samples;
+            let end = start
+                .checked_add(u64::from(pcm.samples))
+                .ok_or(DecodeEac3Error::SampleCountOverflow)?;
+            if unit.joc_sequence == 0 {
+                if let Some(epoch) = current.take() {
+                    finish_adm_epoch(epoch, &mut epochs, &mut peak_buffered_samples, &mut sink)?;
+                }
+            }
+            let frame_index = current
+                .as_ref()
+                .map_or(0, |epoch| epoch.source.access_units);
+            let input = JocFrameInput {
+                sample_rate: rate,
+                downmix_pcm: &pcm.channels,
+                base_lfe_pcm: unit.pcm.compatibility_pcm.lfe.as_deref(),
+                joc_payload: &unit.metadata.joc,
+                oamd_payload: &unit.metadata.oamd,
+                frame_index,
+            };
+            let (mut epoch, frame) = if let Some(mut epoch) = current.take() {
+                let frame = epoch
+                    .decoder
+                    .decode_frame_with_profile_and_binding_profile_to_frame(
+                        input,
+                        unit.oamd_profile,
+                        unit.binding_profile,
+                    )?;
+                (epoch, frame)
+            } else {
+                if epochs.len() >= MAX_ADM_SOURCE_EPOCHS {
+                    return Err(adm_error(
+                        "ADM source epoch count exceeds the bounded transport report",
+                    ));
+                }
+                let mut decoder = PayloadDecoder::streaming_with_oamd_profile(
+                    config,
+                    OamdParseProfile::EtsiStrict,
+                );
+                let frame = decoder.decode_frame_with_profile_and_binding_profile_to_frame(
+                    input,
+                    unit.oamd_profile,
+                    unit.binding_profile,
+                )?;
+                let layout = &frame.programme_layout;
+                let rows = frame.decoded.reconstruction_basis.rows.len();
+                let facts = DecodedJocBindingFacts::from_programme_layout_with_profile(
+                    unit.binding_profile,
+                    usize::from(frame.joc.header.object_count),
+                    rows,
+                    layout,
+                );
+                let binding_reason = frame.decoded_joc_binding.is_none().then(|| {
+                    admit_decoded_joc_binding(&facts).err().map_or_else(
+                        || "Base LFE binding precondition not satisfied".to_owned(),
+                        |e| e.to_string(),
+                    )
+                });
+                let epoch = AdmEpochDecoder {
+                    decoder,
+                    timeline: ReconstructionOutputTimeline::new(),
+                    topology: unit.topology.clone(),
+                    source: AdmSourceEpoch {
+                        start_sample: start,
+                        end_sample: start,
+                        first_access_unit: access_units,
+                        access_units: 0,
+                        reconstruction_signal_count: rows,
+                        dynamic_object_count: layout.dynamic_slot_count,
+                        metadata_object_count: layout.total_oamd_count,
+                        binding_profile: frame.decoded_joc_binding.clone(),
+                        binding_reason,
+                        metadata_timeline: Vec::new(),
+                        proven_null_reconstruction: frame.is_null_spliced_standard_bed(),
+                    },
+                };
+                (epoch, frame)
+            };
+            push_adm_frame(
+                &mut epoch,
+                &unit,
+                &frame,
+                (start, end),
+                &mut retained_updates,
+                config.reference_screen,
+                &mut |output| sink(epochs.len(), output),
+            )?;
+            current = Some(epoch);
+            access_units = access_units
+                .checked_add(1)
+                .ok_or(DecodeEac3Error::FrameIndexOverflow)?;
+            duration_samples = end;
+            max_frame_samples = max_frame_samples.max(usize::from(pcm.samples));
+            max_au_bytes = max_au_bytes.max(unit.byte_count);
+            Ok(())
+        },
+    )?;
+    finish_adm_epoch(
+        current.ok_or(DecodeEac3Error::EmptyStream)?,
+        &mut epochs,
+        &mut peak_buffered_samples,
+        &mut sink,
+    )?;
+    Ok(AdmStreamPreflight {
+        access_units,
+        duration_samples,
+        sample_rate: sample_rate.ok_or(DecodeEac3Error::EmptyStream)?,
+        base_lfe_present: base_lfe_present.ok_or(DecodeEac3Error::EmptyStream)?,
+        max_frame_samples,
+        max_au_bytes,
+        source_sha256,
+        source_epochs: epochs,
+        peak_buffered_samples,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
