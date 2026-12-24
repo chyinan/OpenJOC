@@ -18,7 +18,7 @@ include = [
 ]
 
 [build-dependencies]
-openjoc-hrtf-distribution = { version = "0.22.1", path = "../openjoc-hrtf-distribution" }
+openjoc-hrtf-distribution = { version = "0.23.0", path = "../openjoc-hrtf-distribution" }
 
 [dev-dependencies]
 sha2 = "0.10"

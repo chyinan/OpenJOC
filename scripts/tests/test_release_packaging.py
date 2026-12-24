@@ -95,7 +95,7 @@ EXPECTED_LAV_MODIFIED_FILES = {
 
 class ReleasePackagingTests(unittest.TestCase):
     def test_canonical_release_version(self) -> None:
-        self.assertEqual(CANONICAL_RELEASE_VERSION, "0.22.1")
+        self.assertEqual(CANONICAL_RELEASE_VERSION, "0.23.0")
 
     def test_reproducibility_manifest_uses_frozen_lav_upstream_base(self) -> None:
         self.assertEqual(

@@ -37,7 +37,7 @@ class GStreamerBaselineTests(unittest.TestCase):
             output = base / 'output'
             argv = ['package-ecosystem.py', 'gstreamer', '--platform', 'linux-x86_64',
                     '--plugin', str(plugin), '--output', str(output), *extra]
-            with patch.object(sys, 'argv', argv), patch.object(PACKAGE, 'version', return_value='0.22.1'), \
+            with patch.object(sys, 'argv', argv), patch.object(PACKAGE, 'version', return_value='0.23.0'), \
                     patch.object(PACKAGE, 'run', return_value='test-commit'):
                 self.assertEqual(PACKAGE.main(), 0)
             root = VERIFY.extract(next(output.glob('*.tar.gz')), base / 'extracted')

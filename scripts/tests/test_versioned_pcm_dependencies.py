@@ -363,6 +363,30 @@ class VersionedDependenciesTests(unittest.TestCase):
         with self.assertRaisesRegex(gate.GateError, "wrong internal dependency version"):
             self.validate_without_rewriting_metadata()
 
+    def test_v0230_metadata_preserves_exact_dependency_contract(self):
+        # Test both independently pinned version families. The comparator must
+        # admit only the explicitly released workspace version, not arbitrary
+        # changes to lockfile records or internal dependency requirements.
+        for path in [self.candidate / "Cargo.lock", *self.candidate.rglob("Cargo.toml")]:
+            path.write_text(path.read_text().replace('"0.18.0"', '"0.23.0"'))
+        self.validate_without_rewriting_metadata()
+        for path in [self.baseline / "Cargo.lock", *self.baseline.rglob("Cargo.toml")]:
+            path.write_text(path.read_text().replace('"0.18.0"', '"0.20.1"'))
+        self.validate_without_rewriting_metadata()
+        cases = [
+            ("crates/openjoc-cli/Cargo.toml", 'version = "0.23.0"', 'version = "0.22.1"'),
+            ("Cargo.lock", 'name = "adler2"\nversion = "2.0.1"', 'name = "adler2"\nversion = "2.0.2"'),
+            ("Cargo.toml", 'version = "0.23.0"', 'version = "0.23.1"'),
+        ]
+        for relative, old, new in cases:
+            with self.subTest(relative=relative, new=new):
+                path = self.candidate / relative
+                original = path.read_bytes()
+                self.mutate(relative, old, new)
+                with self.assertRaises(gate.GateError):
+                    self.validate_without_rewriting_metadata()
+                path.write_bytes(original)
+
     def test_v0211_metadata_preserves_exact_dependency_contract(self):
         for root, version in ((self.baseline, "0.20.1"), (self.candidate, "0.21.1")):
             for path in [root / "Cargo.lock", *root.rglob("Cargo.toml")]:
