@@ -2,13 +2,120 @@
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-24
+
+### Added
+
+- Add `export-positions`, a bounded streaming, metadata-only CLI for raw
+  E-AC-3. Schema 1 JSON Lines and CSV retain native OAMD room/screen
+  coordinates, object-slot activity, gain, extents, source-sample update
+  times and ramp durations, including coincident updates. No audio
+  reconstruction, renderer delay, or recovery of authored ADM identities is
+  implied. ([#128](https://github.com/chyinan/OpenJOC/pull/128))
+- Let Rust integrations explicitly supply optional reference-screen geometry
+  through `OpenJocSession::new_with_reference_screen` and the re-exported
+  `ReferenceScreen` type. The existing constructor still supplies no
+  geometry; the library does not invent a default screen or change existing
+  missing-geometry behavior. The C ABI is unchanged.
+  ([#127](https://github.com/chyinan/OpenJOC/pull/127))
+- Add optional `export-adm --normalize-peak TARGET_DBFS` for a common,
+  attenuation-only PCM24 sample-peak ceiling. It applies one gain to all
+  reconstructed tracks and independent Base LFE, never boosts or clips,
+  and reports the gain and original peak. Default export still rejects
+  samples outside the PCM24 storage range.
+  ([#139](https://github.com/chyinan/OpenJOC/pull/139))
+
 ### Fixed
 
+- Route supported automatic height layouts and built-in 22.2 (System H)
+  through the existing spatial projection instead of floor-only Flat7
+  compatibility mapping. Decoded elevation content is preserved; these
+  corrections do not synthesize height signals for ground-only input.
+  ([#129](https://github.com/chyinan/OpenJOC/pull/129),
+  [#135](https://github.com/chyinan/OpenJOC/pull/135))
+- Avoid duplicate compatibility Base and JOC object mixing in admitted
+  complete phase-height point presentations. The correction is conditional
+  on the established decoded-object binding; it is not a new universal gain
+  policy or per-layout normalization.
+  ([#130](https://github.com/chyinan/OpenJOC/pull/130))
+- Accept the verified legacy standard-bed OAMD assignment encoding in the
+  existing observed-vendor compatibility profile, preserving its slot
+  order without changing the primary ETSI V1.2.1 strict parser. Preserve
+  real independent LFE through explicitly restarted, proven zero-output
+  legacy-bed splices without guessing a mapping for nonzero bed rows.
+  ([#131](https://github.com/chyinan/OpenJOC/pull/131),
+  [#132](https://github.com/chyinan/OpenJOC/pull/132))
+- Carry admitted deferred OAMD updates into the following access unit on
+  the original sample clock; reject invalid unresolved timeline boundaries
+  rather than compressing time or changing object identity.
+  ([#133](https://github.com/chyinan/OpenJOC/pull/133))
+- Write dynamic ADM object block starts and durations as sample-derived ADM
+  timecodes, and write the Dolby profile's 250-sample jump interpolation as
+  decimal seconds at the actual sample rate. Re-export earlier dynamic ADM
+  files that contain the old timing syntax; the PCM timing-format corrections
+  do not change the underlying samples.
+  ([#122](https://github.com/chyinan/OpenJOC/pull/122),
+  [#126](https://github.com/chyinan/OpenJOC/pull/126))
 - Preserve the last successfully decoded JOC frame's clip gain when draining
   the reference QMF reconstruction history, including a retained splice
   tail. Only newly reconstructed subbands are scaled; the synthesis history
   already contains its original gains. Unity-gain and Flat7 reconstruction,
   ordinary frame processing, source length and timestamps are unchanged.
+  ([#140](https://github.com/chyinan/OpenJOC/pull/140))
+- Align direct reconstructed ADM exports to the source sample clock using the
+  actual decoder tail at EOF and explicit reconstruction splices. Allocate
+  separate transport tracks for independently admitted source epochs, retain
+  independent LFE, and omit only proven-zero non-LFE epochs under best-effort
+  policy. The sidecar records epoch and timing scope; unknown nonzero bed/ISF
+  contributions remain unsupported. A new continuous capture with the actual
+  tail and exact PCM precision supports the same aligned export. Older
+  captures keep their supplied samples and report unverified alignment.
+  Re-export from the compressed source when verified alignment is needed.
+  ([#141](https://github.com/chyinan/OpenJOC/pull/141))
+- Drain pending PCM before forwarding positive timed GStreamer gaps and
+  re-anchor the resumed audio; keep missing presentation timestamps unknown
+  in the live inspection and C API reporting paths instead of inventing
+  timestamp zero. ([#123](https://github.com/chyinan/OpenJOC/pull/123),
+  [#125](https://github.com/chyinan/OpenJOC/pull/125))
+- Restore saved mpv gain after a temporary unity-gain cleanup and correct
+  left/right azimuths in the irregular custom speaker-layout example.
+  ([#121](https://github.com/chyinan/OpenJOC/pull/121),
+  [#124](https://github.com/chyinan/OpenJOC/pull/124))
+
+- Stage diagnostic capture output until successful completion, preserving
+  existing output and allowing retries after a failed fixed-topology decode.
+  Document the retained-scene and fixed-row streaming diagnostic limits and
+  keep source-level render, ADM and position export workflows separate.
+  ([#142](https://github.com/chyinan/OpenJOC/pull/142))
+
+### Changed
+
+- Share Flat7 point admission, row planning and channel mapping between
+  playback and CLI diagnostics, removing redundant work without introducing
+  a new acoustic policy. ([#134](https://github.com/chyinan/OpenJOC/pull/134))
+- **Rust API migration:** the public `openjoc_oamd::BedAssignment` enum now
+  includes `StandardV111` for the verified legacy assignment. Downstream
+  exhaustive matches must handle the new variant. The high-level default
+  reference-screen policy and the C ABI 1.7 layout remain unchanged.
+  ([#131](https://github.com/chyinan/OpenJOC/pull/131))
+- Remove the unavailable YASM package from Windows mpv packaging dependencies
+  while retaining NASM and the build/smoke checks.
+  ([#136](https://github.com/chyinan/OpenJOC/pull/136))
+
+### Performance
+
+- Reuse the existing direct FIR engine for steady dynamic binaural blocks;
+  retain sample-ordered processing during HRTF crossfades and tail drain.
+  The tested optimization preserves complete PCM output. Thanks to
+  [@sky8282](https://github.com/sky8282) for the
+  [original steady dynamic FIR reuse idea](https://github.com/sky8282/OpenJOC/commit/2c950a87746c65ab74e8408bd0452867b0b69df2).
+  ([#137](https://github.com/chyinan/OpenJOC/pull/137))
+- Use one runtime-selected AVX kernel for ordered f64 QMF analysis modulation
+  on eligible x86-64 CPUs, retaining the portable path and existing unrelated
+  SIMD paths. Preserve operation order and bit-exact PCM; no new instruction
+  set requirement is imposed on older CPUs. The measured kernel gains are
+  not a promise of the same whole-decoder speedup.
+  ([#138](https://github.com/chyinan/OpenJOC/pull/138))
 
 ## [0.22.1] — 2026-12-14
 
