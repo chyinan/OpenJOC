@@ -60,6 +60,44 @@ fn analysis_phases() -> &'static [[Complex64; ANALYSIS_TILE_WIDTH]] {
     })
 }
 
+fn modulate_analysis(folded: &[f64; 2 * QMF_BANDS], subbands: &mut [Complex64; QMF_BANDS]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx") {
+        // SAFETY: the runtime check includes OS support for AVX. The helper
+        // uses only safe slice operations; no special alignment is required.
+        #[allow(unsafe_code)]
+        return unsafe { modulate_analysis_avx(folded, subbands) };
+    }
+    modulate_analysis_ordered(folded, subbands);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+fn modulate_analysis_avx(folded: &[f64; 2 * QMF_BANDS], subbands: &mut [Complex64; QMF_BANDS]) {
+    modulate_analysis_ordered(folded, subbands);
+}
+
+// Only independent subbands are vectorized; each still adds samples in order.
+#[expect(
+    clippy::inline_always,
+    reason = "a plain inline hint leaves the AVX entry point calling the baseline kernel on MSRV"
+)]
+#[inline(always)]
+fn modulate_analysis_ordered(folded: &[f64; 2 * QMF_BANDS], subbands: &mut [Complex64; QMF_BANDS]) {
+    for (outputs, tile) in subbands
+        .chunks_exact_mut(ANALYSIS_TILE_WIDTH)
+        .zip(analysis_phases().chunks_exact(folded.len()))
+    {
+        let mut sums = [Complex64::ZERO; ANALYSIS_TILE_WIDTH];
+        for (sample, phases) in folded.iter().copied().zip(tile) {
+            for (output, phase) in sums.iter_mut().zip(phases) {
+                *output += Complex64::new(sample * phase.re, sample * phase.im);
+            }
+        }
+        outputs.copy_from_slice(&sums);
+    }
+}
+
 fn synthesis_phase(sample_index: usize, subband: usize) -> Complex64 {
     // Clause 7.3 centers the synthesis index at j - 128 + 1/2.
     let angle = PI / 256.0 * (2 * subband + 1) as f64 * (2.0 * sample_index as f64 - 255.0);
@@ -162,18 +200,7 @@ impl ReferenceQmf64F64 {
         if folded.iter().all(|&sample| sample == 0.0) {
             return subbands;
         }
-        for (outputs, tile) in subbands
-            .chunks_exact_mut(ANALYSIS_TILE_WIDTH)
-            .zip(analysis_phases().chunks_exact(folded.len()))
-        {
-            let mut sums = [Complex64::ZERO; ANALYSIS_TILE_WIDTH];
-            for (sample, phases) in folded.iter().copied().zip(tile) {
-                for (output, phase) in sums.iter_mut().zip(phases) {
-                    *output += Complex64::new(sample * phase.re, sample * phase.im);
-                }
-            }
-            outputs.copy_from_slice(&sums);
-        }
+        modulate_analysis(&folded, &mut subbands);
         subbands
     }
 
@@ -213,6 +240,32 @@ mod tests {
     use super::*;
 
     const IMPULSE_POSITIONS: [usize; 5] = [0, 1, 31, 32, 63];
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx_phase_modulation_matches_portable_bits() {
+        if !std::is_x86_feature_detected!("avx") {
+            return;
+        }
+        let mut expected = [Complex64::ZERO; QMF_BANDS];
+        let mut actual = [Complex64::ZERO; QMF_BANDS];
+        for offset in [0, 17, 91] {
+            let folded = std::array::from_fn(|i| match (i + offset) % 7 {
+                0 => -0.0,
+                1 => 0.0,
+                _ => (((i * 19 + offset) % 127) as f64 - 63.0) / 64.0,
+            });
+            modulate_analysis_ordered(&folded, &mut expected);
+            modulate_analysis(&folded, &mut actual);
+            for (band, (got, want)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(
+                    (got.re.to_bits(), got.im.to_bits()),
+                    (want.re.to_bits(), want.im.to_bits()),
+                    "offset {offset}, subband {band}"
+                );
+            }
+        }
+    }
 
     fn analyze_indexed_reference(
         qmf: &mut ReferenceQmf64F64,
