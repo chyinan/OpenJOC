@@ -1408,7 +1408,9 @@ impl SpatialLayout {
                 let Ok(target) = parse_named_identity(&descriptor.identity) else {
                     return SpatialRouteStatus::Unsupported;
                 };
-                target.map_or(SpatialRouteStatus::Unsupported, |dst| self.named_route_status(dst))
+                target.map_or(SpatialRouteStatus::Unsupported, |dst| {
+                    self.named_route_status(dst)
+                })
             }
             _ => SpatialRouteStatus::Unsupported,
         }
