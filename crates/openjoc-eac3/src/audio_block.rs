@@ -3992,13 +3992,8 @@ fn parse_following_coupling_coordinates(
                 if info.channel_in_use[channel] {
                     let was_first = first_coordinates[channel];
                     let exists = if was_first { true } else { bits.read_bit()? };
-                    let reserved_fields = if was_first {
-                        channel > first_channel
-                    } else if channel > first_channel {
-                        bits.read_bit()?
-                    } else {
-                        false
-                    };
+                    let reserved_fields =
+                        channel > first_channel && (was_first || bits.read_bit()?);
                     if exists {
                         let values = (0..info.band_count)
                             .map(|_| read_u8(bits, 5))
