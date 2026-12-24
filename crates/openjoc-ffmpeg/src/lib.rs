@@ -998,10 +998,11 @@ impl FfmpegDecoder {
                 if self.output.is_empty() && self.pull_session_has_pending_input() {
                     self.pull_one_binaural_frame()?;
                 }
-                self.output.pop_front().map_or(
-                    Ok(ReceiveOutcome::NeedMoreInput),
-                    |frame| Ok(ReceiveOutcome::Frame(frame)),
-                )
+                self.output
+                    .pop_front()
+                    .map_or(Ok(ReceiveOutcome::NeedMoreInput), |frame| {
+                        Ok(ReceiveOutcome::Frame(frame))
+                    })
             }
             PumpResult::NotJoc => Ok(ReceiveOutcome::NotJoc),
             PumpResult::Eof => {
