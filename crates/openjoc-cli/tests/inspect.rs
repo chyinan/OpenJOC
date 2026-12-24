@@ -1474,6 +1474,111 @@ fn adm_chunk(wave: &[u8], id: [u8; 4]) -> &[u8] {
 }
 
 #[test]
+fn diagnostic_capture_rolls_back_unrepresentable_scene_and_allows_retry() {
+    let root = std::env::temp_dir().join(format!(
+        "openjoc-decode-epoch-rollback-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let prefix = [
+        epoch_dynamic_au(15, 1, 16, true),
+        epoch_dynamic_au(15, 2, 24, true),
+    ]
+    .concat();
+    let mixed = [
+        prefix.clone(),
+        epoch_standard_bed(0, false),
+        epoch_standard_bed(0, false),
+    ]
+    .concat();
+    let resumed = [
+        mixed.clone(),
+        epoch_dynamic_au(2, 0, 40, false),
+        epoch_dynamic_au(2, 1, 36, false),
+    ]
+    .concat();
+    let source = root.join("input.ec3");
+    let capture = root.join("capture");
+    let run = |input: &[u8], output: &std::path::Path, streaming: bool| {
+        fs::write(&source, input).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_openjoc"));
+        command
+            .arg("decode")
+            .arg(&source)
+            .arg("--internal-base")
+            .arg("-o")
+            .arg(output);
+        if streaming {
+            command.arg("--streaming");
+        }
+        command.output().unwrap()
+    };
+    let no_staging = || {
+        assert!(
+            fs::read_dir(&root)
+                .unwrap()
+                .filter_map(Result::ok)
+                .all(|entry| !entry.file_name().to_string_lossy().contains(".partial-"))
+        );
+    };
+    // Capture cannot represent an admitted stream that changes its OAMD
+    // topology. Keep the checked error but don't publish prefix artifacts.
+    for _ in 0..2 {
+        let rejected = run(&mixed, &capture, false);
+        assert!(!rejected.status.success());
+        let error = String::from_utf8_lossy(&rejected.stderr);
+        assert!(error.contains("openjoc[unsupported-feature]"));
+        assert!(
+            error.contains("JOC dynamic output count 15 does not match OAMD dynamic slot count 0")
+        );
+        assert!(!capture.exists());
+        no_staging();
+    }
+    let recovered = run(&prefix, &capture, false);
+    assert!(
+        recovered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recovered.stderr)
+    );
+    let manifest = fs::read(capture.join("scene.json")).unwrap();
+    assert!(
+        capture
+            .join("diagnostics/reconstruction_rows/row_000.wav")
+            .is_file()
+    );
+    assert!(!run(&mixed, &capture, false).status.success());
+    assert_eq!(fs::read(capture.join("scene.json")).unwrap(), manifest);
+    no_staging();
+
+    // Streaming has no retained ObjectScene and can emit the constant
+    // reconstruction-row population. A resumed different row count is
+    // explicitly unsupported by those fixed diagnostic WAVs, not by ADM.
+    let streaming = root.join("streaming");
+    let streamed = run(&mixed, &streaming, true);
+    assert!(
+        streamed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&streamed.stderr)
+    );
+    assert!(!streaming.join("scene.json").exists());
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(streaming.join("debug/streaming_summary.json")).unwrap())
+            .unwrap();
+    assert_eq!(summary["duration_samples"], 6144);
+    assert_eq!(summary["frames"], 4);
+    let changed_rows = root.join("changed-rows");
+    let rejected = run(&resumed, &changed_rows, true);
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("reconstruction-basis row count changed during streaming decode")
+    );
+    assert!(!changed_rows.exists());
+    no_staging();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn export_adm_explicit_source_epochs_keep_real_tails_and_transport_identity() {
     let root = std::env::temp_dir().join(format!("openjoc-adm-epochs-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();

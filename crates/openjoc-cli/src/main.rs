@@ -303,8 +303,8 @@ fn append_help(output: &mut String, color: bool) -> Result<(), std::fmt::Error> 
     ));
     append_heading(output, "OUTPUT CONTRACT", color)?;
     output.push_str(concat!(
-        "  capture decode writes a metadata-only scene manifest, a truthful decoded-component manifest, and diagnostic ReconstructionBasis row WAVs\n",
-        "  streaming decode writes bounded component WAVs, internal-base diagnostics, and a summary; it does not capture ObjectScene\n",
+        "  capture decode requires a single fixed-topology scene and writes a metadata-only scene manifest, component manifest, and diagnostic ReconstructionBasis row WAVs\n",
+        "  streaming decode writes bounded fixed-row component WAVs, internal-base diagnostics, and a summary; it does not capture ObjectScene\n",
         "  ReconstructionBasis rows are not authored-object PCM; within the admitted carrier scope they are decoded JOC output-object PCM; authored identity remains unresolved\n",
         "\n",
     ));
@@ -336,17 +336,19 @@ fn print_command_help(command: &str) -> Result<(), Box<dyn Error>> {
             "       [--internal-base-policy current-default|codec-core]\n",
             "       [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100]\n",
             "       [--trim-config-count N] [--output-format f32|f64]\n\n",
-            "Capture mode writes a metadata-only scene plus diagnostic ReconstructionBasis rows.\n",
+            "Capture mode requires a single fixed-topology scene and writes a metadata-only scene manifest plus diagnostic ReconstructionBasis rows.\n",
             "--drc applies encoded E-AC-3 dynamic-range metadata; it is not volume normalization, a limiter, or a signal-level compressor.\n",
             "--streaming requires --internal-base, accepts raw EC3 or seekable ordinary ISO BMFF,\n",
-            "and writes bounded component WAVs, internal-base diagnostics, and a summary without ObjectScene capture.\n",
+            "and writes bounded fixed-row component WAVs, internal-base diagnostics, and a summary without ObjectScene capture.\n",
+            "For supported changing-topology streams, render-joc and direct export-adm do not require a retained ObjectScene.\n",
+            "Capture and streaming publish the output directory only after successful completion.\n",
             "Rows are not authored-object PCM. Within the admitted carrier scope they are decoded JOC output-object PCM. AUTO reports strict status and any compatibility selection; explicit ETSI_STRICT never falls back; it is never downgraded.\n",
         ),
         "export-adm" => concat!(
             "usage: openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--no-progress] [--overwrite]\n\n",
             "Exports a reconstructed RIFF/RF64 ADM BWF interoperability representation. It does not and cannot recover the original ADM master.\n",
             "Compressed EC3/MP4 input uses production-scale bounded-memory streaming; explicit JSON/scene-directory inputs retain their diagnostic in-memory model.\n",
-            "--normalize-peak TARGET_DBFS (-120 to 0) measures the entire programme and only attenuates: one common gain for all rows and Base LFE, never clips or boosts. Compressed input needs one extra decode pass. Default: reject out-of-range PCM.\n",
+            "--normalize-peak TARGET_DBFS (-120 to 0) measures the entire programme and only attenuates: one common gain for all rows and Base LFE, never clips or boosts. Compressed input measures peak during its full decode preflight. Default: reject out-of-range PCM.\n",
             "Existing audio or adjacent .adm-report.json files require --overwrite; .wav and .bw64 with the same stem share that report.\n",
             "When the scene's audio-to-spatial-metadata binding is unresolved, best-effort emits neutral reconstructed signals and records the omission; strict rejects.\n",
         ),
@@ -2137,6 +2139,12 @@ fn decode_eac3(arguments: &DecodeEac3Args) -> Result<(), Box<dyn Error>> {
     if arguments.streaming {
         return decode_eac3_streaming(arguments);
     }
+    write_staged_decode_output(&arguments.output, |output| {
+        decode_eac3_capture(arguments, output)
+    })
+}
+
+fn decode_eac3_capture(arguments: &DecodeEac3Args, output: &Path) -> Result<(), Box<dyn Error>> {
     let media = load_eac3(&arguments.input)?;
     let stream = &media.bytes;
     let config = PayloadDecoderConfig {
@@ -2145,7 +2153,6 @@ fn decode_eac3(arguments: &DecodeEac3Args) -> Result<(), Box<dyn Error>> {
     };
     let selected_profile =
         eac3_decode::resolve_profile_for_stream(stream, config, arguments.validation_profile)?;
-    let sink_output = arguments.output.clone();
     let mut capture_profile = None;
     let mut capture_flat7 = None;
     let mut capture_discontinuous = false;
@@ -2161,7 +2168,7 @@ fn decode_eac3(arguments: &DecodeEac3Args) -> Result<(), Box<dyn Error>> {
         }
         capture_flat7.get_or_insert(flat7);
         write_frame_debug(
-            &sink_output,
+            output,
             frame_index,
             metadata,
             frame,
@@ -2188,7 +2195,7 @@ fn decode_eac3(arguments: &DecodeEac3Args) -> Result<(), Box<dyn Error>> {
                     .map_err(eac3_decode::DecodeEac3Error::Sink)
             },
         )?;
-        base_capture.write(&sink_output)?;
+        base_capture.write(output)?;
         scene
     } else {
         let base_paths = match &arguments.downmix {
@@ -2197,7 +2204,7 @@ fn decode_eac3(arguments: &DecodeEac3Args) -> Result<(), Box<dyn Error>> {
                 downmix: path.clone(),
                 lfe: None,
             },
-            None => decode_base_audio(&arguments.input, &arguments.output)?,
+            None => decode_base_audio(&arguments.input, output)?,
         };
         let downmix = if arguments.downmix.is_some() {
             read_input_wave(&base_paths.downmix)?
@@ -2209,7 +2216,7 @@ fn decode_eac3(arguments: &DecodeEac3Args) -> Result<(), Box<dyn Error>> {
             .as_ref()
             .map(|path| -> Result<_, Box<dyn Error>> { Ok(decode(&fs::read(path)?)?) })
             .transpose()?;
-        write_compatible_base_inventory(&arguments.output, &base_paths, &downmix, lfe.as_ref())?;
+        write_compatible_base_inventory(output, &base_paths, &downmix, lfe.as_ref())?;
         eac3_decode::decode_aligned_eac3_with_sink_and_lfe(
             stream,
             &downmix,
@@ -2237,7 +2244,7 @@ fn decode_eac3(arguments: &DecodeEac3Args) -> Result<(), Box<dyn Error>> {
         })
     };
     write_scene(
-        &arguments.output,
+        output,
         &scene,
         arguments.output_format,
         capture_profile.as_ref(),
@@ -3719,17 +3726,15 @@ fn decode_eac3_streaming(arguments: &DecodeEac3Args) -> Result<(), Box<dyn Error
             .into());
         }
     };
-    let staging = create_streaming_stage(&arguments.output)?;
-    let result = (|| -> Result<(), Box<dyn Error>> {
+    write_staged_decode_output(&arguments.output, |staging| {
         let config = PayloadDecoderConfig {
             reference_screen: None,
             oamd: OamdDecoderConfig::with_trim_configuration_count(
                 arguments.trim_configuration_count,
             ),
         };
-        let sink_output = staging.clone();
         let component_export = RefCell::new(StreamingComponentExport::new(
-            &staging,
+            staging,
             arguments.output_format,
         )?);
         let dither = deterministic_dither_values();
@@ -3754,29 +3759,35 @@ fn decode_eac3_streaming(arguments: &DecodeEac3Args) -> Result<(), Box<dyn Error
             },
         )?;
         component_export.into_inner().finish(&summary)?;
-        write_streaming_summary(&sink_output, input_kind, &summary)?;
+        write_streaming_summary(staging, input_kind, &summary)?;
         Ok(())
-    })();
-    match result {
-        Ok(()) => match fs::rename(&staging, &arguments.output) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let _ = fs::remove_dir_all(&staging);
-                Err(error.into())
-            }
-        },
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staging);
-            Err(error)
-        }
-    }
+    })
 }
 
-fn create_streaming_stage(output: &Path) -> Result<PathBuf, Box<dyn Error>> {
+/// Both diagnostic modes publish only a complete output directory. In
+/// particular, a capture can fail after writing debug frames for an earlier
+/// compatible source epoch; never leave those in the requested destination.
+fn write_staged_decode_output(
+    output: &Path,
+    write: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    let staging = create_decode_stage(output)?;
+    let result = write(&staging).and_then(|()| {
+        ensure_output_directory_available(output)?;
+        fs::rename(&staging, output)?;
+        Ok(())
+    });
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result
+}
+
+fn create_decode_stage(output: &Path) -> Result<PathBuf, Box<dyn Error>> {
     if output.exists() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!("streaming output already exists: {}", output.display()),
+            format!("decode output already exists: {}", output.display()),
         )
         .into());
     }
@@ -3806,7 +3817,7 @@ fn create_streaming_stage(output: &Path) -> Result<PathBuf, Box<dyn Error>> {
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "could not allocate unique streaming staging directory",
+        "could not allocate unique decode staging directory",
     )
     .into())
 }

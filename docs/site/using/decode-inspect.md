@@ -27,7 +27,7 @@ openjoc inspect input.ec3 --verbose
 openjoc decode input.ec3 --output decoded
 ```
 
-The capture path writes metadata manifests, a truthful decoded-component manifest, and diagnostic ReconstructionBasis row WAVs. These rows are decoder outputs. They are not authored-object stems.
+The capture path writes metadata manifests, a truthful decoded-component manifest, and diagnostic ReconstructionBasis row WAVs. These rows are decoder outputs. They are not authored-object stems. Capture requires a single fixed-topology scene and retains a bounded diagnostic representation. A supported stream can render or export directly to ADM even when that retained scene cannot represent its source topology changes.
 
 For a bounded streaming decode with internal base diagnostics:
 
@@ -37,6 +37,19 @@ openjoc decode input.ec3 \\
   --internal-base \\
   --streaming
 ```
+
+Streaming writes fixed reconstruction-row and internal Base WAVs plus
+`debug/streaming_summary.json`; it does not write `scene.json` or capture a
+complete ObjectScene. An admitted topology splice with unchanged row count
+can be decoded, but a changed reconstruction-row cardinality is rejected
+by the diagnostic WAV writer. For supported source epochs use direct
+`openjoc export-adm input.ec3 -o output.wav` for the reconstructed ADM, or
+`openjoc render-joc input.ec3 --layout 7.1.4 -o output.wav` for physical PCM.
+For object metadata only, use `export-positions`.
+
+Both diagnostic decode modes publish the requested directory only after
+success. Failures remove their staging directory and leave an existing
+destination untouched.
 
 The Rust packet API accepts one complete General E-AC-3 JOC access unit per push: I0 plus ordered D0..D7 within the public maximum. CMAF and the existing legacy AC-3 Annex-J combination remain D0-only. Demuxing, arbitrary byte fragmentation, and multiple access units belong to the bounded stream decoder or framework adapters.
 
