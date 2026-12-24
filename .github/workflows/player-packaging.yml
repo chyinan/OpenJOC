@@ -339,8 +339,8 @@ jobs:
           /mingw64/bin/luajit.exe -e 'assert(jit.os == "Windows" and jit.arch == "x64"); print(jit.version)'
           pkg-config --modversion luajit
 
-      # These two MINGW64 packages are also absent from the current pacman index.
-      # Install the matching signed pair in one transaction, retaining the MSVCRT ABI.
+      # GStreamer and these three required dependencies are absent from the current MINGW64 index.
+      # Install the pinned signed archives in one transaction, retaining the MSVCRT ABI.
       - name: Install pinned native MINGW64 GStreamer
         run: |
           set -euo pipefail
@@ -350,6 +350,9 @@ jobs:
           packages=(
             mingw-w64-x86_64-gstreamer-1.28.10-1-any.pkg.tar.zst
             mingw-w64-x86_64-gst-plugins-base-1.28.10-1-any.pkg.tar.zst
+            mingw-w64-x86_64-graphene-1.10.8-3-any.pkg.tar.zst
+            mingw-w64-x86_64-orc-0.4.44-1-any.pkg.tar.zst
+            mingw-w64-x86_64-iso-codes-4.20.1-1-any.pkg.tar.zst
           )
           for package in "${packages[@]}"; do
             url="https://repo.msys2.org/mingw/mingw64/$package"
@@ -359,6 +362,9 @@ jobs:
           printf '%s  %s\n' \
             4505d3ec6dca5c54d9dfb0f63499b2ce923cc90af2eec7bce31a1e9c60cdf947 "${packages[0]}" \
             52f9ee63f1164f35ec7acd95502e30e6121e166aa3ffb6836a79a73c45de4525 "${packages[1]}" \
+            5b0e3dd70111d2a9b676b7b6e59a1807262ce2547807ce4e32ba8b306ae1026b "${packages[2]}" \
+            3aef056c8f1093d7a6c1d19a0a34ac074056ce7ddd7d8122de01e25e66d2788b "${packages[3]}" \
+            e135935926f9a2e83c873c5b46d1c884c160430706969c636c271b90ece17ac8 "${packages[4]}" \
             | sha256sum --check --strict
           cat /etc/pacman.conf > "$package_dir/pacman.conf"
           printf '\n[options]\nLocalFileSigLevel = Required TrustedOnly\n' >> "$package_dir/pacman.conf"
