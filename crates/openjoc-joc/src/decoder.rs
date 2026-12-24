@@ -186,6 +186,7 @@ pub struct JocDecoderState {
     channel_count: Option<u8>,
     previous_matrices: Vec<Vec<[f64; QMF_SUBBANDS]>>,
     previous_matrix_available: Vec<bool>,
+    previous_clip_gain_bits: Option<(u8, u8)>,
     single_precision_matrix_timing: bool,
     synthesis_states: Vec<ReferenceQmf64F64>,
     quadrature_synthesis_states: Vec<ReferenceQmf64F64>,
@@ -242,6 +243,9 @@ impl JocDecoderState {
             self.reconstruction_tail_flushed = true;
             return flat7.flush(&self.previous_matrices);
         }
+        let clip_gain = self
+            .previous_clip_gain_bits
+            .map_or(1.0, |(x, y)| joc_clip_gain(x, y));
         let blocks = QMF_ROUNDTRIP_LATENCY_SAMPLES.div_ceil(QMF_SUBBANDS);
         let mut rows = vec![Vec::with_capacity(blocks * QMF_SUBBANDS); self.synthesis_states.len()];
         let zero_pcm = [0.0; QMF_SUBBANDS];
@@ -266,6 +270,14 @@ impl JocDecoderState {
                                 subbands[subband] += *value * coefficients[subband];
                             }
                         }
+                    }
+                }
+                // Complete the previous frame under its committed gain,
+                // not a new frame gain or a unity default. The synthesis
+                // history already includes the gain on the preceding slots.
+                if clip_gain != 1.0 {
+                    for bin in &mut subbands {
+                        *bin *= clip_gain;
                     }
                 }
                 row.extend_from_slice(&synthesis.synthesize(&subbands));
@@ -681,6 +693,7 @@ impl JocDecoderState {
         self.channel_count = Some(frame.header.channel_count);
         self.previous_matrices = previous;
         self.previous_matrix_available = previous_matrix_available;
+        self.previous_clip_gain_bits = Some((frame.clip_gain_x_bits, frame.clip_gain_y_bits));
         self.synthesis_states = synthesis_states;
         self.quadrature_synthesis_states = quadrature_states;
         self.flat7_reconstruction = flat7;

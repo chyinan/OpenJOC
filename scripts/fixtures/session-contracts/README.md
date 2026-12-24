@@ -6,7 +6,8 @@
 object PCM, so the live digests were replaced by the Linux x86-64 recapture
 from CI run 42488973703 (Rust 1.89.0 and 1.99.0 agreed). The original archive
 member hashes, archive hash, input hashes and toolchain records stay in the
-manifest. All 184 file entries remain.
+manifest. All 184 file entries remain. The subsequent tail correction has its
+own independently verified recapture below.
 
 | Suite | Source state when frozen | Cases | PCM bytes | Event bytes |
 | --- | --- | ---: | ---: | ---: |
@@ -70,6 +71,94 @@ lockfile and capture-harness hashes are checked before execution, and source
 contents and the manifest must remain unchanged during the run. Captures and
 test logs stay in the invocation's directory for local diagnosis; CI uploads
 only the report, toolchain descriptions and logs with seven-day retention.
+
+## Tail clip-gain correction (live contract revision `tail-clip-gain-1`)
+
+The previous reference QMF drain continued the last JOC matrix with zero
+carrier input but forgot the last committed clip gain on newly synthesized
+subbands. Already-produced synthesis history carries its original gains;
+scaling the final PCM again would also change that valid history. The native
+correction uses the existing clip-gain formula precisely where normal frame
+reconstruction applies it. Flat7 already retained its gain and is unchanged.
+
+Only the 88 affected PCM hashes change (16 constructors, 28 terminal, 44
+lifecycle). All 92 complete event transcripts, all 184 file lengths, four
+empty PCM files, fixture and harness hashes and the original archive identity
+remain exact. The full previous live manifest is preserved at
+`bae6322ee5cc12679baba57c4fea561fb50c7975` (SHA-256
+`67cbadaa7dece4e009427fb0c5c2069fe7982c2a5b8cf23d3c6c8f14453bae3b`).
+On Linux x86-64 Rust 1.89.0, all 184 new reference files matched the candidate
+byte-for-byte. The old-to-new differences are 140,103 F32 words in 94 source
+epochs, all within the final QMF-owned source interval or its existing
+downstream renderer drain: no earlier samples change. Six interrupted old
+Pull128/Pull256 tail epochs stop at their original source end before the
+renderer tail, as the event transcript specifies. This is a correction of
+audio at EOF/splice, not a tolerance or a new timing convention.
+
+**Independent recapture.** The reference was the *unmodified prior normal
+frame path*, not the candidate drain code. In a disposable worktree at the
+prior revision, apply the recorded, reference-only
+[`tail-clip-gain-continuation.patch`](tail-clip-gain-continuation.patch).
+It changes only the reference drain: the existing parser reads a legal next
+JOC payload retaining the same gain, sequence progression and all matrices
+(`joc_object_present = 0`); the existing regular PCM decoder processes an
+all-zero 1536-sample carrier AU on a clone of the prior state. The reference
+returns only the reconstruction-owned tail (its declared 577 samples in this
+fixture). It is specific to the independent recapture, **not** another
+shipping decoder path and not an input fixture change. The unchanged
+production frame implementation is the oracle. Each of the 176 reference
+drains in these three suites recorded its actual parsed header and retained
+gain; the fixture uses downmix index 0, gain fields X=2/Y=17 (0.3828125).
+Separate native regressions also check non-unity, unity and Flat7 controls,
+different final/previous gains, real splice ownership and reset/drain.
+
+Reproduce with separate, fresh worktrees and **distinct Cargo targets**
+(shared targets across worktrees can incorrectly reuse cached binaries):
+
+```sh
+candidate="$(pwd)"
+reference=/tmp/openjoc-tail-reference
+git worktree add --detach "$reference" bae6322ee5cc12679baba57c4fea561fb50c7975
+cd "$reference"
+# Verify this exact prior source; the patch is a zero-context evidence patch.
+printf '%s  %s\n' c278619507ef5ed7d45c5bef65beb546fc38cf8756f774517117e08f718069b8 \
+  crates/openjoc-joc/src/decoder.rs | sha256sum -c -
+git apply --unidiff-zero "$candidate/scripts/fixtures/session-contracts/tail-clip-gain-continuation.patch"
+# Expected exit 1 against the old manifest: exactly 16, 28, 44 PCM mismatches.
+python3 scripts/verify_session_contracts.py --toolchain 1.89.0 --online \
+  --output-dir /tmp/openjoc-tail-reference-captures \
+  --target-dir /tmp/openjoc-tail-reference-target
+cd "$candidate"
+python3 scripts/verify_session_contracts.py --toolchain 1.89.0 --online \
+  --output-dir /tmp/openjoc-tail-candidate-captures \
+  --target-dir /tmp/openjoc-tail-candidate-target
+# Compare all captured PCM and event bytes, not merely the digests:
+for suite in constructors terminal lifecycle; do
+  diff -qr "/tmp/openjoc-tail-reference-captures/$suite" \
+    "/tmp/openjoc-tail-candidate-captures/$suite" || exit 1
+done
+```
+
+The original manifest must first pass on its pristine revision; its
+comparisons and all six single-bit mutation controls still apply to the
+corrected manifest. The strict paired PCM oracle separately keeps its
+historical `d2939cd` Git and lock pins. Its exact old decoder SHA and
+corrected decoder SHA are recorded in the manifest and
+`verify_pcm_bitexact.py` derives the one-file historical correction from the
+pinned source (not from candidate code). Its validator requires precisely
+that correction, the existing allowed feature/probe overlays and no staged
+or unrelated edits. Baseline preparation in the two CI jobs explicitly
+installs the correction. The paired comparator still consumes every PCM
+byte and event descriptor, including complete tails. It never accepts a
+changed, unverified historical source.
+
+For a manual paired or partitioned gate, prepare the historical worktree and
+identical probe harness as in CI, then from the candidate root install both
+precisely pinned overlays (before invoking the existing comparator):
+
+```sh
+python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, "scripts"); from verify_pcm_bitexact import install_baseline_feature_overlay, install_baseline_tail_clip_gain_overlay; install_baseline_feature_overlay(Path(sys.argv[1])); install_baseline_tail_clip_gain_overlay(Path(sys.argv[1]))' "$baseline"
+```
 
 ## Evidence boundary and failures
 

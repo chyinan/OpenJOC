@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve the last successfully decoded JOC frame's clip gain when draining
+  the reference QMF reconstruction history, including a retained splice
+  tail. Only newly reconstructed subbands are scaled; the synthesis history
+  already contains its original gains. Unity-gain and Flat7 reconstruction,
+  ordinary frame processing, source length and timestamps are unchanged.
+
 ## [0.22.1] — 2026-12-14
 
 ### Fixed

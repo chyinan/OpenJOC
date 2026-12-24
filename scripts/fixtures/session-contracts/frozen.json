@@ -33,6 +33,31 @@
       "acoustic_oracle": "d2939cd835798d8c0593f42004ea0f16cc1318ce",
       "linux_rustc": "1.99.0 and 1.89.0 produced identical digests",
       "note": "Live file digests replace the pre-clip-gain archive bytes. origin_sha256 values above remain the PR 53 archive identity."
+    },
+    "tail_clip_gain_recapture": {
+      "contract_revision": "tail-clip-gain-1",
+      "previous_manifest_commit": "bae6322ee5cc12679baba57c4fea561fb50c7975",
+      "previous_manifest_sha256": "67cbadaa7dece4e009427fb0c5c2069fe7982c2a5b8cf23d3c6c8f14453bae3b",
+      "independent_reference_patch": "tail-clip-gain-continuation.patch",
+      "independent_reference_patch_sha256": "706e03a699581aed3124e601d11464b498912d76f954e06e1f7c7523c5540059",
+      "independent_reference_decoder_sha256": "58848d2c9db8b5f1014ea90884a233d5fa13bde0b41a9118af5801d11a4861e2",
+      "historical_acoustic_pin": "d2939cd835798d8c0593f42004ea0f16cc1318ce",
+      "historical_decoder_original_sha256": "e650553481320b882e9cdc7a9eeedb541c17f964785b018f84614be6a08b88c6",
+      "historical_decoder_corrected_sha256": "8cab1a3a2c787bd9a45977d61515c84571754875f92806031f5c30d8ba8dcd81",
+      "producer": {
+        "rustc": "1.89.0",
+        "rustc_commit": "29483883eed69d5fb4db01964cdf2af4d86e9cb2",
+        "cargo": "1.89.0",
+        "cargo_commit": "c24e1064277fe51ab72011e2612e556ac56addf7",
+        "host": "x86_64-unknown-linux-gnu",
+        "llvm": "20.1.7",
+        "profile": "test (unoptimized)"
+      },
+      "changed_pcm_files": 88,
+      "unchanged_files": 96,
+      "changed_f32_words": 140103,
+      "affected_source_epochs": 94,
+      "note": "The independent oracle replaces drain in a temporary copy of the previous revision with ordinary decode of a legal all-matrix-reuse continuation payload and a zero 1536-sample carrier AU. Only the declared QMF-owned tail is returned. All 184 reference and candidate files agreed byte-for-byte; all 92 event transcripts and 184 lengths are unchanged. Update only the 88 independently established PCM digests; the prior complete manifest remains at its pinned revision. The comparator, input fixtures, harnesses, and prior provenance remain unchanged."
     }
   },
   "inputs": {
@@ -51,7 +76,7 @@
       "cases": 16,
       "files": {
         "d1-builtin.f32le": {
-          "sha256": "3b803db5d636de0bb58827a70381187745017c936ce8ff9828a0370b0c434103",
+          "sha256": "8d2f41e5dde9979104a19fc6f95bbf32da75933ed38e2d5740ec79ad5edaa95b",
           "bytes": 75768
         },
         "d1-builtin.txt": {
@@ -59,7 +84,7 @@
           "bytes": 2999
         },
         "d1-epoch.f32le": {
-          "sha256": "3b803db5d636de0bb58827a70381187745017c936ce8ff9828a0370b0c434103",
+          "sha256": "8d2f41e5dde9979104a19fc6f95bbf32da75933ed38e2d5740ec79ad5edaa95b",
           "bytes": 75768
         },
         "d1-epoch.txt": {
@@ -67,7 +92,7 @@
           "bytes": 20065
         },
         "d1-external.f32le": {
-          "sha256": "3b803db5d636de0bb58827a70381187745017c936ce8ff9828a0370b0c434103",
+          "sha256": "8d2f41e5dde9979104a19fc6f95bbf32da75933ed38e2d5740ec79ad5edaa95b",
           "bytes": 75768
         },
         "d1-external.txt": {
@@ -75,7 +100,7 @@
           "bytes": 2999
         },
         "d1-limits.f32le": {
-          "sha256": "3b803db5d636de0bb58827a70381187745017c936ce8ff9828a0370b0c434103",
+          "sha256": "8d2f41e5dde9979104a19fc6f95bbf32da75933ed38e2d5740ec79ad5edaa95b",
           "bytes": 75768
         },
         "d1-limits.txt": {
@@ -83,7 +108,7 @@
           "bytes": 2999
         },
         "d1-orientation.f32le": {
-          "sha256": "3b803db5d636de0bb58827a70381187745017c936ce8ff9828a0370b0c434103",
+          "sha256": "8d2f41e5dde9979104a19fc6f95bbf32da75933ed38e2d5740ec79ad5edaa95b",
           "bytes": 75768
         },
         "d1-orientation.txt": {
@@ -91,7 +116,7 @@
           "bytes": 3518
         },
         "d1-pull.f32le": {
-          "sha256": "3b803db5d636de0bb58827a70381187745017c936ce8ff9828a0370b0c434103",
+          "sha256": "8d2f41e5dde9979104a19fc6f95bbf32da75933ed38e2d5740ec79ad5edaa95b",
           "bytes": 75768
         },
         "d1-pull.txt": {
@@ -99,7 +124,7 @@
           "bytes": 20065
         },
         "d1-shared.f32le": {
-          "sha256": "3b803db5d636de0bb58827a70381187745017c936ce8ff9828a0370b0c434103",
+          "sha256": "8d2f41e5dde9979104a19fc6f95bbf32da75933ed38e2d5740ec79ad5edaa95b",
           "bytes": 75768
         },
         "d1-shared.txt": {
@@ -107,7 +132,7 @@
           "bytes": 20065
         },
         "d2-builtin.f32le": {
-          "sha256": "33d0641db51387cd94cc3e1e7e22cbe36859d4a2f8cd533ffe8f3cd6d17cf24c",
+          "sha256": "c72eba231b8ade783b054376927d56691310ed7e2db27c6c47e431272f004e3a",
           "bytes": 75768
         },
         "d2-builtin.txt": {
@@ -115,7 +140,7 @@
           "bytes": 2994
         },
         "d2-epoch.f32le": {
-          "sha256": "33d0641db51387cd94cc3e1e7e22cbe36859d4a2f8cd533ffe8f3cd6d17cf24c",
+          "sha256": "c72eba231b8ade783b054376927d56691310ed7e2db27c6c47e431272f004e3a",
           "bytes": 75768
         },
         "d2-epoch.txt": {
@@ -123,7 +148,7 @@
           "bytes": 20061
         },
         "d2-external.f32le": {
-          "sha256": "33d0641db51387cd94cc3e1e7e22cbe36859d4a2f8cd533ffe8f3cd6d17cf24c",
+          "sha256": "c72eba231b8ade783b054376927d56691310ed7e2db27c6c47e431272f004e3a",
           "bytes": 75768
         },
         "d2-external.txt": {
@@ -131,7 +156,7 @@
           "bytes": 2994
         },
         "d2-limits.f32le": {
-          "sha256": "33d0641db51387cd94cc3e1e7e22cbe36859d4a2f8cd533ffe8f3cd6d17cf24c",
+          "sha256": "c72eba231b8ade783b054376927d56691310ed7e2db27c6c47e431272f004e3a",
           "bytes": 75768
         },
         "d2-limits.txt": {
@@ -139,7 +164,7 @@
           "bytes": 2994
         },
         "d2-orientation.f32le": {
-          "sha256": "33d0641db51387cd94cc3e1e7e22cbe36859d4a2f8cd533ffe8f3cd6d17cf24c",
+          "sha256": "c72eba231b8ade783b054376927d56691310ed7e2db27c6c47e431272f004e3a",
           "bytes": 75768
         },
         "d2-orientation.txt": {
@@ -147,7 +172,7 @@
           "bytes": 3514
         },
         "d2-pull.f32le": {
-          "sha256": "33d0641db51387cd94cc3e1e7e22cbe36859d4a2f8cd533ffe8f3cd6d17cf24c",
+          "sha256": "c72eba231b8ade783b054376927d56691310ed7e2db27c6c47e431272f004e3a",
           "bytes": 75768
         },
         "d2-pull.txt": {
@@ -155,7 +180,7 @@
           "bytes": 20061
         },
         "d2-shared.f32le": {
-          "sha256": "33d0641db51387cd94cc3e1e7e22cbe36859d4a2f8cd533ffe8f3cd6d17cf24c",
+          "sha256": "c72eba231b8ade783b054376927d56691310ed7e2db27c6c47e431272f004e3a",
           "bytes": 75768
         },
         "d2-shared.txt": {
@@ -163,7 +188,7 @@
           "bytes": 20061
         },
         "default-limits.f32le": {
-          "sha256": "bfd31e7c957f0df94b3009c305d1667fc91d8706e7f78e333b54ee365e6569d1",
+          "sha256": "b9ab603d58b26eee760a811be85a8f48f05c7fbe8cf6d8735507d241ae887a16",
           "bytes": 221952
         },
         "default-limits.txt": {
@@ -171,7 +196,7 @@
           "bytes": 2760
         },
         "default.f32le": {
-          "sha256": "bfd31e7c957f0df94b3009c305d1667fc91d8706e7f78e333b54ee365e6569d1",
+          "sha256": "b9ab603d58b26eee760a811be85a8f48f05c7fbe8cf6d8735507d241ae887a16",
           "bytes": 221952
         },
         "default.txt": {
@@ -193,7 +218,7 @@
       "cases": 28,
       "files": {
         "fresh-false-0.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "fresh-false-0.txt": {
@@ -201,7 +226,7 @@
           "bytes": 2621
         },
         "fresh-false-1.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "fresh-false-1.txt": {
@@ -209,7 +234,7 @@
           "bytes": 2418
         },
         "fresh-false-10.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "fresh-false-10.txt": {
@@ -217,7 +242,7 @@
           "bytes": 2559
         },
         "fresh-false-2.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "fresh-false-2.txt": {
@@ -225,7 +250,7 @@
           "bytes": 2383
         },
         "fresh-false-3.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "fresh-false-3.txt": {
@@ -233,7 +258,7 @@
           "bytes": 2383
         },
         "fresh-false-4.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "fresh-false-4.txt": {
@@ -241,7 +266,7 @@
           "bytes": 2443
         },
         "fresh-false-5.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "fresh-false-5.txt": {
@@ -249,7 +274,7 @@
           "bytes": 2562
         },
         "fresh-false-6.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "fresh-false-6.txt": {
@@ -257,7 +282,7 @@
           "bytes": 2381
         },
         "fresh-false-7.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "fresh-false-7.txt": {
@@ -265,7 +290,7 @@
           "bytes": 2280
         },
         "fresh-false-8.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "fresh-false-8.txt": {
@@ -273,7 +298,7 @@
           "bytes": 2255
         },
         "fresh-false-9.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "fresh-false-9.txt": {
@@ -281,7 +306,7 @@
           "bytes": 2464
         },
         "fresh-true-0.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "fresh-true-0.txt": {
@@ -289,7 +314,7 @@
           "bytes": 13689
         },
         "fresh-true-1.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "fresh-true-1.txt": {
@@ -297,7 +322,7 @@
           "bytes": 13486
         },
         "fresh-true-10.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "fresh-true-10.txt": {
@@ -305,7 +330,7 @@
           "bytes": 13627
         },
         "fresh-true-2.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "fresh-true-2.txt": {
@@ -313,7 +338,7 @@
           "bytes": 13451
         },
         "fresh-true-3.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "fresh-true-3.txt": {
@@ -321,7 +346,7 @@
           "bytes": 13451
         },
         "fresh-true-4.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "fresh-true-4.txt": {
@@ -329,7 +354,7 @@
           "bytes": 13511
         },
         "fresh-true-5.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "fresh-true-5.txt": {
@@ -337,7 +362,7 @@
           "bytes": 13630
         },
         "fresh-true-6.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "fresh-true-6.txt": {
@@ -345,7 +370,7 @@
           "bytes": 13449
         },
         "fresh-true-7.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "fresh-true-7.txt": {
@@ -353,7 +378,7 @@
           "bytes": 13348
         },
         "fresh-true-8.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "fresh-true-8.txt": {
@@ -361,7 +386,7 @@
           "bytes": 13323
         },
         "fresh-true-9.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "fresh-true-9.txt": {
@@ -369,7 +394,7 @@
           "bytes": 13532
         },
         "pull-draining.f32le": {
-          "sha256": "d30506ee522fc905f0441574ce80fbf9e709add9f1eaa605e73b021f3ad98ba7",
+          "sha256": "3e08d3f6dfc4a6eef8910d6d73104ea3fc60746b88cf726d3a37e54b9c609cb8",
           "bytes": 63480
         },
         "pull-draining.txt": {
@@ -377,7 +402,7 @@
           "bytes": 16467
         },
         "pull-partial.f32le": {
-          "sha256": "d57005c81f2dbe015df0f50bf791c89bbea0b5e98d80c17e952954ced65429da",
+          "sha256": "247290c8dc3d2c85c5e9a27437ee609973869a39e88ade0e81bde3259afae335",
           "bytes": 52216
         },
         "pull-partial.txt": {
@@ -385,7 +410,7 @@
           "bytes": 13768
         },
         "pull-queued.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "pull-queued.txt": {
@@ -393,7 +418,7 @@
           "bytes": 13526
         },
         "replacement.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "replacement.txt": {
@@ -401,7 +426,7 @@
           "bytes": 12927
         },
         "speaker-draining.f32le": {
-          "sha256": "a72163d12f355ea5a798b8ab1a281580a3dd5618eb1642112916ddf6b7242b99",
+          "sha256": "d144550e55155e230a7c7895ecb0780ba0caf66b8725ba1b6e6d3194fc91970d",
           "bytes": 185088
         },
         "speaker-draining.txt": {
@@ -409,7 +434,7 @@
           "bytes": 2697
         },
         "speaker-queued.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "speaker-queued.txt": {
@@ -425,7 +450,7 @@
       "cases": 48,
       "files": {
         "clear-Binaural-Draining-fail-closed.f32le": {
-          "sha256": "d30506ee522fc905f0441574ce80fbf9e709add9f1eaa605e73b021f3ad98ba7",
+          "sha256": "3e08d3f6dfc4a6eef8910d6d73104ea3fc60746b88cf726d3a37e54b9c609cb8",
           "bytes": 63480
         },
         "clear-Binaural-Draining-fail-closed.txt": {
@@ -433,7 +458,7 @@
           "bytes": 4114
         },
         "clear-Binaural-Draining-reset.f32le": {
-          "sha256": "d30506ee522fc905f0441574ce80fbf9e709add9f1eaa605e73b021f3ad98ba7",
+          "sha256": "3e08d3f6dfc4a6eef8910d6d73104ea3fc60746b88cf726d3a37e54b9c609cb8",
           "bytes": 63480
         },
         "clear-Binaural-Draining-reset.txt": {
@@ -441,7 +466,7 @@
           "bytes": 3914
         },
         "clear-Binaural-Draining-try-flush.f32le": {
-          "sha256": "d30506ee522fc905f0441574ce80fbf9e709add9f1eaa605e73b021f3ad98ba7",
+          "sha256": "3e08d3f6dfc4a6eef8910d6d73104ea3fc60746b88cf726d3a37e54b9c609cb8",
           "bytes": 63480
         },
         "clear-Binaural-Draining-try-flush.txt": {
@@ -449,7 +474,7 @@
           "bytes": 3914
         },
         "clear-Binaural-Queued-fail-closed.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "clear-Binaural-Queued-fail-closed.txt": {
@@ -457,7 +482,7 @@
           "bytes": 3713
         },
         "clear-Binaural-Queued-reset.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "clear-Binaural-Queued-reset.txt": {
@@ -465,7 +490,7 @@
           "bytes": 3513
         },
         "clear-Binaural-Queued-try-flush.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "clear-Binaural-Queued-try-flush.txt": {
@@ -473,7 +498,7 @@
           "bytes": 3513
         },
         "clear-Pull128-Draining-fail-closed.f32le": {
-          "sha256": "d30506ee522fc905f0441574ce80fbf9e709add9f1eaa605e73b021f3ad98ba7",
+          "sha256": "3e08d3f6dfc4a6eef8910d6d73104ea3fc60746b88cf726d3a37e54b9c609cb8",
           "bytes": 63480
         },
         "clear-Pull128-Draining-fail-closed.txt": {
@@ -481,7 +506,7 @@
           "bytes": 27792
         },
         "clear-Pull128-Draining-reset.f32le": {
-          "sha256": "d30506ee522fc905f0441574ce80fbf9e709add9f1eaa605e73b021f3ad98ba7",
+          "sha256": "3e08d3f6dfc4a6eef8910d6d73104ea3fc60746b88cf726d3a37e54b9c609cb8",
           "bytes": 63480
         },
         "clear-Pull128-Draining-reset.txt": {
@@ -489,7 +514,7 @@
           "bytes": 27590
         },
         "clear-Pull128-Draining-try-flush.f32le": {
-          "sha256": "d30506ee522fc905f0441574ce80fbf9e709add9f1eaa605e73b021f3ad98ba7",
+          "sha256": "3e08d3f6dfc4a6eef8910d6d73104ea3fc60746b88cf726d3a37e54b9c609cb8",
           "bytes": 63480
         },
         "clear-Pull128-Draining-try-flush.txt": {
@@ -497,7 +522,7 @@
           "bytes": 27590
         },
         "clear-Pull128-Partial-fail-closed.f32le": {
-          "sha256": "d57005c81f2dbe015df0f50bf791c89bbea0b5e98d80c17e952954ced65429da",
+          "sha256": "247290c8dc3d2c85c5e9a27437ee609973869a39e88ade0e81bde3259afae335",
           "bytes": 52216
         },
         "clear-Pull128-Partial-fail-closed.txt": {
@@ -505,7 +530,7 @@
           "bytes": 23206
         },
         "clear-Pull128-Partial-reset.f32le": {
-          "sha256": "d57005c81f2dbe015df0f50bf791c89bbea0b5e98d80c17e952954ced65429da",
+          "sha256": "247290c8dc3d2c85c5e9a27437ee609973869a39e88ade0e81bde3259afae335",
           "bytes": 52216
         },
         "clear-Pull128-Partial-reset.txt": {
@@ -513,7 +538,7 @@
           "bytes": 23004
         },
         "clear-Pull128-Partial-try-flush.f32le": {
-          "sha256": "d57005c81f2dbe015df0f50bf791c89bbea0b5e98d80c17e952954ced65429da",
+          "sha256": "247290c8dc3d2c85c5e9a27437ee609973869a39e88ade0e81bde3259afae335",
           "bytes": 52216
         },
         "clear-Pull128-Partial-try-flush.txt": {
@@ -521,7 +546,7 @@
           "bytes": 23004
         },
         "clear-Pull128-Queued-fail-closed.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "clear-Pull128-Queued-fail-closed.txt": {
@@ -529,7 +554,7 @@
           "bytes": 22774
         },
         "clear-Pull128-Queued-reset.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "clear-Pull128-Queued-reset.txt": {
@@ -537,7 +562,7 @@
           "bytes": 22571
         },
         "clear-Pull128-Queued-try-flush.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "clear-Pull128-Queued-try-flush.txt": {
@@ -545,7 +570,7 @@
           "bytes": 22571
         },
         "clear-Pull128-Tail-fail-closed.f32le": {
-          "sha256": "9ddfe66dd6b0f2a0c82fefcf2bdb9c31be72249a47c1c92eef8a756d5dfbf472",
+          "sha256": "dced0608b5c4ebc2c714d4e60c388210403adbb69b3b61a7dc01aa68aa157ab3",
           "bytes": 75768
         },
         "clear-Pull128-Tail-fail-closed.txt": {
@@ -553,7 +578,7 @@
           "bytes": 32786
         },
         "clear-Pull128-Tail-reset.f32le": {
-          "sha256": "9ddfe66dd6b0f2a0c82fefcf2bdb9c31be72249a47c1c92eef8a756d5dfbf472",
+          "sha256": "dced0608b5c4ebc2c714d4e60c388210403adbb69b3b61a7dc01aa68aa157ab3",
           "bytes": 75768
         },
         "clear-Pull128-Tail-reset.txt": {
@@ -561,7 +586,7 @@
           "bytes": 32584
         },
         "clear-Pull128-Tail-try-flush.f32le": {
-          "sha256": "9ddfe66dd6b0f2a0c82fefcf2bdb9c31be72249a47c1c92eef8a756d5dfbf472",
+          "sha256": "dced0608b5c4ebc2c714d4e60c388210403adbb69b3b61a7dc01aa68aa157ab3",
           "bytes": 75768
         },
         "clear-Pull128-Tail-try-flush.txt": {
@@ -569,7 +594,7 @@
           "bytes": 32584
         },
         "clear-Pull256-Draining-fail-closed.f32le": {
-          "sha256": "d30506ee522fc905f0441574ce80fbf9e709add9f1eaa605e73b021f3ad98ba7",
+          "sha256": "3e08d3f6dfc4a6eef8910d6d73104ea3fc60746b88cf726d3a37e54b9c609cb8",
           "bytes": 63480
         },
         "clear-Pull256-Draining-fail-closed.txt": {
@@ -577,7 +602,7 @@
           "bytes": 14812
         },
         "clear-Pull256-Draining-reset.f32le": {
-          "sha256": "d30506ee522fc905f0441574ce80fbf9e709add9f1eaa605e73b021f3ad98ba7",
+          "sha256": "3e08d3f6dfc4a6eef8910d6d73104ea3fc60746b88cf726d3a37e54b9c609cb8",
           "bytes": 63480
         },
         "clear-Pull256-Draining-reset.txt": {
@@ -585,7 +610,7 @@
           "bytes": 14610
         },
         "clear-Pull256-Draining-try-flush.f32le": {
-          "sha256": "d30506ee522fc905f0441574ce80fbf9e709add9f1eaa605e73b021f3ad98ba7",
+          "sha256": "3e08d3f6dfc4a6eef8910d6d73104ea3fc60746b88cf726d3a37e54b9c609cb8",
           "bytes": 63480
         },
         "clear-Pull256-Draining-try-flush.txt": {
@@ -593,7 +618,7 @@
           "bytes": 14610
         },
         "clear-Pull256-Partial-fail-closed.f32le": {
-          "sha256": "a58a170f934cd0832ddc8dd445a0096c69db9cb3a22fe0ff761f5f16976ce0d9",
+          "sha256": "d84640c3ebda1028abbbb6097311dfad5509b5c2b54e0d1531e324e7b5b4b4a9",
           "bytes": 53240
         },
         "clear-Pull256-Partial-fail-closed.txt": {
@@ -601,7 +626,7 @@
           "bytes": 12744
         },
         "clear-Pull256-Partial-reset.f32le": {
-          "sha256": "a58a170f934cd0832ddc8dd445a0096c69db9cb3a22fe0ff761f5f16976ce0d9",
+          "sha256": "d84640c3ebda1028abbbb6097311dfad5509b5c2b54e0d1531e324e7b5b4b4a9",
           "bytes": 53240
         },
         "clear-Pull256-Partial-reset.txt": {
@@ -609,7 +634,7 @@
           "bytes": 12542
         },
         "clear-Pull256-Partial-try-flush.f32le": {
-          "sha256": "a58a170f934cd0832ddc8dd445a0096c69db9cb3a22fe0ff761f5f16976ce0d9",
+          "sha256": "d84640c3ebda1028abbbb6097311dfad5509b5c2b54e0d1531e324e7b5b4b4a9",
           "bytes": 53240
         },
         "clear-Pull256-Partial-try-flush.txt": {
@@ -617,7 +642,7 @@
           "bytes": 12542
         },
         "clear-Pull256-Queued-fail-closed.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "clear-Pull256-Queued-fail-closed.txt": {
@@ -625,7 +650,7 @@
           "bytes": 12312
         },
         "clear-Pull256-Queued-reset.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "clear-Pull256-Queued-reset.txt": {
@@ -633,7 +658,7 @@
           "bytes": 12109
         },
         "clear-Pull256-Queued-try-flush.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "clear-Pull256-Queued-try-flush.txt": {
@@ -641,7 +666,7 @@
           "bytes": 12109
         },
         "clear-Pull256-Tail-fail-closed.f32le": {
-          "sha256": "9ddfe66dd6b0f2a0c82fefcf2bdb9c31be72249a47c1c92eef8a756d5dfbf472",
+          "sha256": "dced0608b5c4ebc2c714d4e60c388210403adbb69b3b61a7dc01aa68aa157ab3",
           "bytes": 75768
         },
         "clear-Pull256-Tail-fail-closed.txt": {
@@ -649,7 +674,7 @@
           "bytes": 17300
         },
         "clear-Pull256-Tail-reset.f32le": {
-          "sha256": "9ddfe66dd6b0f2a0c82fefcf2bdb9c31be72249a47c1c92eef8a756d5dfbf472",
+          "sha256": "dced0608b5c4ebc2c714d4e60c388210403adbb69b3b61a7dc01aa68aa157ab3",
           "bytes": 75768
         },
         "clear-Pull256-Tail-reset.txt": {
@@ -657,7 +682,7 @@
           "bytes": 17098
         },
         "clear-Pull256-Tail-try-flush.f32le": {
-          "sha256": "9ddfe66dd6b0f2a0c82fefcf2bdb9c31be72249a47c1c92eef8a756d5dfbf472",
+          "sha256": "dced0608b5c4ebc2c714d4e60c388210403adbb69b3b61a7dc01aa68aa157ab3",
           "bytes": 75768
         },
         "clear-Pull256-Tail-try-flush.txt": {
@@ -665,7 +690,7 @@
           "bytes": 17098
         },
         "clear-Speaker-Draining-fail-closed.f32le": {
-          "sha256": "a72163d12f355ea5a798b8ab1a281580a3dd5618eb1642112916ddf6b7242b99",
+          "sha256": "d144550e55155e230a7c7895ecb0780ba0caf66b8725ba1b6e6d3194fc91970d",
           "bytes": 185088
         },
         "clear-Speaker-Draining-fail-closed.txt": {
@@ -673,7 +698,7 @@
           "bytes": 4107
         },
         "clear-Speaker-Draining-reset.f32le": {
-          "sha256": "a72163d12f355ea5a798b8ab1a281580a3dd5618eb1642112916ddf6b7242b99",
+          "sha256": "d144550e55155e230a7c7895ecb0780ba0caf66b8725ba1b6e6d3194fc91970d",
           "bytes": 185088
         },
         "clear-Speaker-Draining-reset.txt": {
@@ -681,7 +706,7 @@
           "bytes": 3907
         },
         "clear-Speaker-Draining-try-flush.f32le": {
-          "sha256": "a72163d12f355ea5a798b8ab1a281580a3dd5618eb1642112916ddf6b7242b99",
+          "sha256": "d144550e55155e230a7c7895ecb0780ba0caf66b8725ba1b6e6d3194fc91970d",
           "bytes": 185088
         },
         "clear-Speaker-Draining-try-flush.txt": {
@@ -689,7 +714,7 @@
           "bytes": 3907
         },
         "clear-Speaker-Queued-fail-closed.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "clear-Speaker-Queued-fail-closed.txt": {
@@ -697,7 +722,7 @@
           "bytes": 3707
         },
         "clear-Speaker-Queued-reset.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "clear-Speaker-Queued-reset.txt": {
@@ -705,7 +730,7 @@
           "bytes": 3507
         },
         "clear-Speaker-Queued-try-flush.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "clear-Speaker-Queued-try-flush.txt": {
@@ -713,7 +738,7 @@
           "bytes": 3507
         },
         "discontinuity-Binaural.f32le": {
-          "sha256": "30cc03689351d9fb6c30fb56d881aef99849a3a5be1b376e5ce9052be8f6d2b6",
+          "sha256": "78a935728b3b51c47e0e212ec989198926d568ad0bba7f5b0107ba547e5c6fee",
           "bytes": 26616
         },
         "discontinuity-Binaural.txt": {
@@ -721,7 +746,7 @@
           "bytes": 2259
         },
         "discontinuity-Pull128.f32le": {
-          "sha256": "30cc03689351d9fb6c30fb56d881aef99849a3a5be1b376e5ce9052be8f6d2b6",
+          "sha256": "78a935728b3b51c47e0e212ec989198926d568ad0bba7f5b0107ba547e5c6fee",
           "bytes": 26616
         },
         "discontinuity-Pull128.txt": {
@@ -729,7 +754,7 @@
           "bytes": 12066
         },
         "discontinuity-Pull256.f32le": {
-          "sha256": "30cc03689351d9fb6c30fb56d881aef99849a3a5be1b376e5ce9052be8f6d2b6",
+          "sha256": "78a935728b3b51c47e0e212ec989198926d568ad0bba7f5b0107ba547e5c6fee",
           "bytes": 26616
         },
         "discontinuity-Pull256.txt": {
@@ -737,7 +762,7 @@
           "bytes": 6640
         },
         "discontinuity-Speaker.f32le": {
-          "sha256": "fbd79af783162742f4e377065d55e384b84c02151e011e64c3bc52d00d1a3308",
+          "sha256": "04743370bf8dd46ee97d6ba8fef2f795ff87d030016831c5d43c2d67c9b22e56",
           "bytes": 74496
         },
         "discontinuity-Speaker.txt": {
@@ -777,7 +802,7 @@
           "bytes": 285
         },
         "transitions-Binaural.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "transitions-Binaural.txt": {
@@ -785,7 +810,7 @@
           "bytes": 4084
         },
         "transitions-Pull128.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "transitions-Pull128.txt": {
@@ -793,7 +818,7 @@
           "bytes": 23763
         },
         "transitions-Pull256.f32le": {
-          "sha256": "94a00b8aabd7168a9e2c3c90f72cfa3205ef953c52d97eefbe376f509d90d707",
+          "sha256": "952930ac2414c21ae1bc1bc319607b25b14b50e68e2eea778b18677836bc2b8f",
           "bytes": 51192
         },
         "transitions-Pull256.txt": {
@@ -801,7 +826,7 @@
           "bytes": 13301
         },
         "transitions-Speaker.f32le": {
-          "sha256": "6e0d0dac142f99c996e047a4d6f22061042a86b6c0e21153c9d31a5d3d7e38f0",
+          "sha256": "44423e3ec2c941f261c768838bd111abca4b482b90d769c73e3050bd374a02d6",
           "bytes": 148224
         },
         "transitions-Speaker.txt": {

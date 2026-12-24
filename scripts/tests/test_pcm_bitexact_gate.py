@@ -144,6 +144,41 @@ class PcmBitexactGateTests(unittest.TestCase):
             with self.assertRaisesRegex(gate.GateError, "distinct, non-overlapping"):
                 gate.validate_baseline_worktree(baseline, baseline)
 
+    def test_pinned_tail_overlay_requires_exact_source_and_rejects_edits(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            baseline, candidate = self._make_validator_worktrees(Path(temporary))
+            original = subprocess.check_output(
+                ["git", "show", f"{gate.BASELINE_REVISION}:{gate.BASELINE_TAIL_DECODER}"],
+                cwd=SCRIPT.parents[1],
+            )
+            decoder = baseline / gate.BASELINE_TAIL_DECODER
+            decoder.parent.mkdir(parents=True)
+            decoder.write_bytes(original)
+            subprocess.run(["git", "add", gate.BASELINE_TAIL_DECODER], cwd=baseline, check=True)
+            subprocess.run(["git", "commit", "-qm", "pinned decoder"], cwd=baseline, check=True)
+            expected = gate.expected_baseline_tail_decoder(original)
+            self.assertNotEqual(original, expected)
+            with self.assertRaisesRegex(gate.GateError, "pinned baseline decoder source hash"):
+                gate.expected_baseline_tail_decoder(original + b"\n")
+            with mock.patch.object(gate, "git_head", return_value=gate.BASELINE_REVISION):
+                with self.assertRaisesRegex(gate.GateError, "requires the exact tail clip-gain correction"):
+                    gate.validate_baseline_worktree(baseline, candidate)
+                gate.install_baseline_tail_clip_gain_overlay(baseline)
+                gate.install_baseline_tail_clip_gain_overlay(baseline)
+                self.assertEqual(decoder.read_bytes(), expected)
+                self.assertEqual(gate.hash_file(decoder), gate.BASELINE_TAIL_CORRECTED_SHA256)
+                gate.validate_baseline_worktree(baseline, candidate)
+                decoder.write_bytes(expected + b"// unrelated edit\n")
+                with self.assertRaisesRegex(gate.GateError, "requires the exact tail clip-gain correction"):
+                    gate.validate_baseline_worktree(baseline, candidate)
+                with self.assertRaisesRegex(gate.GateError, "unexpected baseline tail decoder"):
+                    gate.install_baseline_tail_clip_gain_overlay(baseline)
+                self.assertEqual(decoder.read_bytes(), expected + b"// unrelated edit\n")
+                decoder.write_bytes(expected)
+                subprocess.run(["git", "add", gate.BASELINE_TAIL_DECODER], cwd=baseline, check=True)
+                with self.assertRaisesRegex(gate.GateError, "staged="):
+                    gate.validate_baseline_worktree(baseline, candidate)
+
     def _probe_repo(self, root: Path, probe_bytes: bytes | None) -> Path:
         root.mkdir(parents=True)
         (root / "README").write_bytes(b"repo\n")

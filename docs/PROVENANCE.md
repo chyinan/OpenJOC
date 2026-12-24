@@ -268,6 +268,17 @@ is an engineering provenance description, not a legal-safety guarantee.
   of CI run 42488973703. Rust 1.89.0 and 1.99.0 produced the same file map.
   The pre-clip-gain archive identity stays in the manifest provenance.
 
+- Tail correction: the reference QMF drain previously applied the last
+  matrix but not the last committed frame gain to newly reconstructed
+  subbands. The completed frame's synthesis history was already scaled
+  correctly and must not be multiplied again. A legal subsequent JOC
+  payload reusing all matrices and the last clip gain, decoded with an
+  all-zero carrier AU, supplies an independent continuation reference.
+  See [session-contract recapture](../scripts/fixtures/session-contracts/README.md)
+  for the corrected freeze and exact historical-source overlay. The original
+  acoustic and lock pins remain fixed; no new reference formula, gain for
+  the bed/LFE, timeline shift, or object-binding policy is introduced.
+
 ### Per-object inverse QMF
 
 - Normative source: TS 103 420 clauses 6.6.6, 7.3, and 7.4, pseudocode 13–17.

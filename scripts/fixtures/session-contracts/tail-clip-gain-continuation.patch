@@ -1,0 +1,91 @@
+diff --git a/crates/openjoc-joc/src/decoder.rs b/crates/openjoc-joc/src/decoder.rs
+index b59a8c7..c82f726 100644
+--- a/crates/openjoc-joc/src/decoder.rs
++++ b/crates/openjoc-joc/src/decoder.rs
+@@ -185,0 +186 @@ pub struct JocDecoderState {
++    reference_previous_frame: Option<JocFrame>,
+@@ -245,27 +246,30 @@ impl JocDecoderState {
+-        let blocks = QMF_ROUNDTRIP_LATENCY_SAMPLES.div_ceil(QMF_SUBBANDS);
+-        let mut rows = vec![Vec::with_capacity(blocks * QMF_SUBBANDS); self.synthesis_states.len()];
+-        let zero_pcm = [0.0; QMF_SUBBANDS];
+-        for _ in 0..blocks {
+-            let input_subbands =
+-                if self.analysis_states.len() == self.channel_count.map_or(0, usize::from) {
+-                    self.analysis_states
+-                        .iter_mut()
+-                        .map(|analysis| analysis.analyze(&zero_pcm))
+-                        .collect::<Vec<_>>()
+-                } else {
+-                    vec![[Complex64::ZERO; QMF_SUBBANDS]; self.channel_count.map_or(0, usize::from)]
+-                };
+-            for (object_index, (row, synthesis)) in
+-                rows.iter_mut().zip(&mut self.synthesis_states).enumerate()
+-            {
+-                let mut subbands = [Complex64::ZERO; QMF_SUBBANDS];
+-                if let Some(object) = self.previous_matrices.get(object_index) {
+-                    for (channel_index, input) in input_subbands.iter().enumerate() {
+-                        if let Some(coefficients) = object.get(channel_index) {
+-                            for (subband, value) in input.iter().enumerate() {
+-                                subbands[subband] += *value * coefficients[subband];
+-                            }
+-                        }
+-                    }
+-                }
+-                row.extend_from_slice(&synthesis.synthesize(&subbands));
++        // OFFLINE REFERENCE ONLY: do not implement the production drain twice.
++        // Construct and parse a legal subsequent payload reusing every previous
++        // matrix and the same transmitted clip gain, with a zero carrier AU.
++        let Some(previous) = &self.reference_previous_frame else {
++            return ReconstructionBasis::default();
++        };
++        let sequence = if previous.sequence_count == 1023 {
++            1
++        } else {
++            previous.sequence_count + 1
++        };
++        let header = &previous.header;
++        let mut bits = Vec::new();
++        for (value, width) in [
++            (u64::from(header.downmix_index), 3),
++            (u64::from(header.object_count_bits), 6),
++            (u64::from(header.extension_index), 3),
++            (u64::from(previous.clip_gain_x_bits), 3),
++            (u64::from(previous.clip_gain_y_bits), 5),
++            (u64::from(sequence), 10),
++        ] {
++            for shift in (0..width).rev() {
++                bits.push(value & (1 << shift) != 0);
++            }
++        }
++        bits.resize(bits.len() + usize::from(header.object_count), false);
++        let mut payload = vec![0_u8; bits.len().div_ceil(8)];
++        for (index, bit) in bits.into_iter().enumerate() {
++            if bit {
++                payload[index / 8] |= 0x80 >> (index % 8);
+@@ -273,0 +278,24 @@ impl JocDecoderState {
++        let frame = parse_joc_payload(&payload).expect("legal zero continuation payload");
++        assert_eq!(frame.header, previous.header);
++        assert!(frame.objects.iter().all(|object| !object.present));
++        assert_eq!(
++            self.analysis_states.len(),
++            usize::from(header.channel_count),
++            "reference fixture uses carrier PCM"
++        );
++        let downmix = vec![vec![0.0; 1536]; usize::from(header.channel_count)];
++        let decoded = self
++            .clone()
++            .decode_pcm_frame(&frame, &downmix)
++            .expect("ordinary continuation reconstruction");
++        assert!(!decoded.state_reset);
++        eprintln!(
++            "TAIL_REFERENCE idx={} sequence={} gain_x={} gain_y={} rows={} owned={}",
++            frame.header.downmix_index,
++            frame.sequence_count,
++            frame.clip_gain_x_bits,
++            frame.clip_gain_y_bits,
++            frame.objects.len(),
++            QMF_ROUNDTRIP_LATENCY_SAMPLES
++        );
++        let mut rows = decoded.reconstruction_basis.rows;
+@@ -680,0 +709 @@ impl JocDecoderState {
++        self.reference_previous_frame = Some(frame.clone());
