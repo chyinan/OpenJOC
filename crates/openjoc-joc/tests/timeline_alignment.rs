@@ -364,3 +364,90 @@ fn flat7_alignment_drains_at_the_active_latency() {
     timeline.set_flat7_qmf(false).unwrap();
     assert_eq!(timeline.active_qmf_latency_samples(), QMF_LATENCY);
 }
+
+#[test]
+fn reconstruction_only_timeline_matches_base_path_and_remains_bounded() {
+    // Use the same deterministic causal samples for both paths. The actual
+    // QMF tail comes from the same established reference filterbank.
+    let source = (0..64 * 256)
+        .map(|index| if index % 193 == 0 { 0.125 } else { 0.0 })
+        .collect::<Vec<_>>();
+    let (causal, tail) = identity_qmf_with_tail(&source);
+    for partition in [64, 256, 1536] {
+        let mut full = ReconstructionOutputTimeline::new();
+        let mut only = ReconstructionOutputTimeline::new();
+        let compare = |full: Vec<openjoc_joc::AlignedReconstructionOutput>,
+                       only: Vec<openjoc_joc::AlignedReconstructionOutput>| {
+            assert_eq!(full.len(), only.len());
+            let mut result = Vec::new();
+            for (mut a, b) in full.into_iter().zip(only) {
+                a.base_full_band_pcm.clear();
+                assert_eq!(a, b);
+                assert_eq!(
+                    a.reconstruction_basis.rows[0]
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
+                    b.reconstruction_basis.rows[0]
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>()
+                );
+                result.extend(b.reconstruction_basis.rows[0].iter().map(|v| v.to_bits()));
+            }
+            result
+        };
+        let mut aligned = Vec::new();
+        for (index, (raw, base)) in causal
+            .chunks(partition)
+            .zip(source.chunks(partition))
+            .enumerate()
+        {
+            let basis = ReconstructionBasis {
+                rows: vec![raw.to_vec()],
+            };
+            let start = (index * partition) as u64;
+            let end = start + raw.len() as u64;
+            let lfe = vec![index as f64 / 512.0; raw.len()];
+            aligned.extend(compare(
+                full.push_frame(
+                    index as u64,
+                    48_000,
+                    start,
+                    end,
+                    &[base.to_vec()],
+                    &basis,
+                    Some(&lfe),
+                    false,
+                )
+                .unwrap(),
+                only.push_reconstruction_frame(
+                    index as u64,
+                    48_000,
+                    start,
+                    end,
+                    &basis,
+                    Some(&lfe),
+                    false,
+                )
+                .unwrap(),
+            ));
+        }
+        let tail_basis = ReconstructionBasis {
+            rows: vec![tail.clone()],
+        };
+        aligned.extend(compare(
+            full.finish(&tail_basis).unwrap(),
+            only.finish(&tail_basis).unwrap(),
+        ));
+        let expected = causal
+            .iter()
+            .chain(&tail)
+            .skip(QMF_LATENCY)
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>();
+        assert_eq!(aligned, expected);
+        assert!(only.peak_buffered_samples() <= 2 * (QMF_LATENCY + 2 * partition));
+        assert_eq!(only.persistent_state_bytes(), 0);
+    }
+}

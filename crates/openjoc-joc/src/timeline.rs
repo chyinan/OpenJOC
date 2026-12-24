@@ -306,6 +306,60 @@ impl ReconstructionOutputTimeline {
         lfe_pcm: Option<&[f64]>,
         discontinuity: bool,
     ) -> Result<Vec<AlignedReconstructionOutput>, ReconstructionTimelineError> {
+        self.push_frame_inner(
+            frame_index,
+            sample_rate,
+            start_sample,
+            end_sample,
+            base_full_band_pcm,
+            reconstruction_basis,
+            lfe_pcm,
+            discontinuity,
+            true,
+        )
+    }
+
+    /// Aligns reconstruction and optionally the independent LFE without
+    /// retaining unused Base full-band PCM. This uses the same causal
+    /// filterbank clock and exact tail ownership as the renderer-facing
+    /// timeline; returned Base coordinates are empty.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_reconstruction_frame(
+        &mut self,
+        frame_index: u64,
+        sample_rate: u32,
+        start_sample: u64,
+        end_sample: u64,
+        reconstruction_basis: &ReconstructionBasis,
+        lfe_pcm: Option<&[f64]>,
+        discontinuity: bool,
+    ) -> Result<Vec<AlignedReconstructionOutput>, ReconstructionTimelineError> {
+        self.push_frame_inner(
+            frame_index,
+            sample_rate,
+            start_sample,
+            end_sample,
+            &[],
+            reconstruction_basis,
+            lfe_pcm,
+            discontinuity,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_frame_inner(
+        &mut self,
+        frame_index: u64,
+        sample_rate: u32,
+        start_sample: u64,
+        end_sample: u64,
+        base_full_band_pcm: &[Vec<f64>],
+        reconstruction_basis: &ReconstructionBasis,
+        lfe_pcm: Option<&[f64]>,
+        discontinuity: bool,
+        require_base: bool,
+    ) -> Result<Vec<AlignedReconstructionOutput>, ReconstructionTimelineError> {
         if self.finished {
             return Err(ReconstructionTimelineError::Finished);
         }
@@ -322,7 +376,7 @@ impl ReconstructionOutputTimeline {
             lfe_pcm,
             frame_samples,
         )?;
-        if base_full_band_pcm.is_empty() {
+        if require_base && base_full_band_pcm.is_empty() {
             return Err(ReconstructionTimelineError::EmptyBaseCoordinates);
         }
 
@@ -591,7 +645,12 @@ impl ReconstructionOutputTimeline {
         let pending = self
             .pending_frames
             .iter()
-            .map(|frame| frame.base_full_band_pcm.first().map_or(0, Vec::len))
+            .map(|frame| {
+                frame
+                    .base_full_band_pcm
+                    .first()
+                    .map_or_else(|| frame.lfe_pcm.as_ref().map_or(0, Vec::len), Vec::len)
+            })
             .sum::<usize>();
         self.peak_buffered_samples = self
             .peak_buffered_samples
