@@ -142,6 +142,10 @@ fn decode_help_freezes_semantic_profile_and_streaming_boundaries() {
     assert!(stdout.contains("not authored-object PCM"));
     assert!(stdout.contains("seekable ordinary ISO BMFF"));
     assert!(stdout.contains("never downgraded"));
+    assert!(stdout.contains("single fixed-topology scene"));
+    assert!(stdout.contains("without ObjectScene capture"));
+    assert!(stdout.contains("direct export-adm"));
+    assert!(stdout.contains("only after successful completion"));
     assert!(!stdout.contains("object stems"));
 }
 

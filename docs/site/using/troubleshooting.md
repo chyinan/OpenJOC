@@ -20,7 +20,7 @@ keep `ffprobe` and `ffmpeg` available as described in [Installation](../getting-
 
 ```sh
 openjoc inspect input.ec3
-openjoc decode input.ec3 --output-dir decode-report
+openjoc decode input.ec3 -o decode-report
 ```
 
 `inspect` reports the carrier classification, profile, topology, timing, and

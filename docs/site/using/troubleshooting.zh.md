@@ -19,7 +19,7 @@ openjoc self-test
 
 ```sh
 openjoc inspect input.ec3
-openjoc decode input.ec3 --output-dir decode-report
+openjoc decode input.ec3 -o decode-report
 ```
 
 `inspect` 会报告输入类型、配置范围、拓扑、时序和拒绝边界，不会让扬声器渲染器自行猜测。`decode` 会生成元数据清单（manifest）和用于诊断的 `ReconstructionBasis` 行 WAV。解码成功，并不代表每一种扬声器布局或容器格式都能正确表达结果。
