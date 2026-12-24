@@ -65,7 +65,15 @@ openjoc export-adm INPUT.ec3 -o OUTPUT.wav --adm-policy best-effort
 openjoc export-adm INPUT.ec3 -o OUTPUT.wav --adm-policy strict
 ```
 
-ADM 中不会凭空补出声场范围、增益、发散度、声道锁定、区域，以及当前不支持的激活/停用过渡等语义。若 PCM24 数据超出范围，或包含 NaN、无穷大等非有限值，写入器会在有符号 24 位量化边界处拒绝写入并明确报错；它不会擅自裁剪、饱和、归一化、限幅，也不会悄悄降低音量。详见 [PCM24 余量](../compatibility/pcm24-headroom.md)。
+ADM 中不会凭空补出声场范围、增益、发散度、声道锁定、区域，以及当前不支持的激活/停用过渡等语义。默认模式下，若 PCM24 数据超出范围，或包含 NaN、无穷大等非有限值，写入器会在有符号 24 位量化边界处拒绝写入并明确报错；它不会擅自裁剪、饱和、归一化、限幅，也不会悄悄降低音量。详见 [PCM24 余量](../compatibility/pcm24-headroom.md)。
+
+## 显式保留超出满幅的重建轨
+
+```sh
+openjoc export-adm INPUT.ec3 -o OUTPUT.wav --normalize-peak 0
+```
+
+参数是采样峰值上限（−120 至 0 dBFS），不是响度或真峰值。它按全部重建轨和真实 Base LFE 的最大绝对采样值计算统一增益，只衰减、不放大。上限也适用于实际写入的 PCM24：若舍入会超标，就选目标以下可表示的最大幅度作为共同上限；不会逐轨归一化、削波、修改空间元数据或时间轴。非有限采样仍然报错。压缩输入需要额外完整解码一次测峰，不缓存全片 PCM；显式场景使用原有内存模型。报告中可选的 `peak_attenuation` 记录目标 dBFS、PCM24 可表示的上限、输入采样峰值和线性增益；`pcm_headroom_census` 记录衰减前的原始水平。
 
 ## 5.1 床层与工具互操作
 

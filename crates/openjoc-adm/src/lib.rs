@@ -503,6 +503,7 @@ pub struct StreamingAdmWriter<W: Write + Seek> {
     interleaved: Vec<u8>,
     stats: AdmStreamingStats,
     pcm_headroom_census: PcmHeadroomCensus,
+    pcm_gain: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -1058,7 +1059,32 @@ impl AdmExportPlan {
 
 impl<W: Write + Seek> StreamingAdmWriter<W> {
     /// Opens an ADM BWF stream and writes its container/fmt/data prefix.
-    pub fn new(mut writer: W, plan: AdmExportPlan) -> Result<Self, AdmError> {
+    pub fn new(writer: W, plan: AdmExportPlan) -> Result<Self, AdmError> {
+        Self::with_pcm_gain(writer, plan, 1.0)
+    }
+
+    /// Attenuates all real PCM tracks by the same explicit linear gain immediately
+    /// before PCM24 storage. The headroom census still describes the input PCM.
+    pub fn with_pcm_gain(
+        mut writer: W,
+        mut plan: AdmExportPlan,
+        pcm_gain: f64,
+    ) -> Result<Self, AdmError> {
+        if !(pcm_gain > 0.0 && pcm_gain <= 1.0) {
+            return Err(AdmError::InvalidScene(
+                "ADM PCM gain must be finite and in (0, 1]".to_owned(),
+            ));
+        }
+        if pcm_gain < 1.0 {
+            plan.report.pcm_format =
+                "signed 24-bit little-endian PCM; common programme attenuation before quantization";
+            for mapping in &mut plan.report.mapping {
+                if mapping.semantic == "pcm_float_to_signed_24_bit_storage" {
+                    mapping.detail = "Explicit common attenuation precedes deterministic quantization; no per-track normalization, limiting, or compression.";
+                }
+            }
+            plan.report.warnings.push(format!("All PCM tracks (including Base LFE) attenuated by the same linear gain: {pcm_gain}."));
+        }
         write_adm_bwf_header(&mut writer, &plan)?;
         let pcm_headroom_census =
             PcmHeadroomCensus::new(plan.reconstruction_signal_count, plan.base_lfe_present);
@@ -1069,6 +1095,7 @@ impl<W: Write + Seek> StreamingAdmWriter<W> {
             interleaved: Vec::new(),
             stats: AdmStreamingStats::default(),
             pcm_headroom_census,
+            pcm_gain,
         })
     }
 
@@ -1125,7 +1152,7 @@ impl<W: Write + Seek> StreamingAdmWriter<W> {
                 self.interleaved.extend_from_slice(&quantize_s24(
                     reconstruction_rows.len(),
                     sample,
-                    lfe[frame],
+                    lfe[frame] * self.pcm_gain,
                 )?);
                 self.interleaved.extend_from_slice(&[0_u8; 6]);
             }
@@ -1136,8 +1163,11 @@ impl<W: Write + Seek> StreamingAdmWriter<W> {
                     .ok_or(AdmError::SizeOverflow)?;
                 self.pcm_headroom_census
                     .observe_reconstruction(track, sample, row[frame]);
-                self.interleaved
-                    .extend_from_slice(&quantize_s24(track, sample, row[frame])?);
+                self.interleaved.extend_from_slice(&quantize_s24(
+                    track,
+                    sample,
+                    row[frame] * self.pcm_gain,
+                )?);
             }
         }
         self.writer.write_all(&self.interleaved)?;

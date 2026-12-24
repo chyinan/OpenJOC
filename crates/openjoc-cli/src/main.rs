@@ -1,5 +1,6 @@
 // pattern: Imperative Shell
 
+mod adm_peak;
 mod banner;
 #[cfg(test)]
 mod comparison;
@@ -64,7 +65,7 @@ use std::{
 };
 use terminal::TerminalCapabilities;
 
-const USAGE: &str = "usage: openjoc --version\n       openjoc inspect FILE [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]\n       openjoc decode FILE -o DIR [--downmix FILE | --internal-base] [--streaming] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--output-format f32|f64]\n       openjoc export-positions INPUT.ec3 -o FILE [--format jsonl|csv] [--overwrite]\n       openjoc export-adm INPUT -o OUTPUT.wav|OUTPUT.bw64 [--adm-policy best-effort|strict] [--no-progress] [--overwrite]\n       openjoc validate-adm FILE [--json]\n       openjoc sofa inspect FILE [--json]\n       openjoc render-scene SCENE --binaural-sofa FILE --output DIR --backend direct|partitioned [--partition-size N] [--block-size N] [--json]\n       openjoc render-joc FILE (--layout PRESET | --layout-file CUSTOM.json) --output OUTPUT.wav|OUTPUT.caf [--downmix auto|loro|ltrt] [--dialnorm default|digital|analog] [--normalize-peak TARGET_DBFS] [--binaural-sofa HRTF.sofa --backend direct|partitioned --partition-size N --lfe-policy exclude|equal-power-dual-mono] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--output-format f32|f64] [--diagnostic-contribution full|base-only|reconstruction-only] [--no-progress] [--performance-report FILE.json] [--overwrite]\n       openjoc diagnose-tools FILE --vector-id ID --json OUTPUT\n       openjoc census [MANIFEST] -o DIR\n       openjoc diagnose-oamd FILE [-o DIR] [--access-unit N | --au START..END | --all-access-units] [--trim-config-count N] [--diff-payload-11] [--warp-hypotheses] [--adm-reference PATH] [--json PATH] [--force]\n       openjoc decode-payload --downmix FILE --joc FILE --oamd FILE -o DIR [--validation-profile auto|etsi-strict|observed-vendor-compat] [--output-format f32|f64] [--trim-config-count N] [--screen-origin-x X --screen-origin-y Y --screen-origin-z Z --screen-width W --screen-height H]";
+const USAGE: &str = "usage: openjoc --version\n       openjoc inspect FILE [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]\n       openjoc decode FILE -o DIR [--downmix FILE | --internal-base] [--streaming] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--output-format f32|f64]\n       openjoc export-positions INPUT.ec3 -o FILE [--format jsonl|csv] [--overwrite]\n       openjoc export-adm INPUT -o OUTPUT.wav|OUTPUT.bw64 [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--no-progress] [--overwrite]\n       openjoc validate-adm FILE [--json]\n       openjoc sofa inspect FILE [--json]\n       openjoc render-scene SCENE --binaural-sofa FILE --output DIR --backend direct|partitioned [--partition-size N] [--block-size N] [--json]\n       openjoc render-joc FILE (--layout PRESET | --layout-file CUSTOM.json) --output OUTPUT.wav|OUTPUT.caf [--downmix auto|loro|ltrt] [--dialnorm default|digital|analog] [--normalize-peak TARGET_DBFS] [--binaural-sofa HRTF.sofa --backend direct|partitioned --partition-size N --lfe-policy exclude|equal-power-dual-mono] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--output-format f32|f64] [--diagnostic-contribution full|base-only|reconstruction-only] [--no-progress] [--performance-report FILE.json] [--overwrite]\n       openjoc diagnose-tools FILE --vector-id ID --json OUTPUT\n       openjoc census [MANIFEST] -o DIR\n       openjoc diagnose-oamd FILE [-o DIR] [--access-unit N | --au START..END | --all-access-units] [--trim-config-count N] [--diff-payload-11] [--warp-hypotheses] [--adm-reference PATH] [--json PATH] [--force]\n       openjoc decode-payload --downmix FILE --joc FILE --oamd FILE -o DIR [--validation-profile auto|etsi-strict|observed-vendor-compat] [--output-format f32|f64] [--trim-config-count N] [--screen-origin-x X --screen-origin-y Y --screen-origin-z Z --screen-width W --screen-height H]";
 
 // Capture diagnostics are deliberately bounded. Full sample arrays belong in
 // the explicit row WAV artifacts; per-frame Debug output must never duplicate
@@ -133,7 +134,7 @@ fn main() -> ExitCode {
             eprintln!("openjoc[{}]: {error}", category.as_str());
             if category == CliErrorCategory::OutputRange {
                 eprintln!(
-                    "hint: reconstructed PCM exceeds the ADM PCM24 storage range; no clipping or normalization was applied. Use render-joc WAV/CAF for floating-point speaker or binaural output."
+                    "hint: reconstructed PCM exceeds the ADM PCM24 storage range; no clipping or normalization was applied. Use render-joc WAV/CAF for floating-point speaker or binaural output. To keep the ADM object tracks, retry export-adm with --normalize-peak 0."
                 );
             }
             if category == CliErrorCategory::ProfileRejection {
@@ -342,9 +343,10 @@ fn print_command_help(command: &str) -> Result<(), Box<dyn Error>> {
             "Rows are not authored-object PCM. Within the admitted carrier scope they are decoded JOC output-object PCM. AUTO reports strict status and any compatibility selection; explicit ETSI_STRICT never falls back; it is never downgraded.\n",
         ),
         "export-adm" => concat!(
-            "usage: openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--no-progress] [--overwrite]\n\n",
+            "usage: openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--no-progress] [--overwrite]\n\n",
             "Exports a reconstructed RIFF/RF64 ADM BWF interoperability representation. It does not and cannot recover the original ADM master.\n",
             "Compressed EC3/MP4 input uses production-scale bounded-memory streaming; explicit JSON/scene-directory inputs retain their diagnostic in-memory model.\n",
+            "--normalize-peak TARGET_DBFS (-120 to 0) measures the entire programme and only attenuates: one common gain for all rows and Base LFE, never clips or boosts. Compressed input needs one extra decode pass. Default: reject out-of-range PCM.\n",
             "Existing audio or adjacent .adm-report.json files require --overwrite; .wav and .bw64 with the same stem share that report.\n",
             "When the scene's audio-to-spatial-metadata binding is unresolved, best-effort emits neutral reconstructed signals and records the omission; strict rejects.\n",
         ),
@@ -435,6 +437,7 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
     let mut input = None;
     let mut output = None;
     let mut policy = AdmPolicy::BestEffort;
+    let mut normalize_peak = None;
     let mut overwrite = false;
     let mut no_progress = false;
     let mut index = 0;
@@ -443,6 +446,25 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
             "-o" | "--output" => {
                 index += 1;
                 output = arguments.get(index).map(PathBuf::from);
+            }
+            "--normalize-peak" => {
+                if normalize_peak.is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "--normalize-peak may be supplied only once",
+                    )
+                    .into());
+                }
+                index += 1;
+                let value = arguments.get(index).ok_or_else(usage_error)?;
+                normalize_peak = Some(joc_render::PeakNormalization::new(
+                    value.parse::<f64>().map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "invalid --normalize-peak dBFS target",
+                        )
+                    })?,
+                )?);
             }
             "--adm-policy" => {
                 index += 1;
@@ -502,12 +524,32 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
         } else {
             None
         };
-        let (report, streaming_stats) = if let Some((scene, profile)) = scene {
-            let mut report = write_adm_bwf(&output_stage, &scene, policy)?;
+        let (report, streaming_stats, adjustment) = if let Some((scene, profile)) = scene {
+            let (mut report, adjustment) = if let Some(target) = normalize_peak {
+                let plan = AdmExportPlan::from_scene(&scene, policy)?;
+                let rows = &scene
+                    .reconstruction_basis
+                    .as_ref()
+                    .ok_or(AdmError::NoReconstructionSignals)?
+                    .rows;
+                let lfe = scene.base_lfe_pcm.as_deref();
+                let mut peak = 0.0;
+                adm_peak::observe_peak(&mut peak, rows, lfe, 0)?;
+                let adjustment = adm_peak::Attenuation::new(target, peak);
+                let mut writer = StreamingAdmWriter::with_pcm_gain(
+                    fs::File::create(&output_stage)?,
+                    plan,
+                    adjustment.gain_linear,
+                )?;
+                writer.write_pcm(rows, lfe)?;
+                (writer.finish()?.1, Some(adjustment))
+            } else {
+                (write_adm_bwf(&output_stage, &scene, policy)?, None)
+            };
             // The scene writer checks the structural mapping, not the original
             // carrier. A label can describe an admitted mapping, never grant one.
             report.decoded_joc_binding_profile = report.decoded_joc_binding_profile.and(profile);
-            (report, None)
+            (report, None, adjustment)
         } else {
             let kind = compressed_input_kind(&input)?;
             let result = stream_compressed_adm(
@@ -515,16 +557,33 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
                 kind,
                 &output_stage,
                 policy,
+                normalize_peak,
                 progress_enabled,
                 terminal.width,
             )?;
-            (result.0, Some(result.1))
+            (result.0, Some(result.1), result.2)
         };
         if progress_enabled {
             eprintln!("Validating ADM BWF...");
         }
         let validation = validate_adm_bwf(&output_stage)?;
-        fs::write(&report_stage, serde_json::to_vec_pretty(&report)?)?;
+        if let Some(applied) = adjustment {
+            if report.pcm_headroom_census.as_ref().map(|c| c.peak_abs)
+                != Some(applied.input_sample_peak)
+            {
+                return Err(io::Error::other(
+                    "ADM source peak changed between measurement and export",
+                )
+                .into());
+            }
+        }
+        fs::write(
+            &report_stage,
+            serde_json::to_vec_pretty(&adm_peak::ExportReport {
+                report: &report,
+                peak_attenuation: adjustment,
+            })?,
+        )?;
         commit_adm_pair(
             &output_stage,
             &output,
@@ -592,14 +651,21 @@ fn open_compressed_adm_reader(
     }
 }
 
+type CompressedAdmExport = (
+    openjoc_adm::AdmExportReport,
+    AdmStreamingStats,
+    Option<adm_peak::Attenuation>,
+);
+
 fn stream_compressed_adm(
     input: &Path,
     kind: InputMediaKind,
     output_stage: &Path,
     policy: AdmPolicy,
+    normalize_peak: Option<joc_render::PeakNormalization>,
     progress_enabled: bool,
     terminal_width: Option<u16>,
-) -> Result<(openjoc_adm::AdmExportReport, AdmStreamingStats), Box<dyn Error>> {
+) -> Result<CompressedAdmExport, Box<dyn Error>> {
     if progress_enabled {
         eprintln!("Analyzing JOC stream...");
     }
@@ -643,11 +709,29 @@ fn stream_compressed_adm(
             || "decoded JOC/OAMD binding is unavailable for this profile".to_owned(),
         ))?;
     }
+    let adjustment = if let Some(target) = normalize_peak {
+        if progress_enabled {
+            eprintln!("Measuring ADM programme sample peak...");
+        }
+        let mut peak = 0.0;
+        visit_adm_pcm(
+            input,
+            kind,
+            config,
+            &dither,
+            &preflight,
+            |_, range, rows, lfe| adm_peak::observe_peak(&mut peak, rows, lfe, range.start_sample),
+        )?;
+        Some(adm_peak::Attenuation::new(target, peak))
+    } else {
+        None
+    };
     let file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(output_stage)?;
-    let mut writer = StreamingAdmWriter::new(file, plan)?;
+    let mut writer =
+        StreamingAdmWriter::with_pcm_gain(file, plan, adjustment.map_or(1.0, |v| v.gain_linear))?;
     let mut progress = progress::ProgressReporter::new_named(
         progress_enabled,
         "Exporting",
@@ -657,32 +741,68 @@ fn stream_compressed_adm(
         preflight.sample_rate,
         terminal_width,
     );
+    let written = visit_adm_pcm(
+        input,
+        kind,
+        config,
+        &dither,
+        &preflight,
+        |access_unit, range, rows, lfe| {
+            progress.update(access_unit.saturating_add(1), range.end_sample);
+            writer.write_pcm(rows, lfe)
+        },
+    );
+    progress.finish();
+    written?;
+    if progress_enabled {
+        eprintln!("Finalizing ADM BWF...");
+    }
+    let (file, report, stats) = writer.finish()?;
+    file.sync_all()?;
+    debug_assert!(preflight.max_au_bytes > 0);
+    Ok((report, stats, adjustment))
+}
+
+/// Both passes use identical decoder/profile settings and validate the full preflight.
+fn visit_adm_pcm(
+    input: &Path,
+    kind: InputMediaKind,
+    config: PayloadDecoderConfig,
+    dither: &[f64],
+    preflight: &eac3_decode::AdmStreamPreflight,
+    mut sink: impl FnMut(
+        usize,
+        openjoc_scene::SampleRange,
+        &[Vec<f64>],
+        Option<&[f64]>,
+    ) -> Result<(), AdmError>,
+) -> Result<(), Box<dyn Error>> {
     let mut adm_error = None;
     let decode_result = eac3_decode::decode_internal_eac3_reader_with_combined_sink(
         open_compressed_adm_reader(input, kind)?,
         DEFAULT_MAX_EAC3_BYTES,
         config,
         ValidationProfileRequest::Auto,
-        &dither,
-        base_policy,
+        dither,
+        InternalBasePolicy::CurrentDefault,
         preflight
             .binding_profile
             .as_ref()
             .map(DecodedJocBindingProfile::codec_profile),
         |access_unit, _metadata, frame, pcm| {
-            progress.update(access_unit.saturating_add(1), frame.sample_range.end_sample);
-            if let Err(error) = writer.write_pcm(
+            sink(
+                access_unit,
+                frame.sample_range,
                 &frame.decoded.reconstruction_basis.rows,
                 pcm.joc_input_pcm.lfe.as_deref(),
-            ) {
+            )
+            .map_err(|error| {
                 let message = error.to_string();
                 adm_error = Some(error);
-                return Err(eac3_decode::DecodeEac3Error::Sink(message));
-            }
-            Ok(())
+                eac3_decode::DecodeEac3Error::Sink(message)
+            })
         },
     );
-    progress.finish();
     if let Some(error) = adm_error {
         return Err(error.into());
     }
@@ -699,13 +819,7 @@ fn stream_compressed_adm(
         )
         .into());
     }
-    if progress_enabled {
-        eprintln!("Finalizing ADM BWF...");
-    }
-    let (file, report, stats) = writer.finish()?;
-    file.sync_all()?;
-    debug_assert!(preflight.max_au_bytes > 0);
-    Ok((report, stats))
+    Ok(())
 }
 
 fn unique_output_sibling(path: &Path, role: &str) -> Result<PathBuf, Box<dyn Error>> {

@@ -46,7 +46,7 @@ decoded object scene or export structure is invalid.
 
 `INPUT` may also be a captured OpenJOC scene directory or a complete
 `ObjectScene` JSON document. For raw E-AC-3 or seekable ordinary ISO BMFF, the
-CLI performs a lightweight sequential preflight, reopens the input once, and
+CLI by default performs a lightweight sequential preflight, reopens the input once, and
 writes each bounded decoder AU directly from the renderer-independent
 reconstruction boundary into RIFF/RF64 ADM BWF. It does not create a captured scene or
 full-duration diagnostic row WAVs first. Explicit JSON and scene-directory
@@ -58,7 +58,7 @@ Compressed-media preflight establishes the sample rate, exact sample duration,
 JOC/profile eligibility, stable ReconstructionBasis cardinality, Base LFE
 presence, metadata counts, final track order, and checked `u64` PCM size. A
 bounded first-AU PCM decode verifies the admitted Base topology; the PCM pass
-then occurs exactly once after reopening the seekable input.
+then occurs exactly once by default after reopening the seekable input.
 
 The streaming writer retains one decoded AU and one interleaving buffer. Its
 PCM retention is proportional to track count times maximum AU samples, not to
@@ -83,11 +83,31 @@ JOC reconstruction is kept in decoder-domain floating-point form until the
 integer PCM boundary. The public JOC reconstruction equations are linear QMF
 matrix sums and do not establish a `[-1, 1]` PCM invariant; therefore a legal
 decoded object can contain floating-point headroom. The signed-24-bit ADM
-writer checks every sample immediately before quantization and fails closed on
+writer in the default mode checks every sample immediately before quantization and fails closed on
 non-finite or out-of-range values. It never clips, saturates, applies a hidden
 limiter, or normalizes individual objects/tracks. Successful reports include a
 bounded `pcm_headroom_census` with whole-programme and per-signal statistics;
 no programme-duration PCM copy is retained for that census.
+
+To retain the object tracks when finite PCM exceeds full scale, opt into a
+single attenuation for the whole programme:
+
+```sh
+openjoc export-adm INPUT.ec3 -o OUTPUT.wav --normalize-peak 0
+```
+
+The target is a sample-peak ceiling in dBFS (−120 through 0), not a
+loudness or true-peak target. The largest absolute sample across all
+reconstruction rows and the real Base LFE sets one gain for every track.
+The ceiling also applies to the quantized file: if rounding would overshoot,
+the common gain uses the largest PCM24 magnitude at or below the target.
+Quiet programmes are never boosted. No limiter, per-object gain, clipping,
+re-timing, or change to OAMD metadata is involved. Non-finite PCM still fails.
+Compressed input takes **one additional full decode** to measure the peak,
+without retaining the programme PCM. Explicit scene inputs are measured in
+their existing in-memory representation. The sidecar's optional
+`peak_attenuation` records `target_dbfs`, `pcm24_ceiling_linear`, `input_sample_peak` and `gain_linear`;
+`pcm_headroom_census` always describes the input **before** attenuation.
 
 Interactive stderr shows throttled analysis, export, finalization, and
 validation progress. Redirected/non-TTY execution is quiet apart from the final
@@ -325,9 +345,8 @@ sentinels, and checked 64-bit RIFF/data/sample counts. Both forms use
 `fmt `, `data`, uncompressed `axml`, `chna`, and a minimal public EBU
 Supplement 6 `dbmd` envelope in that order after the size reserve. Reserved
 Atmos-specific DBMD segment payloads are neither copied nor invented. Audio is
-signed 24-bit little-endian PCM. The writer rejects
-non-finite or out-of-range samples and does not normalize, limit, compress, or
-apply loudness processing.
+signed 24-bit little-endian PCM. The default writer rejects non-finite or
+out-of-range samples; only an explicit peak ceiling permits common attenuation.
 
 The recommended `.wav` extension is the user-facing BWF/ADM convention used by
 common Atmos workflows. `.bw64` remains accepted as a legacy filename alias,
