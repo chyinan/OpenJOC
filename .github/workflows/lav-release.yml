@@ -142,6 +142,7 @@ jobs:
         run: cargo build -p openjoc-capi --release --locked --jobs 1
 
       - name: Set up MSYS2 build tools
+        id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: MSYS
@@ -254,6 +255,8 @@ jobs:
 
       - name: Build libbluray runtime dependency
         shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $vs = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
@@ -273,9 +276,8 @@ jobs:
           $built = Join-Path $lav 'libbluray\bin_x64\libbluray\libbluray.dll'
           if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw "libbluray output is missing: $built" }
           Copy-Item -LiteralPath $built -Destination (Join-Path $lav 'bin_x64\libbluray.dll') -Force
-          $msysCommand = Join-Path $env:RUNNER_TEMP 'setup-msys2\msys2.cmd'
-          if (-not (Test-Path -LiteralPath $msysCommand -PathType Leaf)) { throw "MSYS2 command wrapper is missing: $msysCommand" }
-          $mingwBin = (& $msysCommand -c "'cygpath' '-w' '/mingw64/bin'").Trim()
+          if ([string]::IsNullOrWhiteSpace($env:MSYS2_LOCATION)) { throw 'MSYS2 setup did not provide its installation location.' }
+          $mingwBin = Join-Path $env:MSYS2_LOCATION 'mingw64\bin'
           if ([string]::IsNullOrWhiteSpace($mingwBin) -or -not (Test-Path -LiteralPath $mingwBin -PathType Container)) {
             throw "MSYS2 MinGW bin directory is missing: $mingwBin"
           }

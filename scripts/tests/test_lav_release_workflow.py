@@ -134,8 +134,20 @@ class LavReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("libbluray\\libbluray.vcxproj", text)
         self.assertIn("libbluray.dll", text)
         self.assertIn("mingw-w64-x86_64-gcc-libs", text)
-        self.assertIn("setup-msys2\\msys2.cmd", text)
-        self.assertIn("cygpath' '-w' '/mingw64/bin", text)
+        setup = text.split("- name: Set up MSYS2 build tools")[1].split("- name: Build zlib MSVC dependency")[0]
+        self.assertIn("id: msys2", setup)
+        self.assertIn("uses: msys2/setup-msys2@v2", setup)
+        self.assertIn("mingw-w64-x86_64-libwinpthread", setup)
+        self.assertIn("mingw-w64-x86_64-zlib", setup)
+        runtime = text.split("- name: Build libbluray runtime dependency")[1].split("- name: Build selected LAV filters")[0]
+        self.assertIn("MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}", runtime)
+        self.assertIn("[string]::IsNullOrWhiteSpace($env:MSYS2_LOCATION)", runtime)
+        self.assertIn("Join-Path $env:MSYS2_LOCATION 'mingw64\\bin'", runtime)
+        self.assertIn("Test-Path -LiteralPath $mingwBin -PathType Container", runtime)
+        self.assertIn("@('libgcc_s_seh-1.dll', 'libwinpthread-1.dll', 'zlib1.dll')", runtime)
+        self.assertIn("Test-Path -LiteralPath $source -PathType Leaf", runtime)
+        self.assertIn("Copy-Item -LiteralPath $source -Destination (Join-Path $lav", runtime)
+        self.assertNotIn("setup-msys2\\msys2.cmd", runtime)
         preparation = text.split("- name: Prepare LAV FFmpeg inputs")[1].split("- name: Build LAV FFmpeg")[0]
         self.assertIn('python scripts/prepare_lav_ffmpeg_configure.py "$configure"', preparation)
         self.assertIn('if ($LASTEXITCODE -ne 0) { throw "LAV FFmpeg dependency preparation failed:', preparation)
