@@ -2,7 +2,7 @@
 //!
 //! Each lane is a separate output sample, initialized with the preceding
 //! sources' accumulated output. Tap order and gain/multiply/add rounding stay
-//! identical to the scalar loop. History, prefix, and remainder stay scalar.
+//! identical to the scalar loop. The history prefix may use AVX; the remainder stays scalar.
 
 use crate::{BinauralRegisteredSource, OutputChannel};
 
@@ -67,6 +67,9 @@ pub(crate) fn accumulate_source<const ACCELERATE: bool>(
 ) -> Result<(), (OutputChannel, usize)> {
     let block_length = samples.len();
     let interior_start = offset.max(taps.0.len() - 1);
+    if ACCELERATE {
+        offset = accumulate_prefix(taps, gain, history, samples, left, right, offset)?;
+    }
     while offset < block_length {
         if ACCELERATE && offset == interior_start && block_length - offset >= 4 {
             offset =
@@ -279,6 +282,114 @@ unsafe fn accumulate_avx(
                 return Err((OutputChannel::Left, offset + lane));
             }
             if !right[offset + lane].is_finite() {
+                return Err((OutputChannel::Right, offset + lane));
+            }
+        }
+        offset += 4;
+    }
+    Ok(offset)
+}
+
+/// Accumulate four adjacent output samples at a time before the history-free interior.
+pub(crate) fn accumulate_prefix(
+    taps: (&[f64], &[f64]),
+    gain: f64,
+    history: &[f64],
+    samples: &[f64],
+    left: &mut [f64],
+    right: &mut [f64],
+    offset: usize,
+) -> Result<usize, (OutputChannel, usize)> {
+    #[cfg(target_arch = "x86_64")]
+    if samples.len().min(taps.0.len() - 1).saturating_sub(offset) >= 4
+        && std::is_x86_feature_detected!("avx")
+    {
+        // SAFETY: Runtime AVX feature check. All input/output indices below
+        // use bounds-checked Rust slices, including the three straddling taps.
+        #[allow(unsafe_code)]
+        return unsafe { prefix_avx(taps, gain, history, samples, left, right, offset) };
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (taps, gain, history, samples, left, right);
+    Ok(offset)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "avx")]
+fn prefix_avx(
+    (left_taps, right_taps): (&[f64], &[f64]),
+    gain: f64,
+    history: &[f64],
+    samples: &[f64],
+    left: &mut [f64],
+    right: &mut [f64],
+    mut offset: usize,
+) -> Result<usize, (OutputChannel, usize)> {
+    use std::arch::x86_64::{
+        _mm256_add_pd, _mm256_loadu_pd, _mm256_mul_pd, _mm256_set1_pd, _mm256_storeu_pd,
+    };
+    assert_eq!(left_taps.len(), right_taps.len());
+    assert!(!left_taps.is_empty() && history.len() >= left_taps.len() - 1);
+    assert_eq!(samples.len(), left.len());
+    assert_eq!(samples.len(), right.len());
+    let prefix_end = samples.len().min(left_taps.len() - 1);
+    let vector_gain = _mm256_set1_pd(gain);
+    while prefix_end.saturating_sub(offset) >= 4 {
+        let (left_block, right_block) = (
+            &mut left[offset..offset + 4],
+            &mut right[offset..offset + 4],
+        );
+        let mut left_acc = unsafe { _mm256_loadu_pd(left_block.as_ptr()) };
+        let mut right_acc = unsafe { _mm256_loadu_pd(right_block.as_ptr()) };
+        macro_rules! add {
+            ($t:expr,$input:expr) => {{
+                let input_vector = $input;
+                left_acc = _mm256_add_pd(
+                    left_acc,
+                    _mm256_mul_pd(input_vector, _mm256_set1_pd(left_taps[$t])),
+                );
+                right_acc = _mm256_add_pd(
+                    right_acc,
+                    _mm256_mul_pd(input_vector, _mm256_set1_pd(right_taps[$t])),
+                );
+            }};
+        }
+        for tap in 0..=offset {
+            let four_samples = &samples[offset - tap..offset - tap + 4];
+            add!(
+                tap,
+                _mm256_mul_pd(
+                    unsafe { _mm256_loadu_pd(four_samples.as_ptr()) },
+                    vector_gain
+                )
+            );
+        }
+        for tap in offset + 1..=offset + 3 {
+            let mixed = std::array::from_fn::<_, 4, _>(|lane| {
+                let sample_index = offset + lane;
+                if sample_index >= tap {
+                    samples[sample_index - tap] * gain
+                } else {
+                    history[history.len() - (tap - sample_index)]
+                }
+            });
+            add!(tap, unsafe { _mm256_loadu_pd(mixed.as_ptr()) });
+        }
+        for tap in offset + 4..left_taps.len() {
+            let history_start = history.len() - (tap - offset);
+            let four_samples = &history[history_start..history_start + 4];
+            add!(tap, unsafe { _mm256_loadu_pd(four_samples.as_ptr()) });
+        }
+        unsafe {
+            _mm256_storeu_pd(left_block.as_mut_ptr(), left_acc);
+            _mm256_storeu_pd(right_block.as_mut_ptr(), right_acc);
+        }
+        for lane in 0..4 {
+            if !left_block[lane].is_finite() {
+                return Err((OutputChannel::Left, offset + lane));
+            }
+            if !right_block[lane].is_finite() {
                 return Err((OutputChannel::Right, offset + lane));
             }
         }
