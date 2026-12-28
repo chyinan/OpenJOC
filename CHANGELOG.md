@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Keep the ordinary Windows, Linux and macOS release archives focused on the
+  complete CLI, documentation and license notices. C ABI headers and libraries
+  are available in the separate, matching `openjoc-sdk-*` archives instead;
+  existing CLI commands, both embedded HRTFs and the C ABI itself are unchanged.
+
 ## [0.23.0] — 2026-12-24
 
 ### Added

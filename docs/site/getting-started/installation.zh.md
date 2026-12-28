@@ -67,7 +67,11 @@ cargo build -p openjoc-capi --release
 
 从 [OpenJOC 发行版页面](https://github.com/chyinan/OpenJOC/releases)下载与你的平台匹配的软件包。把它解压到自己有权限管理的目录，然后将 CLI 加入 `PATH`，或者直接使用完整路径调用。
 
-v0.23.0 发布工作流的目标平台是 macOS arm64、Windows x86_64 和 GNU/Linux x86_64。不同平台的软件包有各自的运行时和许可要求；请参考压缩包附带的快速开始说明。
+发布工作流的目标平台是 macOS arm64、Windows x86_64 和 GNU/Linux x86_64。
+普通 `openjoc-<版本>-<目标平台>` 压缩包包含 CLI 可执行文件（保留两套内置 HRTF）、文档和许可声明。
+从 v0.23.0 之后的版本开始，普通包不再重复附带 C ABI 库和头文件。若要进行原生集成，
+请单独下载匹配版本的 `openjoc-sdk-<版本>-<平台>` 压缩包，参见 [C ABI](../reference/c-abi.zh.md)。
+既有 CLI 调用及按需使用 FFmpeg/ffprobe 的要求不变。其他生态软件包拥有各自的运行时及许可要求，请参考各包附带的快速开始说明。
 
 ## 从源代码构建
 

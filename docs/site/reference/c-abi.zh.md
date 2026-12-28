@@ -3,7 +3,7 @@
 
 # 带版本的 C ABI
 
-可分发的头文件是[canonical `openjoc.h` 头文件](https://github.com/chyinan/OpenJOC/blob/master/crates/openjoc-capi/include/openjoc.h)。它由项目手动维护，内容确定，并由仓库冒烟脚本分别用 C 和 C++ 编译。该 crate 通过 Cargo 构建 `rlib`、静态库和动态库目标。平台发行包面向调用方提供的内容包括：macOS 上的 `include/openjoc.h` 加 `libopenjoc_capi.a`/`libopenjoc_capi.dylib`，Windows 上的 `openjoc_capi.lib`/`openjoc_capi.dll.lib`/`openjoc_capi.dll`，以及 Linux 上对应的 `.a`/`.so` 文件。`.rlib` 是 Rust 内部构建产物，不是主要的 C 调用库。
+可分发的头文件是[canonical `openjoc.h` 头文件](https://github.com/chyinan/OpenJOC/blob/master/crates/openjoc-capi/include/openjoc.h)。它由项目手动维护，内容确定，并由仓库冒烟脚本分别用 C 和 C++ 编译。该 crate 通过 Cargo 构建 `rlib`、静态库和动态库目标。C 集成请使用匹配平台的独立 `openjoc-sdk-<版本>-<平台>` 发行包（从 v0.23.0 之后的版本开始，普通 CLI 包不再附带 SDK）。SDK 包包含 `include/openjoc.h`、位于 `lib/` 的静态库、共享库或导入库，以及 Windows 平台下位于 `bin/` 的运行时 DLL。`.rlib` 是 Rust 内部构建产物，不是主要的 C 调用库。
 
 ## ABI 策略
 
