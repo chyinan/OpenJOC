@@ -323,6 +323,65 @@ fn accumulate_dft_tile(
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "avx")]
+fn dense_dft_avx<const N: usize>(input: &[Complex; N], rotations: &[RotationTile]) -> [Complex; N] {
+    use std::arch::x86_64::{
+        _mm256_add_pd, _mm256_loadu_pd, _mm256_mul_pd, _mm256_set1_pd, _mm256_setzero_pd,
+        _mm256_storeu_pd, _mm256_sub_pd,
+    };
+    let mut output = [Complex::default(); N];
+    // Adjacent output tiles advance together; not first_tile split reduction.
+    for (group, rotation_pair) in output
+        .chunks_exact_mut(16)
+        .zip(rotations.chunks_exact(2 * N))
+    {
+        let (first_tile, second_tile) = rotation_pair.split_at(N);
+        let mut real_sums = [_mm256_setzero_pd(); 4];
+        let mut imag_sums = [_mm256_setzero_pd(); 4];
+        for ((value, lo), hi) in input.iter().zip(first_tile).zip(second_tile) {
+            let input_real = _mm256_set1_pd(value.real);
+            let input_imag = _mm256_set1_pd(value.imag);
+            for (quarter, (coef, offset)) in
+                [(lo, 0usize), (lo, 4usize), (hi, 0usize), (hi, 4usize)]
+                    .into_iter()
+                    .enumerate()
+            {
+                // SAFETY: RotationTile has eight scalars; offsets 0 and 4 each leave four.
+                let cosine = unsafe { _mm256_loadu_pd(coef.real.as_ptr().add(offset)) };
+                let sine = unsafe { _mm256_loadu_pd(coef.imag.as_ptr().add(offset)) };
+                let real_term = _mm256_sub_pd(
+                    _mm256_mul_pd(input_real, cosine),
+                    _mm256_mul_pd(input_imag, sine),
+                );
+                let imag_term = _mm256_add_pd(
+                    _mm256_mul_pd(input_real, sine),
+                    _mm256_mul_pd(input_imag, cosine),
+                );
+                real_sums[quarter] = _mm256_add_pd(real_sums[quarter], real_term);
+                imag_sums[quarter] = _mm256_add_pd(imag_sums[quarter], imag_term);
+            }
+        }
+        for quarter in 0..4 {
+            let mut real = [0.0; 4];
+            let mut imag = [0.0; 4];
+            // SAFETY: each local output buffer holds exactly four f64 values.
+            unsafe {
+                _mm256_storeu_pd(real.as_mut_ptr(), real_sums[quarter]);
+                _mm256_storeu_pd(imag.as_mut_ptr(), imag_sums[quarter]);
+            }
+            for lane in 0..4 {
+                group[4 * quarter + lane] = Complex {
+                    real: real[lane],
+                    imag: imag[lane],
+                };
+            }
+        }
+    }
+    output
+}
+
 // Vectorize across independent output bins. Each bin visits the input bins in
 // their original order, so the two f64 reductions keep their original rounding.
 fn inverse_dft_unnormalized<const N: usize>(
@@ -349,6 +408,12 @@ fn inverse_dft_unnormalized<const N: usize>(
         return [Complex::default(); N];
     }
 
+    #[cfg(target_arch = "x86_64")]
+    if !sparse && N % 16 == 0 && std::is_x86_feature_detected!("avx") {
+        // SAFETY: gated above; only the full two-tile shape uses this path.
+        #[allow(unsafe_code)]
+        return unsafe { dense_dft_avx(input, rotations) };
+    }
     let mut output = [Complex::default(); N];
     for (output, tile) in output
         .chunks_exact_mut(DFT_TILE_WIDTH)
