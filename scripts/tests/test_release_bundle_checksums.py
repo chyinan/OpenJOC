@@ -25,9 +25,8 @@ class ReleaseBundleChecksumTests(unittest.TestCase):
         self.root.mkdir()
         self.calls = Path(temporary.name) / "cli-calls.txt"
         for name in (
-            "LICENSE", "README.md", "docs/CAPABILITIES.md", "docs/KNOWN_LIMITATIONS.md",
-            "docs/README.md", "docs/extra guide.md", "include/openjoc.h",
-            "lib/libopenjoc_capi.a", "lib/libopenjoc_capi.dylib",
+            "LICENSE", "README.md", "THIRD_PARTY_NOTICES.md", "docs/CAPABILITIES.md",
+            "docs/KNOWN_LIMITATIONS.md", "docs/README.md", "docs/hrtf.md", "docs/extra guide.md",
         ):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -104,10 +103,10 @@ class ReleaseBundleChecksumTests(unittest.TestCase):
                     self.calls.unlink()
                 self.assert_rejected_before_cli()
 
-    def test_omitted_library_checksum_cannot_hide_changed_bytes(self) -> None:
-        omitted = "lib/libopenjoc_capi.dylib"
+    def test_omitted_notice_checksum_cannot_hide_changed_bytes(self) -> None:
+        omitted = "THIRD_PARTY_NOTICES.md"
         self.write_checksums([item for item in self.records if item["path"] != omitted])
-        (self.root / omitted).write_bytes(b"changed library not covered by SHA256SUMS\n")
+        (self.root / omitted).write_bytes(b"changed notice not covered by SHA256SUMS\n")
         self.assert_rejected_before_cli()
 
     def test_duplicate_checksum_is_rejected(self) -> None:
@@ -115,7 +114,7 @@ class ReleaseBundleChecksumTests(unittest.TestCase):
         self.assert_rejected_before_cli()
 
     def test_changed_covered_payload_is_still_rejected(self) -> None:
-        (self.root / "lib/libopenjoc_capi.a").write_bytes(b"changed bytes\n")
+        (self.root / "bin/openjoc").write_bytes(b"changed bytes\n")
         self.assert_rejected_before_cli()
 
     def test_unexpected_or_missing_file_is_still_rejected(self) -> None:
@@ -123,7 +122,12 @@ class ReleaseBundleChecksumTests(unittest.TestCase):
         extra.write_bytes(b"extra")
         self.assert_rejected_before_cli()
         extra.unlink()
-        (self.root / "include/openjoc.h").unlink()
+        sdk_header = self.root / "include/openjoc.h"
+        sdk_header.parent.mkdir()
+        sdk_header.write_bytes(b"unexpected SDK header")
+        self.assert_rejected_before_cli()
+        sdk_header.unlink()
+        (self.root / "THIRD_PARTY_NOTICES.md").unlink()
         self.assert_rejected_before_cli()
 
     def test_empty_or_malformed_checksum_list_is_rejected(self) -> None:

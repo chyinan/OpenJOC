@@ -22,23 +22,11 @@ TARGET = "aarch64-apple-darwin"
 PAYLOAD_PATHS = (
     "LICENSE",
     "README.md",
+    "THIRD_PARTY_NOTICES.md",
     "bin/openjoc",
-    "include/openjoc.h",
-    "lib/libopenjoc_capi.a",
-    "lib/libopenjoc_capi.dylib",
     "verify.sh",
 )
-STATIC_BUNDLE_PATHS = (
-    "LICENSE",
-    "README.md",
-    "RELEASE_MANIFEST.json",
-    "SHA256SUMS",
-    "bin/openjoc",
-    "include/openjoc.h",
-    "lib/libopenjoc_capi.a",
-    "lib/libopenjoc_capi.dylib",
-    "verify.sh",
-)
+STATIC_BUNDLE_PATHS = PAYLOAD_PATHS + ("RELEASE_MANIFEST.json", "SHA256SUMS")
 
 
 def run(
@@ -233,17 +221,10 @@ def main() -> int:
 
         bundle_root = temporary_root / base_name
         (bundle_root / "bin").mkdir(parents=True)
-        (bundle_root / "include").mkdir(parents=True)
-        (bundle_root / "lib").mkdir(parents=True)
         shutil.copy2(target / "release/openjoc", bundle_root / "bin/openjoc")
-        shutil.copy2(
-            source / "crates/openjoc-capi/include/openjoc.h",
-            bundle_root / "include/openjoc.h",
-        )
-        for library in ("libopenjoc_capi.a", "libopenjoc_capi.dylib"):
-            shutil.copy2(target / "release" / library, bundle_root / "lib" / library)
         shutil.copy2(source / "LICENSE", bundle_root / "LICENSE")
         shutil.copy2(source / "README.md", bundle_root / "README.md")
+        shutil.copy2(source / "THIRD_PARTY_NOTICES.md", bundle_root / "THIRD_PARTY_NOTICES.md")
         # Ship the canonical documentation tree so the standalone release
         # README keeps its source-relative links intact.  This is a copy of
         # public repository documentation only; private evidence and media

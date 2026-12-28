@@ -3,12 +3,12 @@
 The distributable header is the [canonical `openjoc.h` header](https://github.com/chyinan/OpenJOC/blob/master/crates/openjoc-capi/include/openjoc.h).
 It is manually maintained, deterministic, and compiled in both C and C++ by
 the repository smoke script. The crate builds `rlib`, static-library, and
-dynamic-library targets through Cargo. Platform release archives expose the
-consumer-facing subset as `include/openjoc.h` plus
-`libopenjoc_capi.a`/`libopenjoc_capi.dylib` on macOS,
-`openjoc_capi.lib`/`openjoc_capi.dll.lib`/`openjoc_capi.dll` on Windows, and
-the corresponding `.a`/`.so` files on Linux. The `.rlib` is an internal Rust
-artifact, not the primary C consumer library.
+dynamic-library targets through Cargo. Use the matching platform's dedicated
+`openjoc-sdk-<version>-<platform>` release archive for C integrations (rather
+than the ordinary CLI archive from the release after v0.23.0 onward). It
+exposes `include/openjoc.h` and the static/shared or import libraries in
+`lib/`; on Windows the runtime DLL is under `bin/`. The `.rlib` is an
+internal Rust artifact, not the primary C consumer library.
 
 ## ABI policy
 

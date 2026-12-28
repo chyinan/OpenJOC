@@ -38,7 +38,11 @@ cargo add openjoc-api
 
 The default install embeds the SADIE II D1/KU100 and D2/KEMAR HRTFs. No extra HRTF download is required for binaural rendering. `openjoc-cli` is the package name; `openjoc` is the command.
 
-Build from a checkout or download a release archive, then render a JOC programme:
+Download the ordinary platform archive for the standalone CLI (with the
+built-in HRTFs, documentation and third-party notices). C ABI integrations
+should download the matching `openjoc-sdk-*` archive instead; the CLI does not
+require that SDK. Alternatively, build from a checkout, then render a JOC
+programme:
 
 ```sh
 openjoc render-joc input.m4a --layout 7.1.4 --output output.wav

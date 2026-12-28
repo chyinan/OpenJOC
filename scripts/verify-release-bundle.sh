@@ -14,13 +14,13 @@ LICENSE
 README.md
 RELEASE_MANIFEST.json
 SHA256SUMS
+THIRD_PARTY_NOTICES.md
 bin/openjoc
 EOF
 (
     cd "$bundle_root"
     find docs -type f -print | LC_ALL=C sort
 ) >> "$expected"
-printf '%s\n' include/openjoc.h lib/libopenjoc_capi.a lib/libopenjoc_capi.dylib >> "$expected"
 printf '%s\n' verify.sh >> "$expected"
 
 (
@@ -37,15 +37,14 @@ fi
 for required in \
     LICENSE \
     README.md \
+    THIRD_PARTY_NOTICES.md \
     docs/CAPABILITIES.md \
     docs/KNOWN_LIMITATIONS.md \
     docs/README.md \
+    docs/hrtf.md \
     RELEASE_MANIFEST.json \
     SHA256SUMS \
     bin/openjoc \
-    include/openjoc.h \
-    lib/libopenjoc_capi.a \
-    lib/libopenjoc_capi.dylib \
     verify.sh
 do
     if [ -L "$bundle_root/$required" ]; then

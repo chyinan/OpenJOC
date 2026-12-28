@@ -518,7 +518,7 @@ jobs:
               "\n".join(section).rstrip()
               + "\n\n## Verification\n\n"
               + "- GitHub Actions verified the exact version tag, source tree, and release artifact checksums.\n"
-              + "- The published CLI/library and OpenJOC Player Bundle targets are macOS arm64, Linux x86_64, and Windows x64 surfaces.\n"
+              + "- The published CLI, SDK, and OpenJOC Player Bundle targets are macOS arm64, Linux x86_64, and Windows x64 surfaces.\n"
               + "- Per-platform manifests remain internal verification artifacts; the public asset set contains one unified SHA256SUMS file.\n",
               encoding="utf-8",
           )

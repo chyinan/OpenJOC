@@ -7,4 +7,7 @@ bounded stream decoding, and an explicit opt-in pull surface for
 device-independent 3DoF listener orientation. See the canonical guide for
 threading, ownership, limits, and evidence boundaries.
 
+For native integration, download the matching standalone `openjoc-sdk-*`
+release archive. Ordinary CLI archives no longer duplicate the SDK.
+
 This repository path is retained as a short compatibility pointer for existing links.
