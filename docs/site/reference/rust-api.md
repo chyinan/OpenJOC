@@ -332,6 +332,72 @@ no taps are truncated. This API has no sensor/device adapter or hard-real-time,
 perceptual, or end-to-end latency guarantee. See [known limitations](../compatibility/known-limitations.md)
 for measured host-only bounds.
 
+### Optional reference calibration
+
+The independent Rust helper `openjoc_api::listener_reference::ListenerReferenceController`
+can establish a reference pose from the first valid observation, manually
+recenter, or optionally adapt that reference. It neither acquires motion
+samples nor modifies an `OpenJocSession`; pass the resulting orientation to
+the same preparer and submission API above.
+
+```rust
+use openjoc_api::{
+    ListenerOrientation,
+    listener_reference::{
+        ListenerReferenceController, ListenerReferenceMode, RecenterScope,
+    },
+};
+use std::time::Duration;
+
+// Example policy values, not library/session defaults or device-specific
+// timings. WorldLocked is also available without adaptive recentering.
+let mut reference = ListenerReferenceController::new(
+    ListenerReferenceMode::Adaptive {
+        scope: RecenterScope::Heading,
+        dwell: Duration::from_secs(3),
+        time_constant: Duration::from_secs(4),
+        stillness_angle: 1.0_f64.to_radians(),
+    },
+    Duration::from_millis(250),
+)?;
+let now = Duration::from_millis(100); // from the host's monotonic timebase
+reference.set_playout_active(true, now)?;
+let orientation = reference.observe(ListenerOrientation::IDENTITY, now, now)?;
+// On actual playout, use the already mapped, sampled orientation,
+// acquisition time and current host time instead of these example values.
+// Prepare/submit `orientation` using the session's current epoch and sequence.
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The first accepted observation becomes the neutral reference, not an inferred
+screen position. Manual `request_recenter(requested_at, now)` waits for a
+matching new observation, ignoring earlier or out-of-order samples.
+`orientation_at(now)` is read-only and returns `None` while calibration is
+unavailable or expired; polling cannot drive automatic adaptation. The helper
+uses the caller's single monotonic timebase for acquisition and observation
+times, not source-sample timestamps or decoding progress. Its age limit also
+bounds gaps contributing to stillness. On active playout only, the full
+3D angular displacement from a stillness anchor determines when adaptive
+reference changes begin. Heading adaptation rotates around scene +Z, retaining
+reference tilt and freezing when horizontal heading is ill-conditioned near
+vertical; Full adaptation follows the shortest 3D rotation. No device-specific
+axis mapping, policy constants, interpolation of PCM, or prediction of
+head motion is implied. A caller can explicitly change policy with `set_mode` while keeping the
+calibrated reference and restarting the stillness interval. Fixed orientations
+may still bypass the helper and use `ListenerOrientation` directly.
+
+At pause/resume call `set_playout_active`; on a seek or playout break call
+`playout_discontinuity` and reset the rendering session independently.
+A discontinuity preserves the calibrated reference but requires a fresh
+sample and explicit playout resumption. `clear_reference` starts an
+uncalibrated controller for an explicit change of reference or timebase.
+The caller must fence callbacks and previously prepared updates on such
+boundaries and on manual recenter; the session's existing epoch, sequence,
+resource identity and retirement rules still apply. The helper does not submit
+updates, own a worker, or guarantee sensor-to-output latency. Its Rust API does
+not add a C ABI or WASM policy interface. Default static rendering remains
+unchanged.
+
 For a runnable synthetic direct-FIR trajectory and waveform comparison, use:
 
 ```sh

@@ -70,6 +70,7 @@ pub use openjoc_joc::ReconstructionStageTiming;
 #[doc(hidden)]
 pub mod flat7_speaker;
 pub mod listener_orientation;
+pub mod listener_reference;
 #[cfg(not(target_arch = "wasm32"))]
 mod render_timing;
 mod session;

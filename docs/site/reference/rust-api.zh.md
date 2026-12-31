@@ -127,6 +127,42 @@ drop(receipt.retired_kernels); // 在实时回调之外释放或回收旧缓冲�
 
 拉取模式在双耳化前最多保留一个 1,536 采样点投影 AU，每次 `receive_binaural_frame()` 最多输出配置的采样数；`pending_binaural_input_samples()` 可查询剩余队列。在两次拉取之间接受的新目标会等待尚未渲染的 PCM；若已有 240 采样点过渡正在进行，新过渡会等它结束，且最多保留一个等待目标。排空后的重建/FIR 尾部也按块输出。虚拟扬声器投影、增益、通道顺序和 FIR 系数不变；identity 姿态 PCM 精确匹配静态路径。方向覆盖不足或 HRIR 对超过资源派生上限（最高 8,192 taps）时，整次更新失败，不会截断 taps。该接口不读取传感器或控制设备，也不保证硬实时、主观听感或端到端延迟。
 
+### 可选的参考姿态校准
+
+独立的 Rust 辅助模块 `openjoc_api::listener_reference::ListenerReferenceController` 可以使用首个有效姿态建立参考、手动回中，或显式开启自适应回中。它不采集姿态、不持有或修改解码会话；输出的姿态仍交给上述同一 HRIR 准备、提交接口。
+
+```rust
+use openjoc_api::{
+    ListenerOrientation,
+    listener_reference::{
+        ListenerReferenceController, ListenerReferenceMode, RecenterScope,
+    },
+};
+use std::time::Duration;
+
+// 示例参数，不是库/会话的默认值，也不针对任何特定设备。
+let mut reference = ListenerReferenceController::new(
+    ListenerReferenceMode::Adaptive {
+        scope: RecenterScope::Heading,
+        dwell: Duration::from_secs(3),
+        time_constant: Duration::from_secs(4),
+        stillness_angle: 1.0_f64.to_radians(),
+    },
+    Duration::from_millis(250),
+)?;
+let now = Duration::from_millis(100); // 使用宿主的同一单调时基
+reference.set_playout_active(true, now)?;
+let orientation = reference.observe(ListenerOrientation::IDENTITY, now, now)?;
+// 实际播放时提供已经完成坐标映射的姿态、采集时间及当前时间。
+// 将 orientation 交给现有准备接口，并附当前会话的 epoch 和序号。
+```
+
+首个接受的观测姿态被当作参考中心，不会推断真实屏幕方向。使用 `WorldLocked` 时只保持参考，不自动回中；固定姿态也可以直接使用 `ListenerOrientation`，无需经过辅助模块。手动 `request_recenter(requested_at, now)` 等待请求时刻之后匹配的新采样，拒绝陈旧或乱序采样。`orientation_at(now)` 是只读查询，校准未完成、回中待匹配或采样过期时返回 `None`，轮询不会推进回中。
+
+姿态采集时间和观察时间必须来自宿主的同一个单调时基，不是源音频采样点、媒体时间戳或解码提前量。最大有效时长也限制稳定判断允许的采样间隔。只有实际播放活动期间，连续新鲜姿态相对稳定锚的完整三维角距离才决定自适应是否开始；Heading 仅绕场景 +Z 轴调整参考、保留参考的俯仰和侧倾，接近垂直难以确定水平航向时保持原参考；Full 沿最短弧调整完整三维参考。所有参数由调用方明确提供。运行期间可以通过 `set_mode` 显式改变策略，保留已校准参考并重新开始稳定判断。
+
+暂停/恢复使用 `set_playout_active`。跳转或播放中断时调用 `playout_discontinuity`，并独立重置渲染会话：保留参考、等待新的有效姿态并显式恢复播放。明确更换参考或时基时，`clear_reference` 清除校准和观测。调用方负责在这些边界及手动回中时隔离旧数据和旧准备结果，仍遵守现有 epoch、序号、资源身份和释放缓冲区的契约。辅助模块不会启动工作线程、提交更新、改变 PCM 渲染或保证实时延迟，本次不新增 C ABI 或 WASM 策略接口；默认静态路径不变。
+
 ## 策略
 
 `DrcPolicy` 直接映射到已有的 E-AC-3 `InternalBasePolicy`，支持 disabled、line、RF 和自定义 boost/cut。DRC 改变节目动态，不是最终音量或响度控制。`DownmixPolicy` 为立体声输出支持 auto、Lo/Ro 和 Lt/Rt。公共库类型不会复用 CLI 枚举。
