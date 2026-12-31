@@ -58,7 +58,7 @@ openjoc_pcm_frame frame;
 openjoc_pcm_frame_init(&frame);
 while (openjoc_decoder_receive_frame(decoder, &frame) ==
        OPENJOC_STATUS_FRAME_AVAILABLE) {
-    /* frame.data is interleaved float32, valid until the next send/receive/reset */
+    /* frame.data 为交错 float32 PCM，在下一次 send/receive/reset 调用前有效 */
 }
 openjoc_decoder_drain(decoder);
 openjoc_decoder_destroy(decoder);
