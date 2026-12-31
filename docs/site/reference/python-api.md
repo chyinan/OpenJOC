@@ -1,0 +1,1 @@
+--8<-- "bindings/python/README.md"

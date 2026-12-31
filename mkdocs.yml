@@ -78,6 +78,7 @@ plugins:
             CLI reference: CLI 参考
             Output formats: 输出格式
             Rust API: Rust API
+            Python API: Python API
             C ABI: C ABI
             Compatibility and limitations: 兼容性与限制
             Compatibility: 兼容性
@@ -106,6 +107,9 @@ markdown_extensions:
       emoji_index: !!python/name:material.extensions.emoji.twemoji
       emoji_generator: !!python/name:material.extensions.emoji.to_svg
   - pymdownx.superfences
+  # Reuse the package README for the English Python API reference.
+  - pymdownx.snippets:
+      check_paths: true
   - pymdownx.tabbed:
       alternate_style: true
 
@@ -145,6 +149,7 @@ nav:
       - CLI reference: reference/cli-reference.md
       - Output formats: reference/output-formats.md
       - Rust API: reference/rust-api.md
+      - Python API: reference/python-api.md
       - C ABI: reference/c-abi.md
   - Compatibility and limitations:
       - Compatibility: compatibility/compatibility.md
