@@ -636,7 +636,10 @@ impl JocDecoderState {
                     if state_reset || self.synthesis_states.len() != frame.objects.len() {
                         vec![ReferenceQmf64F64::new(); frame.objects.len()]
                     } else {
-                        self.synthesis_states.clone()
+                        // Fallible reconstruction has completed. Keep the
+                        // existing history allocation and commit it below,
+                        // just like the quadrature synthesis owner.
+                        std::mem::take(&mut self.synthesis_states)
                     };
                 self.record_timing(|timing| &mut timing.buffer_initialization, buffer_start);
                 let mut reconstruction_rows = Vec::with_capacity(reconstruction_qmf.len());

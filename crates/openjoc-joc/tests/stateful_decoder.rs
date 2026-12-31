@@ -490,6 +490,87 @@ fn reconstruction_qmf_is_synthesized_to_basis_rows_with_continuous_state() {
 }
 
 #[test]
+fn synthesis_history_survives_rejected_late_row_retry_wrap_and_reset() {
+    use openjoc_joc::ReconstructionBasis;
+
+    let pcm: Vec<Vec<f64>> = (0_u32..5)
+        .map(|channel| {
+            (0_u32..1536)
+                .map(|sample| f64::from((channel * 13 + sample * 17) % 131) / 65536.0 - 0.001)
+                .collect()
+        })
+        .collect();
+    let assert_basis_bits = |left: &ReconstructionBasis, right: &ReconstructionBasis| {
+        assert_eq!(left.rows.len(), right.rows.len());
+        for (left, right) in left.rows.iter().zip(&right.rows) {
+            assert_eq!(left.len(), right.len());
+            assert!(
+                left.iter()
+                    .zip(right)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+        }
+    };
+    for index in [0, 3] {
+        let make_frame = |sequence, objects| {
+            let mut value = multi_frame(sequence, objects);
+            value.header.downmix_index = index;
+            value
+        };
+        let mut state = JocDecoderState::new();
+        for sequence in [1023, 1] {
+            let decoded = state
+                .decode_pcm_frame(
+                    &make_frame(
+                        sequence,
+                        vec![full_object(5), full_object(7), full_object(9)],
+                    ),
+                    &pcm,
+                )
+                .unwrap();
+            assert!(!decoded.state_reset);
+        }
+        let mut expected = state.clone();
+        let mut invalid = make_frame(2, vec![full_object(7), full_object(8), full_object(9)]);
+        invalid.objects[2].slope = None;
+        assert!(matches!(
+            state.decode_pcm_frame(&invalid, &pcm),
+            Err(JocDecodeError::MissingObjectField {
+                object: 2,
+                field: "slope"
+            })
+        ));
+        // A rejected later row must not have consumed any committed history.
+        let previous_tail = state.clone().flush_reconstruction();
+        let expected_tail = expected.clone().flush_reconstruction();
+        assert_basis_bits(&previous_tail, &expected_tail);
+        assert!(previous_tail.rows.iter().flatten().any(|x| *x != 0.0));
+
+        let valid = make_frame(2, vec![full_object(9), absent_object(), full_object(4)]);
+        let actual = state.decode_pcm_frame(&valid, &pcm).unwrap();
+        let baseline = expected.decode_pcm_frame(&valid, &pcm).unwrap();
+        assert_eq!(actual, baseline);
+        assert_basis_bits(&actual.reconstruction_basis, &baseline.reconstruction_basis);
+        assert_basis_bits(&actual.quadrature_basis, &baseline.quadrature_basis);
+        assert!(!actual.state_reset);
+
+        // Independent clone/drain must not consume the original owner.
+        let mut fork = state.clone();
+        let tail = fork.flush_reconstruction();
+        assert_basis_bits(&tail, &expected.clone().flush_reconstruction());
+        assert_eq!(fork.flush_reconstruction(), ReconstructionBasis::default());
+        let new_frame = make_frame(0, vec![full_object(5)]);
+        let mut fresh = JocDecoderState::new();
+        let reset = state.decode_pcm_frame(&new_frame, &pcm).unwrap();
+        let fresh_pcm = fresh.decode_pcm_frame(&new_frame, &pcm).unwrap();
+        assert!(reset.state_reset);
+        assert_basis_bits(&reset.reconstruction_basis, &fresh_pcm.reconstruction_basis);
+        assert_basis_bits(&reset.quadrature_basis, &fresh_pcm.quadrature_basis);
+        assert_basis_bits(&state.flush_reconstruction(), &fresh.flush_reconstruction());
+    }
+}
+
+#[test]
 fn downmix_pcm_is_analyzed_before_object_reconstruction() {
     let joc_frame = frame(1, full_object(5));
     let downmix_pcm = (1..=5)
