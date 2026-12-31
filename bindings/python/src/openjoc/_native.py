@@ -5,13 +5,21 @@ from pathlib import Path
 
 U, B, N, P, S = c.c_uint32, c.c_uint8, c.c_size_t, c.c_void_p, c.c_char_p
 
+class Speaker(c.Structure):
+    _fields_ = [("struct_size", U), ("name", S), ("azimuth", c.c_double),
+                ("elevation", c.c_double), ("role", U)]
+
+class SpeakerLayout(c.Structure):
+    _fields_ = [("struct_size", U), ("version", U), ("name", S),
+                ("speakers", c.POINTER(Speaker)), ("speaker_count", N)]
+
 class Config(c.Structure):
     _fields_ = [
         ("struct_size", U), ("render_mode", U), ("speaker_layout", S),
         ("downmix", U), ("drc", U), ("boost", B), ("cut", B),
         ("validation_profile", U), ("sofa_data", P), ("sofa_size", N),
         ("virtual_layout", S), ("lfe_policy", U), ("dialnorm_mode", U),
-        ("custom_speaker_layout", P), ("hrtf_preset", U), ("reserved", U),
+        ("custom_speaker_layout", c.POINTER(SpeakerLayout)), ("hrtf_preset", U), ("reserved", U),
         ("listener_orientation_pull_samples", U),
     ]
 
@@ -49,3 +57,11 @@ drain = proto("stream_decoder_drain", c.c_int, P)
 flush = proto("stream_decoder_flush", c.c_int, P)
 label = proto("stream_decoder_get_channel_label", S, P, N)
 error = proto("stream_decoder_last_error", S, P)
+
+config_descriptor = proto("stream_decoder_get_config_descriptor", S, P)
+inspect_json = proto("stream_decoder_copy_live_inspection_json", c.c_int, P, P, N, c.POINTER(N))
+classifier_create = proto("classifier_create", c.c_int, c.POINTER(P))
+classifier_destroy = proto("classifier_destroy", None, P)
+classifier_send = proto("classifier_send_chunk", c.c_int, P, S, N, c.POINTER(c.c_int))
+classifier_finish = proto("classifier_finish", c.c_int, P, c.POINTER(c.c_int))
+classifier_error = proto("classifier_last_error", S, P)

@@ -22,7 +22,7 @@ static int receive(openjoc_stream_decoder *d, FILE *out, FILE *meta) {
     }
 }
 int main(int argc, char **argv) {
-    if (argc != 5) return 1;
+    if (argc != 5 && argc != 6) return 1;
     FILE *input = fopen(argv[1], "rb"), *out = fopen(argv[3], "wb"), *meta = fopen(argv[4], "w");
     if (!input || !out || !meta) return 1;
     openjoc_decoder_config cfg;
@@ -32,9 +32,57 @@ int main(int argc, char **argv) {
         cfg.render_mode = OPENJOC_RENDER_BINAURAL;
         cfg.hrtf_preset = !strcmp(argv[2], "D2") ? OPENJOC_HRTF_SADIE_D2_KEMAR : OPENJOC_HRTF_SADIE_D1_KU100;
     } else cfg.speaker_layout = argv[2];
+    openjoc_custom_speaker speakers[] = {
+        {sizeof(openjoc_custom_speaker), "FR", -45, 0, OPENJOC_SPEAKER_FULL_RANGE},
+        {sizeof(openjoc_custom_speaker), "FL", 45, 0, OPENJOC_SPEAKER_FULL_RANGE},
+    };
+    openjoc_custom_speaker_layout layout = {
+        sizeof(openjoc_custom_speaker_layout), 1, "studio", speakers, 2
+    };
+    uint8_t *sofa = NULL;
+    if (!strcmp(argv[2], "drc")) {
+        cfg.speaker_layout = "7.1.4";
+        cfg.drc = OPENJOC_DRC_CUSTOM;
+        cfg.drc_boost_percent = 30;
+        cfg.drc_cut_percent = 70;
+        cfg.dialnorm_mode = OPENJOC_DIALNORM_ANALOG;
+    } else if (!strcmp(argv[2], "loro") || !strcmp(argv[2], "ltrt")) {
+        cfg.render_mode = OPENJOC_RENDER_STEREO;
+        cfg.downmix = !strcmp(argv[2], "loro") ? OPENJOC_DOWNMIX_LORO : OPENJOC_DOWNMIX_LTRT;
+        cfg.drc = OPENJOC_DRC_DISABLED;
+        cfg.dialnorm_mode = OPENJOC_DIALNORM_DIGITAL;
+    } else if (!strcmp(argv[2], "rf")) {
+        cfg.speaker_layout = "5.1";
+        cfg.drc = OPENJOC_DRC_RF;
+    } else if (!strcmp(argv[2], "strict") || !strcmp(argv[2], "compat")) {
+        cfg.speaker_layout = "5.1";
+        cfg.validation_profile = !strcmp(argv[2], "strict") ?
+            OPENJOC_VALIDATION_ETSI_STRICT : OPENJOC_VALIDATION_OBSERVED_VENDOR_COMPAT;
+    } else if (!strcmp(argv[2], "custom")) {
+        cfg.custom_speaker_layout = &layout;
+    } else if (!strcmp(argv[2], "virtual") || !strcmp(argv[2], "sofa")) {
+        cfg.speaker_layout = "5.1";
+        cfg.render_mode = OPENJOC_RENDER_BINAURAL;
+        cfg.virtual_layout = !strcmp(argv[2], "virtual") ? "7.1.4" : "5.1";
+        cfg.lfe_policy = OPENJOC_LFE_EQUAL_POWER_DUAL_MONO;
+        if (!strcmp(argv[2], "sofa")) {
+            if (argc != 6) fail(-6);
+            FILE *sofa_file = fopen(argv[5], "rb");
+            if (!sofa_file || fseek(sofa_file, 0, SEEK_END)) fail(-6);
+            long length = ftell(sofa_file);
+            if (length <= 0 || fseek(sofa_file, 0, SEEK_SET)) fail(-6);
+            sofa = malloc((size_t)length);
+            if (!sofa || fread(sofa, 1, (size_t)length, sofa_file) != (size_t)length) fail(-6);
+            fclose(sofa_file);
+            cfg.sofa_data = sofa;
+            cfg.sofa_size = (size_t)length;
+        }
+    }
     openjoc_stream_decoder *d = NULL;
     int s = openjoc_stream_decoder_create(&cfg, &d);
+    free(sofa); /* Native construction copied the caller-owned SOFA. */
     if (s) fail(s);
+    fprintf(meta, "%s\n---frames---\n", openjoc_stream_decoder_get_config_descriptor(d));
     unsigned char payload[4096];
     size_t n;
     while ((n = fread(payload, 1, sizeof payload, input)) != 0) {

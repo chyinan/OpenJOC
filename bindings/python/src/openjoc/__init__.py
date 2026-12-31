@@ -1,5 +1,9 @@
 """Streaming raw E-AC-3 JOC decoding using OpenJOC's native stream API."""
 import ctypes as c
+import json
+import math
+import os
+from pathlib import Path
 import threading
 import weakref
 from dataclasses import dataclass
@@ -8,7 +12,7 @@ import numpy as np
 
 from . import _native as n
 
-__all__ = ["Decoder", "PcmFrame", "DecodeError", "decode_file", "iter_file"]
+__all__ = ["Decoder", "Speaker", "PcmFrame", "DecodeError", "decode_file", "iter_file", "classify_file"]
 _NO_PTS = -(1 << 63)
 _BLOCK = 32768
 _STATUS = ("OK", "NEED_MORE_INPUT", "FRAME_AVAILABLE", "END_OF_STREAM",
@@ -34,26 +38,100 @@ class PcmFrame:
     channel_labels: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Speaker:
+    """Custom speaker: degrees, +azimuth toward the left; role full_range or lfe."""
+    name: str
+    azimuth: float
+    elevation: float
+    role: str = "full_range"
+
+
+def _choice(name, value, options):
+    if value not in options:
+        raise ValueError(f"{name} must be one of {', '.join(options)}")
+    return options.index(value)
+
+
+def _text(name, value):
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        raise ValueError(f"{name} must be a non-empty string without NUL")
+    return value.encode("utf-8")
+
+
+def _custom_layout(name, speakers):
+    if not 2 <= len(speakers) <= 64:
+        raise ValueError("provide between 2 and 64 speakers; native geometry validation also applies")
+    entries = (n.Speaker * len(speakers))()
+    for i, speaker in enumerate(speakers):
+        if not isinstance(speaker, Speaker):
+            raise TypeError("speakers must contain Speaker objects")
+        az, el = float(speaker.azimuth), float(speaker.elevation)
+        if not (math.isfinite(az) and -180 <= az <= 180 and
+                math.isfinite(el) and -90 <= el <= 90):
+            raise ValueError("speaker azimuth/elevation must be finite and within ±180/±90 degrees")
+        # ctypes retains the encoded name in the array; the native create copies
+        # both names and geometry before returning.
+        entries[i] = n.Speaker(c.sizeof(n.Speaker), _text("speaker name", speaker.name), az, el,
+                               _choice("speaker role", speaker.role, ("full_range", "lfe")))
+    return n.SpeakerLayout(c.sizeof(n.SpeakerLayout), 1, _text("custom layout name", name),
+                           entries, len(entries))
+
+
 class Decoder:
     """Use as a context manager; feed() returns complete frames, finish() emits tails."""
-    def __init__(self, *, mode="speaker", layout=None, hrtf=None):
+    def __init__(self, *, mode="speaker", layout=None, hrtf=None,
+                 downmix=None, drc=None, drc_boost_percent=None, drc_cut_percent=None,
+                 dialnorm=None, validation_profile=None, lfe_policy=None,
+                 virtual_layout=None, sofa=None, speakers=None):
         # Protect against accidental duplicate initialization of a live handle.
         if hasattr(self, "_guard"):
             raise RuntimeError("decoder already initialized")
-        if mode not in ("speaker", "stereo", "binaural"):
-            raise ValueError("mode must be speaker, stereo or binaural")
-        if layout is not None and (not isinstance(layout, str) or not layout or "\x00" in layout):
-            raise ValueError("layout must be a non-empty native layout name without NUL")
-        if hrtf is not None and (mode != "binaural" or hrtf not in ("D1", "D2")):
-            raise ValueError("hrtf must be D1 or D2 and requires binaural mode")
+        render_mode = _choice("mode", mode, ("speaker", "stereo", "binaural"))
+        if mode != "binaural" and any(v is not None for v in (hrtf, lfe_policy, virtual_layout, sofa)):
+            raise ValueError("hrtf, lfe_policy, virtual_layout and sofa require binaural mode")
+        if hrtf is not None and sofa is not None:
+            raise ValueError("choose either a built-in hrtf or caller-provided sofa")
+        if speakers is not None and (mode != "speaker" or layout is None):
+            raise ValueError("custom speakers require speaker mode and a custom layout name")
+        if drc != "custom" and (drc_boost_percent is not None or drc_cut_percent is not None):
+            raise ValueError("DRC boost/cut parameters require drc='custom'")
+
         self._guard = threading.Lock()  # ctypes releases the GIL in native calls
         cfg = n.Config()
         self._check(n.init(c.byref(cfg)))
-        cfg.render_mode = ("speaker", "stereo", "binaural").index(mode)
+        cfg.render_mode = render_mode
         if layout is not None:
-            cfg.speaker_layout = layout.encode("utf-8")
-        if hrtf is not None:
-            cfg.hrtf_preset = int(hrtf == "D2")
+            cfg.speaker_layout = _text("layout", layout)
+        for key, value, options in (
+            ("downmix", downmix, ("auto", "loro", "ltrt")),
+            ("drc", drc, ("disabled", "line", "rf", "custom")),
+            ("dialnorm_mode", dialnorm, ("default", "digital", "analog")),
+            ("validation_profile", validation_profile, ("auto", "etsi_strict", "observed_vendor_compat")),
+            ("lfe_policy", lfe_policy, ("exclude", "equal_power_dual_mono")),
+            ("hrtf_preset", hrtf, ("D1", "D2")),
+        ):
+            if value is not None:
+                setattr(cfg, key, _choice(key, value, options))
+        for key, value in (("boost", drc_boost_percent), ("cut", drc_cut_percent)):
+            if value is not None:
+                if type(value) is not int or not 0 <= value <= 255:
+                    raise ValueError("DRC percentages must be uint8 integers (0..255)")
+                setattr(cfg, key, value)
+        if virtual_layout is not None:
+            cfg.virtual_layout = _text("virtual_layout", virtual_layout)
+        if sofa is not None:
+            payload = Path(sofa).read_bytes() if isinstance(sofa, (str, os.PathLike)) else bytes(memoryview(sofa))
+            if not payload:
+                raise ValueError("an explicit SOFA must not be empty")
+            sofa_buffer = c.create_string_buffer(payload, len(payload))
+            cfg.sofa_data = c.cast(sofa_buffer, n.P)
+            cfg.sofa_size = len(payload)
+        if speakers is not None:
+            geometry = _custom_layout(layout, speakers)
+            cfg.custom_speaker_layout = c.pointer(geometry)
+        # Backing objects are live until create returns; the C ABI copies both
+        # the strict SOFA input bytes and custom speaker layout during create.
         handle = n.P()
         self._check(n.create(c.byref(cfg), c.byref(handle)))
         self._handle = handle
@@ -139,6 +217,25 @@ class Decoder:
             self._check(n.flush(self._handle))
             self._ended = False
 
+    @property
+    def config_descriptor(self):
+        """Native effective configuration, useful for integrations and diagnostics."""
+        with self._guard:
+            self._open()
+            return n.config_descriptor(self._handle).decode("utf-8")
+
+    def inspect(self):
+        """Return the native live-decode snapshot (schema v1), not object tracks."""
+        with self._guard:
+            self._open()
+            size = n.N()
+            self._check(n.inspect_json(self._handle, None, 0, c.byref(size)), (4,))
+            if not 0 < size.value <= 1024 * 1024:
+                raise RuntimeError("invalid native live-inspection size")
+            buf = c.create_string_buffer(size.value)
+            self._check(n.inspect_json(self._handle, buf, len(buf), c.byref(size)))
+            return json.loads(buf.value)
+
     def close(self):
         with self._guard:
             if self._handle:
@@ -172,3 +269,27 @@ def decode_file(path, **options):
         raise ValueError("changing PCM format; use iter_file() to inspect each frame")
     return PcmFrame(np.concatenate([f.pcm for f in frames]), first.sample_rate,
                     first.pts_samples, first.layout, first.channel_labels)
+
+
+def classify_file(path):
+    """Probe raw EC3 without decoding PCM; stop at a decisive native classification."""
+    handle = n.P()
+    status = n.classifier_create(c.byref(handle))
+    if status:
+        raise DecodeError(status)
+    result = c.c_int()
+    def check(status):
+        if status:
+            detail = n.classifier_error(handle)
+            raise DecodeError(status, detail.decode("utf-8", "replace") if detail else None)
+    try:
+        with open(path, "rb") as source:
+            while chunk := source.read(_BLOCK):
+                check(n.classifier_send(handle, chunk, len(chunk), c.byref(result)))
+                if result.value != 0:
+                    break
+            else:
+                check(n.classifier_finish(handle, c.byref(result)))
+        return ("unknown", "confirmed_joc", "confirmed_non_joc", "invalid_or_unsupported")[result.value]
+    finally:
+        n.classifier_destroy(handle)

@@ -13,7 +13,58 @@ for frame in openjoc.iter_file("input.ec3", mode="binaural", hrtf="D2"):
 
 `Decoder().feed(bytes)` accepts arbitrary fragments of a *raw* E-AC-3 JOC stream; it returns a list of zero or more frames. Use modest chunks (e.g. 32 KiB) for bounded caller memory. Process **all** frames from `finish()` at EOF, including DSP tails. Use a context manager or `close()`. `flush()` instead discards staging, pending output and timestamps; use it to restart after seeking to a valid independent frame. Native error codes (including NOT_JOC and unsupported formats) raise `DecodeError`. Python frames own the copied PCM bytes and survive subsequent calls, reset or close; streamed arrays are read-only. Access to one decoder's native operations is serialized. The caller must still supply chunks in stream order.
 
-Arrays are native-endian IEEE float32, `(samples_per_channel, channels)`, in the returned semantic channel-label order. `pts_samples` is a source sample timestamp or None; raw EC3 does not carry a movie's container start offset. For demuxed bytes with a known AU-boundary timestamp, pass `feed(data, pts_samples=...)` at the first timed packet (1/48000 s units). Missing subsequent anchors are continued by the native decoder. An untimed segment cannot acquire a late timestamp without flush. No resampling or downcasting. Default config comes from the SDK; examples opt into a layout or one of the D1/D2 binaural HRTFs. No automatic demuxing of MP4/M4A/MKV, metadata export, custom SOFA, or orientation controls in this initial binding. Input is not generic AC-3 or an already-decoded PCM file.
+Arrays are native-endian IEEE float32, `(samples_per_channel, channels)`, in the returned semantic channel-label order. `pts_samples` is a source sample timestamp or None; raw EC3 does not carry a movie's container start offset. For demuxed bytes with a known AU-boundary timestamp, pass `feed(data, pts_samples=...)` at the first timed packet (1/48000 s units). Missing subsequent anchors are continued by the native decoder. An untimed segment cannot acquire a late timestamp without flush. No resampling or downcasting. Default config comes from the SDK; examples opt into a layout or one of the D1/D2 binaural HRTFs. No automatic demuxing of MP4/M4A/MKV, offline object-track export or orientation controls in this binding. Input is not generic AC-3 or an already-decoded PCM file.
+
+## Decoder options and advanced use
+
+The same keyword arguments work for `Decoder`, `decode_file`, and `iter_file`. Omitted values leave the C ABI defaults intact. The binding does not change native dynamics, mixing or HRTF algorithms.
+
+| Option | Values and defaults |
+|---|---|
+| `mode` | `speaker` (default), `stereo` (physical fold-down), `binaural` |
+| `layout` | Native preset name (e.g. 5.1, 7.1.4, 9.1.6, 22.2); default 5.1. In physical stereo mode the output layout is 2.0. |
+| `downmix` | `auto` (default), `loro`, `ltrt`; native downmix policy |
+| `drc` | `line` (default), `disabled`, `rf`, `custom` |
+| `drc_boost_percent`, `drc_cut_percent` | Only with `drc="custom"`; default 100 each, native uint8 percentages 0..255 (0–100 normally used for attenuation of the encoded DRC effect) |
+| `dialnorm` | `default` (default), `digital`, `analog`; independent of DRC |
+| `validation_profile` | `auto` (default), `etsi_strict`, `observed_vendor_compat`; validation can reject incompatible bitstreams |
+| `hrtf` | Binaural only: built-in `D1`/KU100 (default) or `D2`/KEMAR |
+| `virtual_layout` | Binaural only: preset virtual speaker layout; defaults to `layout` |
+| `lfe_policy` | Binaural only: `exclude` (default), `equal_power_dual_mono` |
+| `sofa` | Binaural only: explicit nonempty SOFA path or bytes-like data; strict native validation. Mutually exclusive with an explicit built-in `hrtf`. |
+| `speakers` | Speaker mode only: ordered sequence of `Speaker` objects with a custom `layout` name. |
+
+```python
+# Custom DRC and strict conformance.
+pcm = openjoc.decode_file("input.ec3", layout="7.1.4", drc="custom",
+                          drc_boost_percent=40, drc_cut_percent=60,
+                          dialnorm="digital", validation_profile="etsi_strict").pcm
+
+# Strict user-supplied HRTF, using the native SOFA parser and resampling.
+for frame in openjoc.iter_file("input.ec3", mode="binaural", sofa="head.sofa",
+                               virtual_layout="5.1", lfe_policy="equal_power_dual_mono"):
+    consume(frame.pcm)
+
+# Explicit custom physical outputs (front at 0°, left positive, up positive).
+studio = [openjoc.Speaker("FR", -30, 0), openjoc.Speaker("FL", 30, 0)]
+frame = openjoc.decode_file("input.ec3", layout="studio", speakers=studio)
+assert frame.channel_labels == ("FR", "FL")
+```
+
+Speaker azimuth/elevation domains are [-180,180] and [-90,90] degrees. Roles are `full_range` (default) or `lfe`; the native geometry validator requires two or more full-range speakers and at most 64 outputs, distinct valid positions and names. The streaming ABI additionally requires **recognized transport channel labels**, so arbitrary names are not promised. Geometry and SOFA data are copied during native decoder creation; the caller need not retain their buffers.
+
+```python
+# Fast bounded classifier does not render audio or certify the entire file.
+print(openjoc.classify_file("input.ec3"))
+with openjoc.Decoder() as decoder:
+    print(decoder.config_descriptor)  # effective native configuration
+    with open("input.ec3", "rb") as stream:
+        frames = decoder.feed(stream.read(32768))
+        print(decoder.inspect())  # native live_decode_snapshot, schema v1
+        # Continue feeding the remaining data and drain at EOF.
+```
+
+`classify_file` returns `unknown`, `confirmed_joc`, `confirmed_non_joc`, or `invalid_or_unsupported` using the native bounded probe (stopping at the first decisive result; native failures raise `DecodeError`). Live inspection is an observational snapshot of this decoder, not proof of complete metadata correctness. Neither creates an ADM project or exports all object positions. Head tracking / quaternion updates require the separate versioned preparer/pull lifecycle; not exposed here. Offline `inspect`, `export-positions`, `export-adm`, container workflows and related advanced CLI-only features remain available through the native CLI.
 
 ## Build a local candidate
 
@@ -34,7 +85,7 @@ Run with the installed wheel and the SDK used to build it. The small repository-
 
 ## Maintainer release procedure
 
-GitHub's existing `.github/workflows/release.yml` handles stable `vX.Y.Z` tag creation. Its read-only `python-wheels.yml` builds source and SDKs at that exact commit, verifies both Cargo package versions, installs each wheel into a clean Python 3.12 environment and compares the PCM/labels/timestamps with an independently compiled SDK C consumer. Build targets: Linux manylinux_2_28 x86_64, Windows x64, macOS ARM64 and native macOS x86_64. The last target currently uses the macos-15-intel runner; don't drop that wheel silently if the runner goes away. An aggregate check rejects missing, duplicate, wrong-platform or wrong-commit artifacts. The GitHub release and wheels must both succeed before the separate publish job.
+GitHub's existing `.github/workflows/release.yml` handles stable `vX.Y.Z` tag creation. Its read-only `python-wheels.yml` builds source and SDKs at that exact commit, verifies both Cargo package versions, installs each wheel into a clean CPython 3.12 environment and compares the PCM/labels/timestamps with an independently compiled SDK C consumer. On the native runner it also installs the identical wheel in a clean minimum-version CPython 3.10 environment and exercises streaming, classification, reset and advanced configuration. Build targets: Linux manylinux_2_28 x86_64, Windows x64, macOS ARM64 and native macOS x86_64. The last target currently uses the macos-15-intel runner; don't drop that wheel silently if the runner goes away. An aggregate check rejects missing, duplicate, wrong-platform or wrong-commit artifacts. The GitHub release and wheels must both succeed before the separate publish job.
 
 One-time setup by the maintainer:
 1. In PyPI Publishing (pending publisher for a new project), project **openjoc**, GitHub owner **chyinan**, repository **OpenJOC**, workflow filename **release.yml**, environment **pypi**. Select the *calling publish workflow*, not the reusable build workflow. A PyPI project lookup returning 404 does not reserve a name.
