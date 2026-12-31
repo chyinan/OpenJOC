@@ -284,3 +284,74 @@ fn topology_epoch_distinguishes_bed_isf_lfe_from_free_slots() {
     }
     assert_eq!(rows[6]["topology_epoch"], 1);
 }
+
+#[test]
+fn inspection_uses_carrier_clock_without_changing_tie_aggregation() {
+    use super::support::{emdf_payloads_with_offset, short_mono_frame_with_options as short};
+    for (offset, rate_bits, rate) in [(100, 0, 48_000), (1999, 1, 44_100)] {
+        let emdf = emdf_payloads_with_offset(&[(11, &animated())], false, Some(offset));
+        let mut frames = [
+            short(0, 3, true, None, None, None),
+            short(1, 3, false, Some(0x100), None, None),
+            short(0, 3, false, None, None, None),
+            short(1, 3, false, Some(0x100), None, Some(&emdf)),
+        ];
+        for frame in &mut frames {
+            frame[4] = (frame[4] & 0x3f) | (rate_bits << 6);
+        }
+        let source = frames.concat();
+        let mut events = Vec::new();
+        export_positions(source.as_slice(), |row| {
+            events.push(row.sample);
+            Ok(())
+        })
+        .unwrap();
+        let report = openjoc_inspect::inspect_reader(
+            source.as_slice(),
+            openjoc_inspect::InspectionOptions::default(),
+        );
+        let first = report.scene.first_change.unwrap();
+        let last = report.scene.last_change.unwrap();
+        let origin = 768 + u64::from(offset);
+        assert_eq!(events, [origin, origin + 64, origin + 64, origin + 1920]);
+        assert_eq!(first.sample, origin + 64);
+        assert_eq!(first.au, 0);
+        assert_eq!(last.sample, origin + 1920);
+        assert!(
+            (first.seconds - f64::from(u32::try_from(first.sample).unwrap()) / f64::from(rate))
+                .abs()
+                < 1e-12
+        );
+        assert_eq!(report.scene.metadata_update_count, 3);
+    }
+}
+
+#[test]
+fn late_change_becomes_visible_on_a_blank_au_and_cannot_cross_a_live_reset() {
+    use openjoc_inspect::LiveInspectionObserver;
+    let data = animated();
+    let emdf = super::support::emdf_payloads_with_offset(&[(11, &data)], false, Some(1999));
+    let first = five_channel_frame(Some(&emdf), &[]);
+    let blank = five_channel_frame(None, &[]);
+    let observe = |obs: &mut LiveInspectionObserver, frame: &[u8], n: u32| {
+        let ix = openjoc_eac3::index_syncframes(frame).unwrap();
+        obs.observe_access_unit(frame, &ix, 48_000, f64::from(n) * 0.032, u64::from(n));
+    };
+    let mut obs = LiveInspectionObserver::new();
+    observe(&mut obs, &first, 0);
+    assert!(obs.snapshot().first_observed_metadata_change.is_none());
+    observe(&mut obs, &blank, 1);
+    assert_eq!(
+        obs.snapshot()
+            .first_observed_metadata_change
+            .unwrap()
+            .sample,
+        2063
+    );
+    obs.reset_for_discontinuity();
+    observe(&mut obs, &first, 0);
+    obs.reset_for_discontinuity();
+    observe(&mut obs, &blank, 0);
+    observe(&mut obs, &blank, 1);
+    assert!(obs.snapshot().first_observed_metadata_change.is_none());
+}

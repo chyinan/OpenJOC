@@ -26,7 +26,13 @@ pub struct InspectionAccumulator {
     validation_au: [Option<u64>; 2],
     validation_failed_au: [Option<u64>; 2],
     deviation_seen: BTreeSet<(usize, u64, String, String, String)>,
-    pending_objects: Vec<(openjoc_oamd::ObjectElement, Vec<openjoc_oamd::ObjectClass>)>,
+    pending_objects: Vec<PendingObjects>,
+}
+
+struct PendingObjects {
+    element: openjoc_oamd::ObjectElement,
+    classes: Vec<openjoc_oamd::ObjectClass>,
+    source_offset: u16,
 }
 
 struct SceneEvent {
@@ -258,6 +264,7 @@ impl InspectionAccumulator {
         let mut addbsi = false;
         let mut parsed_header = None;
         let mut programme_id = 0;
+        let (mut slice_offset, mut next_slice) = (0, 0);
         for entry in frames {
             let Some(frame) = entry
                 .offset
@@ -272,6 +279,14 @@ impl InspectionAccumulator {
             };
             if entry.header.stream_type != StreamType::Dependent {
                 programme_id = entry.header.substream_id;
+                // A dependent component shares its independent syncframe's clock.
+                // Only validated short-AU groupings have multiple primary time slices.
+                if programme_id == 0 && unit.is_some() {
+                    slice_offset = next_slice;
+                    next_slice += entry.header.samples;
+                } else {
+                    slice_offset = 0;
+                }
             }
             let name = if entry.header.stream_type == StreamType::Dependent && programme_id != 0 {
                 format!("I{programme_id}/{}", owner(entry.header))
@@ -330,9 +345,7 @@ impl InspectionAccumulator {
                         &mut payloads_in_au,
                         &mut detail,
                         &mut parsed_header,
-                        start_sample,
-                        timestamp,
-                        entry.header.sample_rate,
+                        slice_offset,
                     );
                 }
                 Ok(None) => self.report.carriage.aux_absent += 1,
@@ -349,9 +362,7 @@ impl InspectionAccumulator {
                     &mut payloads_in_au,
                     &mut detail,
                     &mut parsed_header,
-                    start_sample,
-                    timestamp,
-                    entry.header.sample_rate,
+                    slice_offset,
                 );
             }
             match inspection.traversal {
@@ -440,6 +451,7 @@ impl InspectionAccumulator {
             }
             self.report.eac3.programme_interval_count += 1;
             self.report.eac3.total_samples += u64::from(unit.samples);
+            self.flush_events(self.report.eac3.total_samples);
             self.report.eac3.duration_seconds +=
                 f64::from(unit.samples) / f64::from(unit.sample_rate);
             if self.report.eac3.dependent_ids_sequential.is_none() {
@@ -613,9 +625,7 @@ impl InspectionAccumulator {
         seen: &mut BTreeSet<u64>,
         detail: &mut AuDetail,
         header: &mut Option<(u8, u8)>,
-        sample: u64,
-        seconds: f64,
-        rate: u32,
+        slice_offset: u16,
     ) {
         let aux = location == "frame_end_auxdatae";
         match classification {
@@ -641,16 +651,7 @@ impl InspectionAccumulator {
                     },
                     au,
                 );
-                self.emdf(
-                    &parsed.container,
-                    owner,
-                    seen,
-                    detail,
-                    header,
-                    sample,
-                    seconds,
-                    rate,
-                );
+                self.emdf(&parsed.container, owner, seen, detail, header, slice_offset);
             }
             other => {
                 if aux {
@@ -678,9 +679,7 @@ impl InspectionAccumulator {
         seen: &mut BTreeSet<u64>,
         detail: &mut AuDetail,
         header: &mut Option<(u8, u8)>,
-        _sample: u64,
-        _seconds: f64,
-        _rate: u32,
+        slice_offset: u16,
     ) {
         let au = self.next_au_index();
         if container.payloads.iter().any(|p| p.id == 14) {
@@ -813,9 +812,14 @@ impl InspectionAccumulator {
 
                         for element in payload.elements {
                             match element.element {
-                                OamdElement::Objects(objects) => self
-                                    .pending_objects
-                                    .push((objects, payload.object_classes.clone())),
+                                OamdElement::Objects(element) => {
+                                    self.pending_objects.push(PendingObjects {
+                                        element,
+                                        classes: payload.object_classes.clone(),
+                                        source_offset: slice_offset
+                                            + p.config.sample_offset.unwrap_or(0),
+                                    });
+                                }
                                 OamdElement::OpaqueObservedKnownElement(_) => {
                                     self.report.scene.opaque_trim_present = true;
                                 }
@@ -907,14 +911,20 @@ impl InspectionAccumulator {
             .dynamic_metadata_detected
             .get_or_insert(false);
 
-        for (objects, classes) in pending {
+        for PendingObjects {
+            element: objects,
+            classes,
+            source_offset,
+        } in pending
+        {
             for (index, updates) in objects.objects.into_iter().enumerate() {
                 for (block, update) in updates.into_iter().enumerate() {
-                    let offset = objects
+                    let local_offset = objects
                         .timing
                         .blocks
                         .get(block)
                         .map_or(0, |v| v.start_sample);
+                    let offset = source_offset + local_offset;
                     // Keep events beyond the interval for chronological merging with the next AU.
                     let when = ChangeLocation {
                         au,
@@ -932,7 +942,6 @@ impl InspectionAccumulator {
                 }
             }
         }
-        self.flush_events(sample + 1536);
     }
 
     fn flush_events(&mut self, before: u64) {
