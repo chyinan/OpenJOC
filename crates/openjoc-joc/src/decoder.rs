@@ -4,7 +4,7 @@ use crate::flat7_reconstruction::Flat7Reconstruction;
 use crate::{
     InterpolatedMatrix, JocBandCount, JocFrame, JocParseError, JocPayloadData, ReconstructionError,
     decode_full_coefficients, decode_sparse_coefficients, dequantize, joc_clip_gain,
-    parse_joc_payload, reconstruct_basis_qmf,
+    parse_joc_payload,
     reconstruction::{MATRIX_TIMESLOTS, MatrixTiming, interpolate_matrix_with_timing},
 };
 use num_complex::Complex64;
@@ -505,13 +505,8 @@ impl JocDecoderState {
         self.record_timing(|timing| &mut timing.buffer_initialization, buffer_start);
 
         let mut stages = Vec::with_capacity(frame.objects.len());
-        let mut object_matrices = Vec::with_capacity(frame.objects.len());
         for (object_index, object) in frame.objects.iter().enumerate() {
             if !object.present {
-                let interpolated = (0..timeslots)
-                    .map(|_| previous[object_index].clone())
-                    .collect::<Vec<_>>();
-                object_matrices.push(transpose_interpolated(&interpolated, expected_channels));
                 stages.push(None);
                 continue;
             }
@@ -605,27 +600,36 @@ impl JocDecoderState {
             } = interpolation;
             previous[object_index] = carry_forward_coefficients;
             previous_matrix_available[object_index] = true;
-            object_matrices.push(transpose_interpolated(&matrix, expected_channels));
             stages.push(Some(ReconstructionRowStages {
                 quantized,
                 dequantized,
                 interpolated: matrix,
             }));
         }
+        // The public stages already own [slot][carrier][subband].  An absent
+        // row references its carry coefficients unchanged for every slot.
+        let matrices = stages.iter().zip(&previous).map(|(stage, carry)| {
+            stage.as_ref().map_or(MatrixRow::Held(carry), |s| {
+                MatrixRow::Interpolated(&s.interpolated)
+            })
+        });
         let mut quadrature_states = Vec::new();
         let (reconstruction_qmf, reconstruction_basis, synthesis_states, quadrature_basis) =
             if let Some(flat7) = &mut flat7 {
                 let start = self.timing_start();
                 let (qmf, basis) = flat7.reconstruct(
                     inputs,
-                    &object_matrices,
+                    matrices,
                     joc_clip_gain(frame.clip_gain_x_bits, frame.clip_gain_y_bits),
                 );
                 self.record_timing(|timing| &mut timing.matrix_reconstruction, start);
                 (qmf, basis, Vec::new(), ReconstructionBasis::default())
             } else {
                 let matrix_start = self.timing_start();
-                let mut reconstruction_qmf = reconstruct_basis_qmf(inputs, &object_matrices)?;
+                if inputs.is_empty() {
+                    return Err(ReconstructionError::InvalidChannelCount { count: 0 }.into());
+                }
+                let mut reconstruction_qmf = reconstruct_rows(inputs, matrices);
                 scale_reconstruction_qmf(
                     &mut reconstruction_qmf,
                     joc_clip_gain(frame.clip_gain_x_bits, frame.clip_gain_y_bits),
@@ -743,15 +747,103 @@ fn required<T: Copy>(
     value.ok_or(JocDecodeError::MissingObjectField { object, field })
 }
 
-fn transpose_interpolated(
-    interpolated: &[Vec<[f64; QMF_SUBBANDS]>],
-    channels: usize,
-) -> Vec<Vec<[f64; QMF_SUBBANDS]>> {
-    let mut transposed = vec![Vec::with_capacity(interpolated.len()); channels];
-    for timeslot in interpolated {
-        for (channel, coefficients) in timeslot.iter().enumerate() {
-            transposed[channel].push(*coefficients);
+/// Internal shape already proven by the decoder. A held row never needs an
+/// expanded timeslot matrix, even if the previous AU's row was nonzero.
+pub(crate) enum MatrixRow<'a> {
+    Interpolated(&'a [Vec<[f64; QMF_SUBBANDS]>]),
+    Held(&'a [[f64; QMF_SUBBANDS]]),
+}
+
+impl MatrixRow<'_> {
+    pub(crate) fn at(&self, slot: usize) -> &[[f64; QMF_SUBBANDS]] {
+        match self {
+            Self::Interpolated(matrix) => &matrix[slot],
+            Self::Held(row) => row,
         }
     }
-    transposed
+}
+
+fn reconstruct_rows<'a>(
+    inputs: &[Vec<[Complex64; QMF_SUBBANDS]>],
+    matrices: impl Iterator<Item = MatrixRow<'a>>,
+) -> Vec<Vec<[Complex64; QMF_SUBBANDS]>> {
+    matrices
+        .map(|matrix| {
+            (0..inputs[0].len())
+                .map(|slot| {
+                    let mut result = [Complex64::ZERO; QMF_SUBBANDS];
+                    for (channel, weights) in inputs.iter().zip(matrix.at(slot)) {
+                        for ((out, value), weight) in
+                            result.iter_mut().zip(&channel[slot]).zip(weights)
+                        {
+                            *out += *value * *weight;
+                        }
+                    }
+                    result
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod matrix_row_tests {
+    use super::*;
+    use crate::reconstruct_basis_qmf;
+
+    #[test]
+    fn borrowed_rows_match_the_public_transposed_matrix_oracle() {
+        for channels in [5, 7] {
+            for slots in [0, 1, 24] {
+                let inputs = (0..channels)
+                    .map(|channel| {
+                        (0..slots)
+                            .map(|slot| {
+                                std::array::from_fn(|band| {
+                                    let sample = (channel * 13 + slot * 7 + band) as f64 / 61.0;
+                                    Complex64::new(sample - 0.5, -sample)
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                let held = (0..channels)
+                    .map(|channel| {
+                        std::array::from_fn(|band| (channel * 3 + band) as f64 / 17.0 - 1.0)
+                    })
+                    .collect::<Vec<_>>();
+                let present = (0..slots)
+                    .map(|slot| {
+                        (0..channels)
+                            .map(|channel| {
+                                std::array::from_fn(|band| {
+                                    (slot + channel * 19 + band) as f64 / 31.0 - 1.0
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                let held_transposed = held.iter().map(|weights| vec![*weights; slots]).collect();
+                let present_transposed = (0..channels)
+                    .map(|channel| present.iter().map(|slot| slot[channel]).collect())
+                    .collect();
+                let expected =
+                    reconstruct_basis_qmf(&inputs, &[held_transposed, present_transposed])
+                        .expect("valid transposed matrix");
+                let actual = reconstruct_rows(
+                    &inputs,
+                    [MatrixRow::Held(&held), MatrixRow::Interpolated(&present)].into_iter(),
+                );
+                assert_eq!(actual.len(), expected.len());
+                for (actual, expected) in actual.iter().zip(&expected) {
+                    assert_eq!(actual.len(), expected.len());
+                    for (actual, expected) in actual.iter().flatten().zip(expected.iter().flatten())
+                    {
+                        assert_eq!(actual.re.to_bits(), expected.re.to_bits());
+                        assert_eq!(actual.im.to_bits(), expected.im.to_bits());
+                    }
+                }
+            }
+        }
+    }
 }

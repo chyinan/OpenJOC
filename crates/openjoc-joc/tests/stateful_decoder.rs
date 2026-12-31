@@ -921,3 +921,150 @@ fn eof_reconstruction_tail_preserves_the_last_committed_clip_gain() {
         }
     }
 }
+
+#[test]
+fn held_nonzero_seven_carrier_rows_keep_diagnostics_and_rejected_input_state() {
+    use openjoc_joc::{ReconstructionError, parse_joc_payload, reconstruct_basis_qmf};
+
+    let input = synthetic_inputs(7);
+    let mut state = JocDecoderState::new();
+    let present = parse_joc_payload(&synthetic_payload(2, 7, false, 1, true, (4, 0)))
+        .expect("present seven-carrier payload");
+    let first = state
+        .decode_frame(&present, &input)
+        .expect("present matrix");
+    let stages = first.stages[0]
+        .as_ref()
+        .expect("complete diagnostic stages");
+    assert_eq!(stages.quantized.len(), 1);
+    assert_eq!(stages.dequantized[0].len(), 7);
+    assert_eq!(stages.interpolated.len(), input[0].len());
+    let carried = stages.dequantized[0]
+        .iter()
+        .map(|channel| vec![[channel[0]; 64]; input[0].len()])
+        .collect::<Vec<_>>();
+    let expected = reconstruct_basis_qmf(&input, &[carried]).expect("held matrix reference");
+    assert!(
+        expected[0]
+            .iter()
+            .flatten()
+            .any(|band| *band != Complex64::ZERO)
+    );
+
+    let absent = parse_joc_payload(&synthetic_payload(2, 7, false, 2, false, (4, 0)))
+        .expect("absent continuation");
+    let mut untouched = state.clone();
+    assert!(matches!(
+        state.decode_frame(&absent, &input[..6]),
+        Err(JocDecodeError::InputChannelCount {
+            expected: 7,
+            actual: 6
+        })
+    ));
+    let mut malformed = input.clone();
+    malformed[0].pop();
+    assert!(matches!(
+        state.decode_frame(&absent, &malformed),
+        Err(JocDecodeError::InputTimeslotMismatch)
+    ));
+    let mut invalid = absent.clone();
+    invalid.header.channel_count = 0;
+    assert!(matches!(
+        state.decode_frame(&invalid, &[]),
+        Err(JocDecodeError::Reconstruction(
+            ReconstructionError::InvalidChannelCount { count: 0 }
+        ))
+    ));
+    let decoded = state
+        .decode_frame(&absent, &input)
+        .expect("held continuation");
+    let control = untouched
+        .decode_frame(&absent, &input)
+        .expect("unchanged continuation");
+    assert_eq!(decoded, control);
+    assert!(decoded.stages[0].is_none());
+    for (actual, expected) in decoded.reconstruction_qmf[0]
+        .iter()
+        .flatten()
+        .zip(expected[0].iter().flatten())
+    {
+        assert_eq!(actual.re.to_bits(), expected.re.to_bits());
+        assert_eq!(actual.im.to_bits(), expected.im.to_bits());
+    }
+    assert_eq!(
+        state.flush_reconstruction(),
+        untouched.flush_reconstruction()
+    );
+}
+
+#[test]
+fn absent_rows_accept_empty_timeslots_but_present_rows_keep_validation() {
+    use openjoc_joc::ReconstructionError;
+
+    let mut state = JocDecoderState::new();
+    let empty = vec![Vec::new(); 5];
+    let decoded = state
+        .decode_frame(&frame(1, absent_object()), &empty)
+        .expect("empty held row");
+    assert!(decoded.stages[0].is_none());
+    assert_eq!(decoded.reconstruction_qmf[0].len(), 0);
+    assert_eq!(decoded.reconstruction_basis.rows[0].len(), 0);
+    assert!(matches!(
+        state.decode_frame(&frame(2, full_object(5)), &empty),
+        Err(JocDecodeError::Reconstruction(
+            ReconstructionError::InvalidTimeslotCount { count: 0 }
+        ))
+    ));
+}
+
+#[test]
+fn flat7_held_row_matches_the_same_explicit_steep_matrix_and_tail() {
+    use openjoc_joc::parse_joc_payload;
+
+    let pcm: Vec<Vec<f64>> = (0..7)
+        .map(|channel| {
+            (0..1536)
+                .map(|sample| ((channel * 79 + sample * 13) % 101) as f64 / 501.0 - 0.1)
+                .collect()
+        })
+        .collect();
+    let mut present = parse_joc_payload(&synthetic_payload(1, 7, false, 1, true, (4, 0))).unwrap();
+    present.objects[0].slope = Some(Slope::Steep);
+    present.objects[0].data_points[0].offset_timeslot = Some(1);
+    let mut held_state = JocDecoderState::with_single_precision_matrix_timing();
+    let warm = held_state.decode_flat7_pcm_frame(&present, &pcm).unwrap();
+    assert!(warm.stages[0].is_some());
+    let mut explicit_state = held_state.clone();
+
+    let absent = parse_joc_payload(&synthetic_payload(1, 7, false, 2, false, (4, 0))).unwrap();
+    present.sequence_count = 2;
+    let held = held_state.decode_flat7_pcm_frame(&absent, &pcm).unwrap();
+    let explicit = explicit_state
+        .decode_flat7_pcm_frame(&present, &pcm)
+        .unwrap();
+    assert!(held.stages[0].is_none());
+    assert!(explicit.stages[0].is_some());
+    assert!(
+        held.reconstruction_basis.rows[0]
+            .iter()
+            .any(|sample| *sample != 0.0)
+    );
+    for (actual, expected) in held.reconstruction_qmf[0]
+        .iter()
+        .flatten()
+        .zip(explicit.reconstruction_qmf[0].iter().flatten())
+    {
+        assert_eq!(actual.re.to_bits(), expected.re.to_bits());
+        assert_eq!(actual.im.to_bits(), expected.im.to_bits());
+    }
+    for (actual, expected) in held.reconstruction_basis.rows[0]
+        .iter()
+        .zip(&explicit.reconstruction_basis.rows[0])
+    {
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
+    assert_eq!(
+        held_state.flush_reconstruction(),
+        explicit_state.flush_reconstruction()
+    );
+}
