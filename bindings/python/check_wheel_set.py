@@ -11,6 +11,8 @@ from zipfile import ZipFile
 from packaging.utils import parse_wheel_filename
 from packaging.tags import parse_tag
 
+from macos_wheel_tag import macos_wheel_tag
+
 PLATFORMS = {
     "linux-x86_64": r"manylinux_2_28_x86_64",
     "windows-x64": r"win_amd64",
@@ -54,6 +56,11 @@ def verify(directory, version, source, release_tag):
             payload = "openjoc/_lib/" + runtime
             if payload not in members or z.getinfo(payload).file_size == 0:
                 raise ValueError(f"wheel missing native runtime: {runtime}")
+            if platform.startswith("macos-"):
+                with z.open(payload) as dylib:
+                    native_tag = macos_wheel_tag(dylib, platform)
+                if {t.platform for t in tags} != {native_tag}:
+                    raise ValueError(f"wheel tag does not match Mach-O deployment target: {native_tag}")
             seen.add(platform)
     if seen != set(PLATFORMS):
         raise ValueError(f"missing platforms: {set(PLATFORMS) - seen}")

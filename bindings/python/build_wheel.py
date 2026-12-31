@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import platform
 from pathlib import Path
 import re
@@ -9,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+from macos_wheel_tag import macos_wheel_tag
 
 here = Path(__file__).resolve().parent
 repo = here.parents[1]
@@ -100,6 +103,13 @@ packages = ["openjoc", "openjoc._lib"]
 [tool.setuptools.package-data]
 openjoc = ["_lib/*"]
 ''', encoding="utf-8")
+    env = os.environ.copy()
+    env.pop("OPENJOC_NATIVE_MACOS_TAG", None)
+    if system == "macos":
+        # Use the SDK's verified native binary, not the architecture tags of
+        # the (often universal2) CPython used to run setuptools.
+        with native[0].open("rb") as runtime:
+            env["OPENJOC_NATIVE_MACOS_TAG"] = macos_wheel_tag(runtime, meta["platform"])
     out.mkdir(parents=True, exist_ok=True)
     subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps",
-                    "--no-build-isolation", "--wheel-dir", str(out), str(work)], check=True)
+                    "--no-build-isolation", "--wheel-dir", str(out), str(work)], check=True, env=env)
