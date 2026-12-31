@@ -158,7 +158,6 @@ pub struct FinalLinkedGain {
     window: [f32; MAX_WINDOW_SAMPLES],
     active_channels: Vec<bool>,
     audio_history: Vec<Vec<f32>>,
-    previous_audio_history: Vec<Vec<f32>>,
     previous_peak: f32,
     previous_gain: f32,
     scale: f32,
@@ -201,10 +200,6 @@ impl FinalLinkedGain {
             window: [0.0; MAX_WINDOW_SAMPLES],
             active_channels: active_channels.to_vec(),
             audio_history: active_channels
-                .iter()
-                .map(|_| vec![0.0; block_length])
-                .collect(),
-            previous_audio_history: active_channels
                 .iter()
                 .map(|_| vec![0.0; block_length])
                 .collect(),
@@ -259,9 +254,6 @@ impl FinalLinkedGain {
         self.ring = [1.0; 3];
         self.cursor = 0;
         for history in &mut self.audio_history {
-            history.fill(0.0);
-        }
-        for history in &mut self.previous_audio_history {
             history.fill(0.0);
         }
     }
@@ -344,39 +336,22 @@ impl FinalLinkedGain {
             if !active {
                 continue;
             }
+            // Consume each delayed sample before replacing it with the current
+            // binary32 input; the caller-owned destination can then be overwritten.
+            for (sample_index, (destination, history)) in channels[channel_index]
+                [block_start..block_start + self.block_length]
+                .iter_mut()
+                .zip(&mut self.audio_history[channel_index])
+                .enumerate()
             {
-                let previous_history = &self.previous_audio_history[channel_index];
-                let history = &mut self.audio_history[channel_index];
-                // Capture the current block before writing the delayed output;
-                // the previous-history plane supplies Xhist for this write.
-                for (sample_index, source) in channels[channel_index]
-                    [block_start..block_start + self.block_length]
-                    .iter()
-                    .enumerate()
-                {
-                    history[sample_index] = *source as f32;
-                }
-                for (sample_index, destination) in channels[channel_index]
-                    [block_start..block_start + self.block_length]
-                    .iter_mut()
-                    .enumerate()
-                {
-                    let old_term = f32_mul(
-                        f32_mul(
-                            self.window[self.block_length - 1 - sample_index],
-                            previous_history[sample_index],
-                        ),
-                        old_norm,
-                    );
-                    let new_term = f32_mul(
-                        f32_mul(previous_history[sample_index], new_norm),
-                        self.window[sample_index],
-                    );
-                    *destination = f64::from(f32_mul(f32_add(old_term, new_term), 256.0));
-                }
+                let previous = std::mem::replace(history, *destination as f32);
+                let old_term = f32_mul(
+                    f32_mul(self.window[self.block_length - 1 - sample_index], previous),
+                    old_norm,
+                );
+                let new_term = f32_mul(f32_mul(previous, new_norm), self.window[sample_index]);
+                *destination = f64::from(f32_mul(f32_add(old_term, new_term), 256.0));
             }
-            self.previous_audio_history[channel_index]
-                .copy_from_slice(&self.audio_history[channel_index]);
         }
     }
 
@@ -389,7 +364,7 @@ impl FinalLinkedGain {
             .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
         let (old_norm, new_norm) = self.update_block_gain(peak);
         for (sample_index, frame) in block.iter_mut().enumerate() {
-            for (sample, history) in frame.iter_mut().zip(&mut self.previous_audio_history) {
+            for (sample, history) in frame.iter_mut().zip(&mut self.audio_history) {
                 let prior = std::mem::replace(&mut history[sample_index], *sample);
                 let old_term = f32_mul(f32_mul(prior, old_norm), self.window[31 - sample_index]);
                 let new_term = f32_mul(f32_mul(prior, new_norm), self.window[sample_index]);
@@ -678,5 +653,178 @@ mod tests {
             engine.process(&mut input),
             Err(FinalLinkedGainError::IncompleteBlock { .. })
         ));
+    }
+
+    fn history_bits(engine: &FinalLinkedGain) -> Vec<u32> {
+        engine
+            .audio_history
+            .iter()
+            .flatten()
+            .map(|x| x.to_bits())
+            .collect()
+    }
+
+    fn assert_stream_state(actual: &FinalLinkedGain, oracle: &FinalLinkedGain) {
+        assert_eq!(actual.cursor, oracle.cursor);
+        assert_eq!(actual.ring.map(f32::to_bits), oracle.ring.map(f32::to_bits));
+        let state = |engine: &FinalLinkedGain| {
+            [
+                engine.previous_peak,
+                engine.previous_gain,
+                engine.scale,
+                engine.applied_gain,
+                engine.smoothing,
+            ]
+            .map(f32::to_bits)
+        };
+        assert_eq!(state(actual), state(oracle));
+        assert_eq!(history_bits(actual), history_bits(oracle));
+    }
+
+    // Snapshot the entire delay before overwriting any input. This deliberately
+    // retains the previous two-bank processing order in the test oracle.
+    fn reference_history_block(engine: &mut FinalLinkedGain, input: &mut [Vec<f64>], flat7: bool) {
+        let peak = input
+            .iter()
+            .zip(&engine.active_channels)
+            .filter(|(_, active)| **active)
+            .flat_map(|(plane, _)| plane)
+            .fold(0.0_f32, |peak, &sample| peak.max((sample as f32).abs()));
+        let (old, new) = engine.update_block_gain(peak);
+        let previous = engine.audio_history.clone();
+        for (channel, plane) in input.iter_mut().enumerate() {
+            if !engine.active_channels[channel] {
+                continue;
+            }
+            engine.audio_history[channel] = plane.iter().map(|&x| x as f32).collect();
+            for (i, sample) in plane.iter_mut().enumerate() {
+                let prior = previous[channel][i];
+                let old_term = if flat7 {
+                    f32_mul(f32_mul(prior, old), engine.window[31 - i])
+                } else {
+                    f32_mul(
+                        f32_mul(engine.window[engine.block_length - 1 - i], prior),
+                        old,
+                    )
+                };
+                let new_term = f32_mul(f32_mul(prior, new), engine.window[i]);
+                let sum = if flat7 {
+                    f32_add(new_term, old_term)
+                } else {
+                    f32_add(old_term, new_term)
+                };
+                *sample = f64::from(f32_mul(sum, 256.0));
+            }
+        }
+    }
+
+    fn assert_pcm_bits(actual: &[Vec<f64>], expected: &[Vec<f64>]) {
+        assert_eq!(actual.len(), expected.len());
+        for (a, b) in actual.iter().zip(expected) {
+            assert_eq!(a.len(), b.len());
+            for (&a, &b) in a.iter().zip(b) {
+                assert_close(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn single_history_matches_snapshot_across_generic_and_flat7_lifecycles() {
+        let mut seed = 0x3dddcaa2b6fa71u64;
+        for block_length in [32, 40] {
+            for mask in [vec![true; 8], vec![true, false, true], vec![false; 2]] {
+                let mut engine = FinalLinkedGain::new(48_000, block_length, &mask).unwrap();
+                let mut oracle = engine.clone();
+                for step in 0..16 {
+                    if step == 8 {
+                        engine.reset();
+                        oracle.reset();
+                    }
+                    let input = (0..mask.len())
+                        .map(|_| {
+                            (0..block_length)
+                                .map(|i| {
+                                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                                    match i % 11 {
+                                        0 => -0.0,
+                                        1 => f64::from(f32::from_bits(1)),
+                                        2 if step == 5 => f64::from(f32::MAX),
+                                        _ => {
+                                            f64::from((seed >> 32) as u32) / f64::from(u32::MAX)
+                                                * 4.0
+                                                - 2.0
+                                        }
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>();
+                    let flat7 = block_length == 32 && mask == vec![true; 8] && step % 2 == 0;
+                    let mut expected = input.clone();
+                    if mask.iter().any(|&active| active) {
+                        reference_history_block(&mut oracle, &mut expected, flat7);
+                    }
+                    let mut actual = input.clone();
+                    if flat7 {
+                        let mut blocks = [[0.0_f32; 8]; 32];
+                        for (i, frame) in blocks.iter_mut().enumerate() {
+                            for (channel, sample) in frame.iter_mut().enumerate() {
+                                *sample = input[channel][i] as f32;
+                            }
+                        }
+                        engine.process_flat7_block(&mut blocks);
+                        for (i, frame) in blocks.iter().enumerate() {
+                            for (channel, &sample) in frame.iter().enumerate() {
+                                actual[channel][i] = f64::from(sample);
+                            }
+                        }
+                    } else {
+                        engine.process(&mut actual).unwrap();
+                    }
+                    assert_pcm_bits(&actual, &expected);
+                    assert_stream_state(&engine, &oracle);
+                    // Unchanged or rejected configuration must retain the
+                    // exact delayed audio. A cloned drain must not affect it.
+                    engine.reconfigure(48_000, block_length, &mask).unwrap();
+                    assert!(engine.reconfigure(44_100, block_length, &mask).is_err());
+                    assert!(engine.reconfigure(48_000, 31, &mask).is_err());
+                    assert_stream_state(&engine, &oracle);
+                    let mut drain = vec![vec![0.0; block_length]; mask.len()];
+                    if mask.iter().any(|&active| active) {
+                        reference_history_block(&mut oracle.clone(), &mut drain, false);
+                    }
+                    assert_pcm_bits(&engine.clone().drain().unwrap(), &drain);
+                    assert_stream_state(&engine, &oracle);
+
+                    // Validation is before either a delayed write or a state
+                    // update, even in a disabled channel.
+                    for invalid in [f64::NAN, f64::INFINITY, f64::MAX] {
+                        let mut bad = input.clone();
+                        bad[0][0] = invalid;
+                        let unchanged = bad.clone();
+                        assert!(matches!(
+                            engine.process(&mut bad),
+                            Err(FinalLinkedGainError::NonFiniteSample { .. })
+                        ));
+                        assert_pcm_bits(&bad, &unchanged);
+                        assert_stream_state(&engine, &oracle);
+                    }
+                }
+                let new_mask = [true, false, true, false];
+                engine.reconfigure(48_000, block_length, &new_mask).unwrap();
+                assert_stream_state(
+                    &engine,
+                    &FinalLinkedGain::new(48_000, block_length, &new_mask).unwrap(),
+                );
+                assert!(
+                    engine
+                        .drain()
+                        .unwrap()
+                        .iter()
+                        .flatten()
+                        .all(|&x| x.to_bits() == 0)
+                );
+            }
+        }
     }
 }
