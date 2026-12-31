@@ -918,6 +918,7 @@ fn consume_audio_block_mantissas(
     bits: &mut BitReader<'_>,
     frame: &AudioFrameInformation,
     state: &mut AudioBlockState,
+    bap_cache: &mut ConventionalBapCacheBank,
     block_index: usize,
     parameter_codes: BitAllocationParameters,
     snr: &SnrOffsets,
@@ -983,7 +984,8 @@ fn consume_audio_block_mantissas(
                 block_index,
             )?;
         } else {
-            let baps = element_baps(
+            let baps = cached_element_baps(
+                &mut bap_cache.channels[channel],
                 &information,
                 parameter_codes,
                 fast_gain_code,
@@ -1045,7 +1047,8 @@ fn consume_audio_block_mantissas(
                     block_index,
                 )?;
             } else {
-                let baps = element_baps(
+                let baps = cached_element_baps(
+                    &mut bap_cache.coupling,
                     &information,
                     parameter_codes,
                     fast_gain_code,
@@ -1076,6 +1079,9 @@ fn consume_audio_block_mantissas(
         }
     }
 
+    if !coupling_decoded {
+        bap_cache.coupling = None;
+    }
     if let Some(information) = state.lfe_exponents.clone() {
         let fast_gain_code = fast_gain.lfe.ok_or(Eac3Error::FrameSizeOverflow)?;
         if frame.lfe_aht_in_use {
@@ -1099,7 +1105,8 @@ fn consume_audio_block_mantissas(
                 block_index,
             )?;
         } else {
-            let baps = element_baps(
+            let baps = cached_element_baps(
+                &mut bap_cache.lfe,
                 &information,
                 parameter_codes,
                 fast_gain_code,
@@ -1126,6 +1133,9 @@ fn consume_audio_block_mantissas(
                 return Ok(false);
             }
         }
+    }
+    if state.lfe_exponents.is_none() {
+        bap_cache.lfe = None;
     }
     Ok(true)
 }
@@ -1157,6 +1167,7 @@ where
     let mut bits = BitReader::new(frame_bytes);
     bits.take_bits(frame.audio_blocks_offset_bits)?;
     let mut state = AudioBlockState::new(usize::from(frame.full_bandwidth_channels));
+    let mut bap_cache = ConventionalBapCacheBank::new(usize::from(frame.full_bandwidth_channels));
     let frame_bits = frame
         .bsi
         .header
@@ -1215,6 +1226,7 @@ where
             &mut bits,
             &frame,
             &mut state,
+            &mut bap_cache,
             block_index,
             parameter_codes,
             &snr,
@@ -1840,6 +1852,7 @@ fn decode_audio_blocks_until(
         .ok_or(Eac3Error::FrameSizeOverflow)?;
     let allocation_start = timing.is_some().then(Instant::now);
     let mut state = AudioBlockState::new(usize::from(frame.full_bandwidth_channels));
+    let mut bap_cache = ConventionalBapCacheBank::new(usize::from(frame.full_bandwidth_channels));
     let block_count = usize::from(frame.bsi.header.audio_blocks).min(max_blocks);
     let mut blocks = Vec::with_capacity(block_count);
     if let Some(timing) = timing.as_deref_mut() {
@@ -1912,6 +1925,7 @@ fn decode_audio_blocks_until(
             &frame,
             &prefix,
             &mut state,
+            &mut bap_cache,
             block_index,
             parameter_codes,
             &snr,
@@ -1997,6 +2011,7 @@ fn decode_audio_blocks_until(
             &mut bits,
             &frame,
             &mut state,
+            &mut bap_cache.lfe,
             block_index,
             parameter_codes,
             &snr,
@@ -2045,6 +2060,123 @@ fn decode_audio_blocks_until(
         }
     }
     Ok(blocks)
+}
+
+// One successful conventional allocation per spectral element, scoped to a
+// single syncframe and traversal. Keep this outside AudioBlockState: its
+// previous-prefix snapshot is cloned during syntax inheritance. AHT already
+// owns a distinct first-block allocation and does not use this cache.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ConventionalBapControls {
+    start: usize,
+    end: usize,
+    parameter_codes: BitAllocationParameters,
+    fast_gain_code: u8,
+    coarse_snr_code: u8,
+    fine_snr_code: u8,
+    fscod: u8,
+    coupling_leaks: Option<(u8, u8)>,
+}
+
+struct CachedConventionalBap {
+    controls: ConventionalBapControls,
+    decoded_exponents: Vec<u8>,
+    delta: Option<DeltaBitAllocationElement>,
+    baps: Vec<u8>,
+}
+
+struct ConventionalBapCacheBank {
+    channels: Vec<Option<CachedConventionalBap>>,
+    coupling: Option<CachedConventionalBap>,
+    lfe: Option<CachedConventionalBap>,
+}
+
+impl ConventionalBapCacheBank {
+    fn new(channels: usize) -> Self {
+        Self {
+            channels: std::iter::repeat_with(|| None).take(channels).collect(),
+            coupling: None,
+            lfe: None,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // Mirrors the complete normative allocation inputs.
+fn cached_element_baps(
+    cache: &mut Option<CachedConventionalBap>,
+    information: &ExponentInformation,
+    parameter_codes: BitAllocationParameters,
+    fast_gain_code: u8,
+    coarse_snr_code: u8,
+    fine_snr_code: u8,
+    fscod: u8,
+    delta: Option<&DeltaBitAllocationElement>,
+    coupling_leaks: Option<(u8, u8)>,
+    zero_bap: bool,
+) -> Result<Vec<u8>, Eac3Error> {
+    // The all-zero SNR path is already cheap; preserve its exact validation
+    // order and don't retain or reuse a previous nonzero allocation across it.
+    if zero_bap {
+        *cache = None;
+        return element_baps(
+            information,
+            parameter_codes,
+            fast_gain_code,
+            coarse_snr_code,
+            fine_snr_code,
+            fscod,
+            delta,
+            coupling_leaks,
+            true,
+        );
+    }
+    let controls = ConventionalBapControls {
+        start: information.start_mantissa,
+        end: information.end_mantissa,
+        parameter_codes,
+        fast_gain_code,
+        coarse_snr_code,
+        fine_snr_code,
+        fscod,
+        coupling_leaks,
+    };
+    if let Some(previous) = cache.as_ref()
+        && previous.controls == controls
+        && previous.decoded_exponents == information.decoded
+        && previous.delta.as_ref() == delta
+    {
+        // All inputs to the pure normative BAP computation are identical to
+        // a prior successful call. No fingerprint collisions, no assumptions
+        // about exponents being transmitted/reused. The owned block output
+        // still receives its own array; all mantissa reads are unchanged.
+        return Ok(previous.baps.clone());
+    }
+    let baps = element_baps(
+        information,
+        parameter_codes,
+        fast_gain_code,
+        coarse_snr_code,
+        fine_snr_code,
+        fscod,
+        delta,
+        coupling_leaks,
+        false,
+    )?;
+    // Failed allocation never initializes or overwrites a cache entry.
+    if let Some(previous) = cache.as_mut() {
+        previous.controls = controls;
+        previous.decoded_exponents.clone_from(&information.decoded);
+        previous.delta = delta.cloned();
+        previous.baps.clone_from(&baps);
+    } else {
+        *cache = Some(CachedConventionalBap {
+            controls,
+            decoded_exponents: information.decoded.clone(),
+            delta: delta.cloned(),
+            baps: baps.clone(),
+        });
+    }
+    Ok(baps)
 }
 
 fn element_baps(
@@ -2587,6 +2719,7 @@ fn decode_channel_mantissas(
     frame: &AudioFrameInformation,
     prefix: &AudioBlockPrefix,
     state: &mut AudioBlockState,
+    bap_cache: &mut ConventionalBapCacheBank,
     block_index: usize,
     parameter_codes: BitAllocationParameters,
     snr: &SnrOffsets,
@@ -2691,7 +2824,8 @@ fn decode_channel_mantissas(
                 timing.as_deref_mut(),
                 |timing| &mut timing.bit_allocation,
                 || {
-                    element_baps(
+                    cached_element_baps(
+                        &mut bap_cache.channels[channel],
                         &information,
                         parameter_codes,
                         fast_gain_code,
@@ -2861,7 +2995,8 @@ fn decode_channel_mantissas(
                     timing.as_deref_mut(),
                     |timing| &mut timing.bit_allocation,
                     || {
-                        element_baps(
+                        cached_element_baps(
+                            &mut bap_cache.coupling,
                             &information,
                             parameter_codes,
                             fast_gain_code,
@@ -2953,6 +3088,9 @@ fn decode_channel_mantissas(
             coupling_decoded = true;
         }
     }
+    if !coupling_decoded {
+        bap_cache.coupling = None;
+    }
     Ok(ChannelMantissaBlock {
         channel_baps,
         channel_mantissas,
@@ -2967,6 +3105,7 @@ fn decode_lfe_mantissas(
     bits: &mut BitReader<'_>,
     frame: &AudioFrameInformation,
     state: &mut AudioBlockState,
+    bap_cache: &mut Option<CachedConventionalBap>,
     block_index: usize,
     parameter_codes: BitAllocationParameters,
     snr: &SnrOffsets,
@@ -2989,6 +3128,7 @@ fn decode_lfe_mantissas(
     Eac3Error,
 > {
     let Some(information) = state.lfe_exponents.clone() else {
+        *bap_cache = None;
         return Ok((None, None, None));
     };
     let (baps, mantissas, metadata) = if frame.lfe_aht_in_use {
@@ -3034,7 +3174,8 @@ fn decode_lfe_mantissas(
             timing.as_deref_mut(),
             |timing| &mut timing.bit_allocation,
             || {
-                element_baps(
+                cached_element_baps(
+                    bap_cache,
                     &information,
                     parameter_codes,
                     fast_gain_code,
@@ -5698,5 +5839,218 @@ mod tests {
         assert_eq!(bits.bits_remaining(), 0);
         assert_eq!(malformed, 0);
         assert!(first.is_none());
+    }
+}
+
+#[cfg(test)]
+mod conventional_bap_cache_tests {
+    use super::*;
+
+    #[derive(Clone)]
+    struct AllocationCase {
+        info: ExponentInformation,
+        parameters: BitAllocationParameters,
+        fast: u8,
+        coarse: u8,
+        fine: u8,
+        rate: u8,
+        delta: Option<DeltaBitAllocationElement>,
+        leaks: Option<(u8, u8)>,
+        zero: bool,
+    }
+
+    fn coupled_case() -> AllocationCase {
+        AllocationCase {
+            info: ExponentInformation {
+                strategy: 1,
+                initial_exponent: 8,
+                grouped_exponents: Vec::new(),
+                start_mantissa: 37,
+                end_mantissa: 121,
+                decoded: vec![8; 84],
+                gain_range: None,
+            },
+            parameters: BitAllocationParameters {
+                slow_decay_code: 2,
+                fast_decay_code: 1,
+                slow_gain_code: 1,
+                db_per_bit_code: 2,
+                floor_code: 7,
+            },
+            fast: 2,
+            coarse: 15,
+            fine: 4,
+            rate: 0,
+            delta: Some(DeltaBitAllocationElement {
+                strategy: 1,
+                segments: vec![DeltaBitAllocationSegment {
+                    offset: 0,
+                    length: 1,
+                    delta: 3,
+                }],
+            }),
+            leaks: Some((1, 2)),
+            zero: false,
+        }
+    }
+
+    impl AllocationCase {
+        fn oracle(&self) -> Result<Vec<u8>, Eac3Error> {
+            element_baps(
+                &self.info,
+                self.parameters,
+                self.fast,
+                self.coarse,
+                self.fine,
+                self.rate,
+                self.delta.as_ref(),
+                self.leaks,
+                self.zero,
+            )
+        }
+        fn cached(&self, entry: &mut Option<CachedConventionalBap>) -> Result<Vec<u8>, Eac3Error> {
+            cached_element_baps(
+                entry,
+                &self.info,
+                self.parameters,
+                self.fast,
+                self.coarse,
+                self.fine,
+                self.rate,
+                self.delta.as_ref(),
+                self.leaks,
+                self.zero,
+            )
+        }
+    }
+
+    #[test]
+    fn exact_key_hit_ignores_only_irrelevant_transmitted_exponent_syntax() {
+        let case = coupled_case();
+        let mut entry = None;
+        assert_eq!(case.cached(&mut entry), case.oracle());
+        let previous = entry.as_mut().expect("real successful allocation");
+        previous.baps.fill(0xfe);
+        let mut same = case.clone();
+        same.info.strategy = 0;
+        same.info.initial_exponent = 3;
+        same.info.grouped_exponents.push(100);
+        same.info.gain_range = Some(2);
+        assert_eq!(
+            same.cached(&mut entry),
+            Ok(vec![0xfe; case.info.end_mantissa])
+        );
+    }
+
+    #[test]
+    fn all_effective_key_fields_miss_even_if_numeric_result_happens_to_match() {
+        let base = coupled_case();
+        let mutations: &[(&str, fn(&mut AllocationCase))] = &[
+            ("decoded exponent", |c| c.info.decoded[0] += 1),
+            ("range start", |c| {
+                c.info.start_mantissa += 1;
+                c.info.decoded.pop();
+            }),
+            ("range end", |c| {
+                c.info.end_mantissa += 1;
+                c.info.decoded.push(8);
+            }),
+            ("slow decay", |c| c.parameters.slow_decay_code ^= 1),
+            ("fast decay", |c| c.parameters.fast_decay_code ^= 1),
+            ("slow gain", |c| c.parameters.slow_gain_code ^= 1),
+            ("db per bit", |c| c.parameters.db_per_bit_code ^= 1),
+            ("floor", |c| c.parameters.floor_code ^= 1),
+            ("fast gain", |c| c.fast ^= 1),
+            ("coarse SNR", |c| c.coarse ^= 1),
+            ("fine SNR", |c| c.fine ^= 1),
+            ("fscod", |c| c.rate ^= 1),
+            ("delta presence", |c| c.delta = None),
+            ("delta strategy", |c| c.delta.as_mut().unwrap().strategy = 2),
+            ("delta segment offset", |c| {
+                c.delta.as_mut().unwrap().segments[0].offset += 1;
+            }),
+            ("delta segment length", |c| {
+                c.delta.as_mut().unwrap().segments[0].length += 1;
+            }),
+            ("delta segment value", |c| {
+                c.delta.as_mut().unwrap().segments[0].delta += 1;
+            }),
+            ("leak presence", |c| c.leaks = None),
+            ("leak fast", |c| c.leaks.as_mut().unwrap().0 ^= 1),
+            ("leak slow", |c| c.leaks.as_mut().unwrap().1 ^= 1),
+        ];
+        for (name, mutate) in mutations {
+            let mut entry = None;
+            assert_eq!(base.cached(&mut entry), base.oracle());
+            entry.as_mut().unwrap().baps.fill(0xfe);
+            let mut changed = base.clone();
+            mutate(&mut changed);
+            assert_eq!(changed.cached(&mut entry), changed.oracle(), "{name}");
+        }
+    }
+
+    #[test]
+    fn failures_do_not_replace_prior_success_and_zero_path_stays_uncached() {
+        let base = coupled_case();
+        let invalid_cases: &[fn(&mut AllocationCase)] = &[
+            |c| {
+                c.info.decoded.pop();
+            },
+            |c| c.info.decoded[0] = 25,
+            |c| c.parameters.fast_decay_code = 8,
+            |c| c.fast = 9,
+            |c| c.coarse = 64,
+            |c| c.fine = 16,
+            |c| c.rate = 3,
+            |c| c.delta.as_mut().unwrap().strategy = 3,
+            |c| c.leaks = Some((8, 2)),
+            |c| c.leaks = Some((1, 8)),
+        ];
+        let mut entry = None;
+        let expected = base.oracle().unwrap();
+        assert_eq!(base.cached(&mut entry), Ok(expected.clone()));
+        for invalidate in invalid_cases {
+            let mut bad = base.clone();
+            invalidate(&mut bad);
+            let failure = bad.oracle();
+            assert!(failure.is_err());
+            assert_eq!(bad.cached(&mut entry), failure);
+            let previous = entry.as_ref().unwrap();
+            assert_eq!(previous.baps, expected);
+            assert_eq!(previous.decoded_exponents, base.info.decoded);
+            assert_eq!(previous.delta, base.delta);
+        }
+        let mut zero = base.clone();
+        zero.zero = true;
+        assert_eq!(zero.cached(&mut entry), zero.oracle());
+        assert!(entry.is_none());
+        zero.info.decoded.pop();
+        assert_eq!(zero.cached(&mut entry), zero.oracle());
+        assert!(entry.is_none());
+        assert_eq!(base.cached(&mut entry), Ok(expected));
+    }
+
+    #[test]
+    fn independent_elements_and_new_syncframe_start_empty() {
+        let mut first = ConventionalBapCacheBank::new(5);
+        let mut base = coupled_case();
+        base.info.start_mantissa = 0;
+        base.info.end_mantissa = 253;
+        base.info.decoded = vec![8; 253];
+        base.leaks = None;
+        assert_eq!(base.cached(&mut first.channels[0]), base.oracle());
+        first.channels[0].as_mut().unwrap().baps.fill(0xfe);
+        assert_eq!(base.cached(&mut first.channels[1]), base.oracle());
+        assert!(first.channels[2..].iter().all(Option::is_none));
+        assert!(first.coupling.is_none());
+        let mut lfe = base.clone();
+        lfe.info.end_mantissa = 7;
+        lfe.info.decoded.truncate(7);
+        lfe.delta = None;
+        assert_eq!(lfe.cached(&mut first.lfe), lfe.oracle());
+        let second = ConventionalBapCacheBank::new(5);
+        assert!(second.channels.iter().all(Option::is_none));
+        assert!(second.coupling.is_none());
+        assert!(second.lfe.is_none());
     }
 }
