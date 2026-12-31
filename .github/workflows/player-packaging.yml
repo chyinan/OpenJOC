@@ -268,6 +268,8 @@ jobs:
   windows-x64:
     name: packaged OpenJOC-enabled mpv (Windows x64 / MSYS2 MinGW-w64)
     runs-on: windows-2025
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
     defaults:
       run:
         shell: msys2 {0}
@@ -277,10 +279,10 @@ jobs:
         with:
           ref: ${{ inputs.source_ref || github.ref }}
 
-      - name: Install the isolated MinGW-w64 build surface
+      - name: Install the isolated UCRT64 build surface
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
             git
@@ -292,92 +294,39 @@ jobs:
             meson
             ninja
             nasm
-            mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-pkgconf
-            mingw-w64-x86_64-ffmpeg
-            mingw-w64-x86_64-meson
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-libass
-            mingw-w64-x86_64-libplacebo
-            mingw-w64-x86_64-SDL2
-            mingw-w64-x86_64-lcms2
-            mingw-w64-x86_64-vulkan-loader
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-libass
+            mingw-w64-ucrt-x86_64-libplacebo
+            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-lcms2
+            mingw-w64-ucrt-x86_64-vulkan-loader
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-luajit
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
 
-      # MSYS2 removed LuaJIT from the MINGW64 repository during its deprecation.
-      # Keep the MSVCRT/MinGW ABI: do not substitute the UCRT64 or MSYS package.
-      - name: Install pinned native MINGW64 LuaJIT
+      # Use the MSYS2-built Rust std/toolchain for the same UCRT environment.
+      # Do not prepend the runner's rustup/MSVCRT GNU toolchain.
+      - name: Verify the native UCRT64 build surface
         run: |
           set -euo pipefail
-          package=mingw-w64-x86_64-luajit-2.1.1791988261-1-any.pkg.tar.zst
-          package_dir="$(mktemp -d)"
-          trap 'rm -rf -- "$package_dir"' EXIT
-          cd "$package_dir"
-          url="https://repo.msys2.org/mingw/mingw64/$package"
-          curl --fail --location --retry 3 --output "$package" "$url"
-          curl --fail --location --retry 3 --output "$package.sig" "$url.sig"
-          echo "d559881bffc105af4482eab52a34fa57963047cf45e735a5c0f8daca605c68a1  $package" | sha256sum --check --strict
-          # Use libalpm's signature verification with the existing trusted keyring.
-          # pacman-key --verify has a stale lock-never precondition on MSYS2.
-          # Tighten only this invocation; do not edit system config or key permissions.
-          cat /etc/pacman.conf > "$package_dir/pacman.conf"
-          printf '\n[options]\nLocalFileSigLevel = Required TrustedOnly\n' >> "$package_dir/pacman.conf"
-          # --print loads/verifies packages but never commits an installation.
-          pacman --config "$package_dir/pacman.conf" --noconfirm -U --print "$package"
-          for signature_case in missing invalid; do
-            mkdir "$signature_case"
-            cp "$package" "$signature_case/$package"
-            if [[ "$signature_case" == invalid ]]; then
-              printf 'not an OpenPGP signature\n' > "$signature_case/$package.sig"
-            fi
-            if pacman --config "$package_dir/pacman.conf" --noconfirm -U --print "$signature_case/$package"; then
-              echo "ERROR: accepted $signature_case package signature" >&2
-              exit 1
-            fi
+          [[ "${MSYSTEM:-}" == UCRT64 && "${MINGW_PREFIX:-}" == /ucrt64 ]]
+          # Native LuaJIT and GStreamer must be found before the real settings
+          # IO tests. The build entry point also guards Rust and its sysroot.
+          for tool in luajit pkg-config; do
+            path=$(command -v "$tool")
+            [[ "$path" == "$MINGW_PREFIX/bin/"* ]]
           done
-          pacman --config "$package_dir/pacman.conf" --noconfirm -U "$package"
-          /mingw64/bin/luajit.exe -e 'assert(jit.os == "Windows" and jit.arch == "x64"); print(jit.version)'
-          pkg-config --modversion luajit
-
-      # GStreamer and the archived dependencies below are absent from the MINGW64 index.
-      # Pango and its libthai/libdatrie dependency chain are also absent; Cairo remains in the index.
-      # Install the pinned signed archives in one transaction, retaining the MSVCRT ABI.
-      - name: Install pinned native MINGW64 GStreamer
-        run: |
-          set -euo pipefail
-          package_dir="$(mktemp -d)"
-          trap 'rm -rf -- "$package_dir"' EXIT
-          cd "$package_dir"
-          packages=(
-            mingw-w64-x86_64-gstreamer-1.28.10-1-any.pkg.tar.zst
-            mingw-w64-x86_64-gst-plugins-base-1.28.10-1-any.pkg.tar.zst
-            mingw-w64-x86_64-graphene-1.10.8-3-any.pkg.tar.zst
-            mingw-w64-x86_64-orc-0.4.44-1-any.pkg.tar.zst
-            mingw-w64-x86_64-iso-codes-4.20.1-1-any.pkg.tar.zst
-            mingw-w64-x86_64-pango-1.58.2-1-any.pkg.tar.zst
-            mingw-w64-x86_64-libthai-0.1.30-1-any.pkg.tar.zst
-            mingw-w64-x86_64-libdatrie-0.2.14-1-any.pkg.tar.zst
-          )
-          for package in "${packages[@]}"; do
-            url="https://repo.msys2.org/mingw/mingw64/$package"
-            curl --fail --location --retry 3 --output "$package" "$url"
-            curl --fail --location --retry 3 --output "$package.sig" "$url.sig"
-          done
-          printf '%s  %s\n' \
-            4505d3ec6dca5c54d9dfb0f63499b2ce923cc90af2eec7bce31a1e9c60cdf947 "${packages[0]}" \
-            52f9ee63f1164f35ec7acd95502e30e6121e166aa3ffb6836a79a73c45de4525 "${packages[1]}" \
-            5b0e3dd70111d2a9b676b7b6e59a1807262ce2547807ce4e32ba8b306ae1026b "${packages[2]}" \
-            3aef056c8f1093d7a6c1d19a0a34ac074056ce7ddd7d8122de01e25e66d2788b "${packages[3]}" \
-            e135935926f9a2e83c873c5b46d1c884c160430706969c636c271b90ece17ac8 "${packages[4]}" \
-            6aa68db02f6158dba802da406d25b29650011beb2d5d1b0a0050081e19874e57 "${packages[5]}" \
-            e8cfad91934e24e9a88221b66f2d1c5a310c952ef86631107a632d3ff1738211 "${packages[6]}" \
-            fbbf30e9a911c1139ba5c38c5ae008309dd912f6c6b1e05f4310ec698e1b1339 "${packages[7]}" \
-            | sha256sum --check --strict
-          cat /etc/pacman.conf > "$package_dir/pacman.conf"
-          printf '\n[options]\nLocalFileSigLevel = Required TrustedOnly\n' >> "$package_dir/pacman.conf"
-          pacman --config "$package_dir/pacman.conf" --noconfirm -U --print "${packages[@]}"
-          pacman --config "$package_dir/pacman.conf" --noconfirm -U "${packages[@]}"
-          pkg-config --modversion gstreamer-1.0 gstreamer-base-1.0 gstreamer-audio-1.0
+          export PKG_CONFIG_PATH="$MINGW_PREFIX/lib/pkgconfig"
+          export PKG_CONFIG_LIBDIR="$MINGW_PREFIX/lib/pkgconfig:$MINGW_PREFIX/share/pkgconfig"
+          luajit -e 'assert(jit.os == "Windows" and jit.arch == "x64"); print(jit.version)'
+          pkg-config --modversion luajit gstreamer-1.0 gstreamer-base-1.0 gstreamer-audio-1.0
+          pacman -Q > "$(cygpath -u "$RUNNER_TEMP")/msys2-package-manifest.txt"
 
       - name: Test the mocked mpv settings menu
         run: luajit integrations/mpv/test-openjoc-settings.lua
@@ -392,17 +341,10 @@ jobs:
           OPENJOC_SETTINGS_IO_TEST_ROOT="$(cygpath -w "$test_root")" \
             luajit integrations/mpv/test-openjoc-settings-io.lua
 
-      - name: Select the GNU Rust target and build the ZIP
+      - name: Build the native UCRT64 ZIP
         env:
           RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
         run: |
-          export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustup target add x86_64-pc-windows-gnu
-          pacman -Q > "$(cygpath -u "$RUNNER_TEMP")/msys2-package-manifest.txt"
-          rustc -vV
-          gcc --version | head -n 1
           output="$(cygpath -u "$RUNNER_TEMP")/openjoc-mpv-windows"
           work="$(cygpath -u "$RUNNER_TEMP")/openjoc-player-work-windows"
           release_args=()
@@ -412,16 +354,15 @@ jobs:
 
       - name: Generate synthetic qualification fixtures
         run: |
-          export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
           scripts/generate-player-fixtures.sh "$(cygpath -u "$RUNNER_TEMP")/openjoc-player-fixtures"
 
       - name: Build and package the Windows ecosystem artifacts
         if: ${{ inputs.release_candidate }}
         run: |
           set -euo pipefail
-          export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
           export PKG_CONFIG_ALLOW_CROSS=1
-          export PKG_CONFIG_PATH="/mingw64/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          export PKG_CONFIG_PATH="$MINGW_PREFIX/lib/pkgconfig"
+          export PKG_CONFIG_LIBDIR="$MINGW_PREFIX/lib/pkgconfig:$MINGW_PREFIX/share/pkgconfig"
           export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=/openjoc --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
           root="$(cygpath -u "$RUNNER_TEMP")"
           gst_target="$root/openjoc-gst-target"
@@ -430,9 +371,9 @@ jobs:
           mkdir -p "$ecosystem"
           patch_sha=$(python3 -c 'import json; print(json.load(open("packaging/player/PLAYER_PACKAGE_MANIFEST.json"))["pinned_stack"]["ffmpeg"]["patch_sha256"])')
           ffmpeg_revision=$(python3 -c 'import json; print(json.load(open("packaging/player/PLAYER_PACKAGE_MANIFEST.json"))["pinned_stack"]["ffmpeg"]["commit"])')
-          python3 scripts/package-ecosystem.py sdk --platform windows-x64 --target-dir "$PWD/target/x86_64-pc-windows-gnu/release" --windows-runtime-dir /mingw64/bin --output "$root/openjoc-ecosystem-sdk"
+          python3 scripts/package-ecosystem.py sdk --platform windows-x64 --target-dir "$PWD/target/x86_64-pc-windows-gnu/release" --windows-runtime-dir "$MINGW_PREFIX/bin" --output "$root/openjoc-ecosystem-sdk"
           python3 scripts/package-ecosystem.py gstreamer --platform windows-x64 --plugin "$gst_target/x86_64-pc-windows-gnu/release/gstopenjoc.dll" --output "$root/openjoc-ecosystem-gstreamer"
-          python3 scripts/package-ecosystem.py ffmpeg --platform windows-x64 --ffmpeg "$root/openjoc-player-work-windows/prefix/ffmpeg/bin/ffmpeg.exe" --ffprobe "$root/openjoc-player-work-windows/prefix/ffmpeg/bin/ffprobe.exe" --openjoc-prefix "$root/openjoc-player-work-windows/prefix/openjoc" --windows-runtime-dir /mingw64/bin --ffmpeg-source "$root/openjoc-player-work-windows/src/ffmpeg" --ffmpeg-revision "$ffmpeg_revision" --openjoc-patch-sha256 "$patch_sha" --output "$root/openjoc-ecosystem-ffmpeg"
+          python3 scripts/package-ecosystem.py ffmpeg --platform windows-x64 --ffmpeg "$root/openjoc-player-work-windows/prefix/ffmpeg/bin/ffmpeg.exe" --ffprobe "$root/openjoc-player-work-windows/prefix/ffmpeg/bin/ffprobe.exe" --openjoc-prefix "$root/openjoc-player-work-windows/prefix/openjoc" --windows-runtime-dir "$MINGW_PREFIX/bin" --ffmpeg-source "$root/openjoc-player-work-windows/src/ffmpeg" --ffmpeg-revision "$ffmpeg_revision" --openjoc-patch-sha256 "$patch_sha" --output "$root/openjoc-ecosystem-ffmpeg"
           cp "$root"/openjoc-ecosystem-{sdk,gstreamer,ffmpeg}/* "$ecosystem/"
           python3 scripts/verify-ecosystem-package.py --archive "$(find "$ecosystem" -name 'openjoc-sdk-*.zip' -print -quit)" --kind sdk --platform windows-x64
           python3 scripts/verify-ecosystem-package.py --archive "$(find "$ecosystem" -name 'openjoc-gstreamer-plugin-*.zip' -print -quit)" --kind gstreamer-plugin --platform windows-x64 --run-gstreamer

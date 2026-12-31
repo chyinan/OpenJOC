@@ -71,9 +71,14 @@ patched FFmpeg, and patched mpv, then places all non-system DLLs beside
 `mpv.exe`. It also preserves the upstream `mpv.com` console wrapper beside the
 GUI executable; `openjoc-mpv.cmd` invokes `mpv.com` so console attachment and
 exit-status propagation follow upstream Windows behavior. The canonical job uses a GitHub `windows-2025` runner, the MSYS2
-`MINGW64` shell, `x86_64-pc-windows-gnu`, `x86_64-w64-mingw32-gcc`, and
-`pkg-config` with the staged OpenJOC/FFmpeg prefixes first. `pacman -Q` is
-retained as a workflow artifact so the actual MSYS2 package set is recorded.
+`UCRT64` shell, `x86_64-pc-windows-gnu`, `x86_64-w64-mingw32-gcc`, and
+`pkg-config` with the staged OpenJOC/FFmpeg prefixes first. Use the native
+`mingw-w64-ucrt-x86_64-rust` package (including its matching Rust standard
+library), not the runner's rustup GNU toolchain or a mixed CRT environment.
+MSYS2 supplies native LuaJIT, GStreamer and the remaining dependencies from
+its signed UCRT64 repository. The build checks the Rust sysroot and direct
+CRT imports of the built components before packaging. `pacman -Q` is retained
+as a workflow artifact so the actual MSYS2 package set is recorded.
 It does not require Rust, FFmpeg, or MSYS2 on an end-user machine.
 
 ## Runtime layout

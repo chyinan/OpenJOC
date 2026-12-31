@@ -94,7 +94,7 @@ class MpvSettingsMenuTests(unittest.TestCase):
         self.assertIn("luajit integrations/mpv/test-openjoc-settings.lua", workflow)
         self.assertIn("luajit\n", workflow)
         self.assertIn("libluajit-5.1-dev", workflow)
-        self.assertIn("mingw-w64-x86_64-luajit", workflow)
+        self.assertIn("mingw-w64-ucrt-x86_64-luajit", workflow)
 
     def test_packaging_preflights_and_smokes_luajit_menu_runtime(self) -> None:
         build_scripts = [
