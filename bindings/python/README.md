@@ -38,6 +38,25 @@ for frame in openjoc.iter_file("input.ec3", mode="binaural", hrtf="D2"):
 
 Arrays are native-endian IEEE float32, `(samples_per_channel, channels)`, in the returned semantic channel-label order. `pts_samples` is a source sample timestamp or None; raw EC3 does not carry a movie's container start offset. For demuxed bytes with a known AU-boundary timestamp, pass `feed(data, pts_samples=...)` at the first timed packet (1/48000 s units). Missing subsequent anchors are continued by the native decoder. An untimed segment cannot acquire a late timestamp without flush. No resampling or downcasting. Default config comes from the SDK; examples opt into a layout or one of the D1/D2 binaural HRTFs. No automatic demuxing of MP4/M4A/MKV, offline object-track export or orientation controls in this binding. Input is not generic AC-3 or an already-decoded PCM file.
 
+## Python API
+
+| API | Purpose |
+|---|---|
+| `decode_file(path, **options)` | Decode the entire raw EC3 file to a `PcmFrame`. |
+| `iter_file(path, **options)` | Yield owned `PcmFrame` objects incrementally. |
+| `Decoder(**options)` | Create a streaming decoder; supports a context manager. |
+| `feed(data, *, pts_samples=None)` | Submit compressed bytes and return the available frames. |
+| `finish()` | End input and drain delayed output. |
+| `flush()` | Discard pending input/output and reset timing while retaining the configuration. |
+| `close()` | Release the native handle. |
+| `config_descriptor` | Read the effective native configuration from a `Decoder`. |
+| `inspect()` | Return the native live inspection snapshot. |
+| `classify_file(path)` | Probe a raw compressed stream without rendering PCM. |
+
+`PcmFrame` contains `pcm`, `sample_rate`, `pts_samples`, `layout` and
+`channel_labels`. The `DecodeError.status` attribute carries the native
+error status.
+
 ## Decoder options and advanced use
 
 The same keyword arguments work for `Decoder`, `decode_file`, and `iter_file`. Omitted values leave the C ABI defaults intact. The binding does not change native dynamics, mixing or HRTF algorithms.
