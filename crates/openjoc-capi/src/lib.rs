@@ -18,9 +18,10 @@
 
 use openjoc_api::{
     AppliedBinauralUpdate, BinauralConfig, BinauralLfePolicy, BuiltinHrtf, DialnormMode,
-    DownmixPolicy, DrcPolicy, ListenerOrientation, OpenJocConfig, OpenJocError, OpenJocPacket,
-    OpenJocPcmFrame, OpenJocSession, OpenJocStatus, PreparedBinauralKernel, PreparedBinauralUpdate,
-    RenderMode, ValidationProfile,
+    DownmixPolicy, DrcPolicy, ListenerOrientation, OpenJocConfig, OpenJocError,
+    OpenJocObjectPositionEvent, OpenJocObjectPositionStatus, OpenJocPacket, OpenJocPcmFrame,
+    OpenJocSession, OpenJocStatus, PreparedBinauralKernel, PreparedBinauralUpdate, RenderMode,
+    ValidationProfile,
 };
 use openjoc_ffmpeg::{
     BridgeError, BridgeErrorKind, BridgeStatus, FfmpegDecoder, FfmpegFrame, JocClassification,
@@ -38,7 +39,7 @@ use std::{
 /// version and follows the compatibility policy in `docs/C_API.md`.
 pub const OPENJOC_ABI_VERSION_MAJOR: u32 = 1;
 /// Experimental ABI minor version.
-pub const OPENJOC_ABI_VERSION_MINOR: u32 = 7;
+pub const OPENJOC_ABI_VERSION_MINOR: u32 = 8;
 const NO_PTS: i64 = i64::MIN;
 const NO_ORIENTATION_SEQUENCE: u64 = u64::MAX;
 const LIVE_TEXT_CAPACITY: usize = 512;
@@ -1263,6 +1264,248 @@ pub extern "C" fn openjoc_decoder_destroy(decoder: *mut openjoc_decoder) {
     }
     // SAFETY: the pointer came from `openjoc_decoder_create` and is consumed once.
     unsafe { drop(Box::from_raw(decoder)) };
+}
+
+/// ABI 1.8: independent V1 caller-owned source position records.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct openjoc_object_position_v1 {
+    pub start_sample: u64,
+    pub announcement_sample: u64,
+    pub topology_epoch: u64,
+    pub announcement_pts_origin: i64,
+    pub object_index: u16,
+    pub ramp_samples: u16,
+    pub source_object_count: u16,
+    pub active: u8,
+    pub flags: u8,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct openjoc_object_positions_batch_v1 {
+    pub stream_epoch: u64,
+    pub topology_epoch: u64,
+    pub topology_start_sample: u64,
+    pub coverage_start_sample: u64,
+    pub pending_count: u64,
+    pub dropped_count: u64,
+    pub unresolved_aus: u64,
+    pub pts_origin: i64,
+    pub sample_rate: u32,
+    pub source_object_count: u16,
+    pub enabled: u8,
+    pub has_pts_origin: u8,
+    pub has_sample_rate: u8,
+    pub has_source_object_count: u8,
+    pub has_coverage_start_sample: u8,
+    pub reserved: [u8; 5],
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn openjoc_decoder_enable_object_positions(
+    decoder: *mut openjoc_decoder,
+) -> openjoc_status {
+    if decoder.is_null() {
+        return openjoc_status::OPENJOC_STATUS_INVALID_ARGUMENT;
+    }
+    // SAFETY: caller owns the handle and serializes its operations.
+    let decoder = unsafe { &mut *decoder };
+    if decoder.poisoned {
+        return decoder_requires_reset(decoder);
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        decoder.session.enable_object_positions();
+    })) {
+        Ok(()) => openjoc_status::OPENJOC_STATUS_OK,
+        Err(_) => panic_status(decoder),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn openjoc_stream_decoder_enable_object_positions(
+    decoder: *mut openjoc_stream_decoder,
+) -> openjoc_status {
+    if decoder.is_null() {
+        return openjoc_status::OPENJOC_STATUS_INVALID_ARGUMENT;
+    }
+    // SAFETY: caller owns the handle and serializes its operations.
+    let decoder = unsafe { &mut *decoder };
+    match catch_unwind(AssertUnwindSafe(|| {
+        decoder.decoder.enable_object_positions()
+    })) {
+        Ok(Ok(())) => openjoc_status::OPENJOC_STATUS_OK,
+        Ok(Err(error)) => set_stream_error(decoder, error),
+        Err(_) => stream_panic_status(decoder),
+    }
+}
+
+// Both ABI handles reuse the same bounded copy/size negotiation.
+struct PositionOutput {
+    batch: *mut openjoc_object_positions_batch_v1,
+    records: *mut openjoc_object_position_v1,
+    capacity: usize,
+}
+
+impl PositionOutput {
+    fn checked(
+        batch: *mut openjoc_object_positions_batch_v1,
+        batch_size: usize,
+        records: *mut openjoc_object_position_v1,
+        record_size: usize,
+        capacity: usize,
+    ) -> Option<Self> {
+        (!batch.is_null()
+            && batch_size == std::mem::size_of::<openjoc_object_positions_batch_v1>()
+            && record_size == std::mem::size_of::<openjoc_object_position_v1>())
+        .then_some(Self {
+            batch,
+            records,
+            capacity,
+        })
+    }
+
+    /// SAFETY: caller guarantees nonoverlapping caller-owned valid output
+    /// storage for the checked V1 sizes and capacity.
+    unsafe fn write(
+        self,
+        status: OpenJocObjectPositionStatus,
+        events: impl Iterator<Item = OpenJocObjectPositionEvent>,
+    ) -> openjoc_status {
+        let info = openjoc_object_positions_batch_v1 {
+            stream_epoch: status.stream_epoch,
+            topology_epoch: status.topology_epoch,
+            topology_start_sample: status.topology_start_sample,
+            coverage_start_sample: status.coverage_start_sample.unwrap_or(0),
+            pending_count: status.pending_positions as u64,
+            dropped_count: status.dropped_positions,
+            unresolved_aus: status.unresolved_aus,
+            pts_origin: status.pts_origin.unwrap_or(0),
+            sample_rate: status.sample_rate.unwrap_or(0),
+            source_object_count: status.source_object_count.unwrap_or(0),
+            enabled: u8::from(status.enabled),
+            has_pts_origin: u8::from(status.pts_origin.is_some()),
+            has_sample_rate: u8::from(status.sample_rate.is_some()),
+            has_source_object_count: u8::from(status.source_object_count.is_some()),
+            has_coverage_start_sample: u8::from(status.coverage_start_sample.is_some()),
+            reserved: [0; 5],
+        };
+        // SAFETY: size checked and caller owns this batch.
+        unsafe { ptr::write_unaligned(self.batch, info) };
+        if status.pending_positions == 0 {
+            return openjoc_status::OPENJOC_STATUS_OK;
+        }
+        if self.records.is_null() || self.capacity < status.pending_positions {
+            return openjoc_status::OPENJOC_STATUS_OUTPUT_PENDING;
+        }
+        let mut written = 0;
+        for (i, event) in events.enumerate() {
+            // The queue and span index cannot be mutated during this iteration.
+            // Keep an explicit bound before any foreign-memory access.
+            assert!(i < status.pending_positions);
+            let pos = event.position;
+            let record = openjoc_object_position_v1 {
+                start_sample: pos.start_sample,
+                announcement_sample: event.announcement_sample,
+                topology_epoch: event.topology_epoch,
+                announcement_pts_origin: event.announcement_pts_origin.unwrap_or(0),
+                object_index: pos.object_index,
+                ramp_samples: pos.ramp_samples,
+                source_object_count: event.source_object_count,
+                active: u8::from(pos.active),
+                flags: u8::from(event.announcement_pts_origin.is_some())
+                    | (u8::from(event.has_position) << 1),
+                x: if event.has_position { pos.x } else { 0.0 },
+                y: if event.has_position { pos.y } else { 0.0 },
+                z: if event.has_position { pos.z } else { 0.0 },
+            };
+            // SAFETY: record count is within checked capacity.
+            unsafe { ptr::write_unaligned(self.records.add(i), record) };
+            written += 1;
+        }
+        assert_eq!(written, status.pending_positions);
+        openjoc_status::OPENJOC_STATUS_OK
+    }
+}
+
+/// Copy a complete pending batch. A short/null buffer reports OUTPUT_PENDING
+/// and writes only batch metadata; a successful copy acknowledges all records.
+/// No borrowed result memory crosses either ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn openjoc_decoder_read_object_positions_v1(
+    decoder: *mut openjoc_decoder,
+    batch: *mut openjoc_object_positions_batch_v1,
+    batch_size: usize,
+    records: *mut openjoc_object_position_v1,
+    record_size: usize,
+    record_capacity: usize,
+) -> openjoc_status {
+    let Some(output) =
+        PositionOutput::checked(batch, batch_size, records, record_size, record_capacity)
+    else {
+        return openjoc_status::OPENJOC_STATUS_INVALID_ARGUMENT;
+    };
+    if decoder.is_null() {
+        return openjoc_status::OPENJOC_STATUS_INVALID_ARGUMENT;
+    }
+    // SAFETY: valid caller-owned handle and serialized operation.
+    let decoder = unsafe { &mut *decoder };
+    if decoder.poisoned {
+        return decoder_requires_reset(decoder);
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: exact sizes checked; output allocation is the caller's responsibility.
+        let result = unsafe {
+            output.write(
+                decoder.session.object_position_status(),
+                decoder.session.object_position_events(),
+            )
+        };
+        if result == openjoc_status::OPENJOC_STATUS_OK {
+            decoder.session.clear_object_position_events();
+        }
+        result
+    })) {
+        Ok(value) => value,
+        Err(_) => panic_status(decoder),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn openjoc_stream_decoder_read_object_positions_v1(
+    decoder: *mut openjoc_stream_decoder,
+    batch: *mut openjoc_object_positions_batch_v1,
+    batch_size: usize,
+    records: *mut openjoc_object_position_v1,
+    record_size: usize,
+    record_capacity: usize,
+) -> openjoc_status {
+    let Some(output) =
+        PositionOutput::checked(batch, batch_size, records, record_size, record_capacity)
+    else {
+        return openjoc_status::OPENJOC_STATUS_INVALID_ARGUMENT;
+    };
+    if decoder.is_null() {
+        return openjoc_status::OPENJOC_STATUS_INVALID_ARGUMENT;
+    }
+    // SAFETY: valid caller-owned handle and serialized operation.
+    let decoder = unsafe { &mut *decoder };
+    match catch_unwind(AssertUnwindSafe(|| {
+        let status = decoder.decoder.object_position_status()?;
+        // SAFETY: exact sizes checked; output allocation is the caller's responsibility.
+        let result = unsafe { output.write(status, decoder.decoder.object_position_events()) };
+        if result == openjoc_status::OPENJOC_STATUS_OK {
+            decoder.decoder.clear_object_position_events();
+        }
+        Ok::<_, BridgeError>(result)
+    })) {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => set_stream_error(decoder, error),
+        Err(_) => stream_panic_status(decoder),
+    }
 }
 
 /// Sends one borrowed complete access unit. The data is never retained.

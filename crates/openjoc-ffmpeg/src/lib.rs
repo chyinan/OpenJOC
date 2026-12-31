@@ -15,8 +15,8 @@
 use openjoc_api::{
     AppliedBinauralUpdate, BinauralUpdateAcceptance, BinauralUpdateApplyFailure,
     FINAL_LINKED_GAIN_LATENCY_SAMPLES, ListenerOrientationPreparer, OpenJocConfig, OpenJocError,
-    OpenJocPacket, OpenJocPcmFrame, OpenJocSession, PreparedBinauralUpdate, QMF_LATENCY_SAMPLES,
-    RenderError, RenderMode,
+    OpenJocObjectPositionEvent, OpenJocObjectPositionStatus, OpenJocPacket, OpenJocPcmFrame,
+    OpenJocSession, PreparedBinauralUpdate, QMF_LATENCY_SAMPLES, RenderError, RenderMode,
 };
 pub use openjoc_container::cmaf::{
     CmafJocTrack, CmafTrackMetadata, Ec3SpecificBox, Ec3SubstreamConfig, parse_ec3_specific_box,
@@ -476,6 +476,11 @@ enum PumpResult {
     Eof,
 }
 
+struct PositionObservation {
+    enabled: bool,
+    stream_epoch: u64,
+}
+
 /// Reusable, instance-owned external decoder-like wrapper.
 pub struct FfmpegDecoder {
     config: OpenJocConfig,
@@ -490,6 +495,7 @@ pub struct FfmpegDecoder {
     last_accepted_orientation_sequence: u64,
     pending_orientation_update: Option<PreparedBinauralUpdate>,
     session: Option<OpenJocSession>,
+    position_observation: PositionObservation,
     staging: Vec<u8>,
     boundaries: VecDeque<Boundary>,
     output: VecDeque<FfmpegFrame>,
@@ -611,6 +617,10 @@ impl FfmpegDecoder {
             last_accepted_orientation_sequence: 0,
             pending_orientation_update: None,
             session,
+            position_observation: PositionObservation {
+                enabled: false,
+                stream_epoch: 1,
+            },
             staging: Vec::new(),
             boundaries: VecDeque::new(),
             output: VecDeque::new(),
@@ -794,6 +804,48 @@ impl FfmpegDecoder {
     /// Removes all retained traces, in access-unit order.
     pub fn take_traces(&mut self) -> Vec<AccessUnitTrace> {
         self.traces.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Opt-in position capture; survives lazy session creation and stream resets.
+    pub fn enable_object_positions(&mut self) -> Result<(), BridgeError> {
+        self.guard(|decoder| {
+            decoder.position_observation.enabled = true;
+            if let Some(session) = decoder.session.as_mut() {
+                session.enable_object_positions();
+            }
+            Ok(())
+        })
+    }
+
+    /// Position observations are from the decoded source, not the playout clock.
+    /// The bridge owns an epoch independent of its lazy underlying session.
+    pub fn object_position_status(&self) -> Result<OpenJocObjectPositionStatus, BridgeError> {
+        if self.poisoned {
+            return Err(BridgeError::new(
+                BridgeErrorKind::ResetRequired,
+                "position observer requires reset",
+            ));
+        }
+        let mut status = self
+            .session
+            .as_ref()
+            .map(OpenJocSession::object_position_status)
+            .unwrap_or_default();
+        status.stream_epoch = self.position_observation.stream_epoch;
+        status.enabled = self.position_observation.enabled;
+        Ok(status)
+    }
+
+    pub fn object_position_events(&self) -> impl Iterator<Item = OpenJocObjectPositionEvent> + '_ {
+        self.session
+            .iter()
+            .flat_map(OpenJocSession::object_position_events)
+    }
+
+    pub fn clear_object_position_events(&mut self) {
+        if let Some(session) = self.session.as_mut() {
+            session.clear_object_position_events();
+        }
     }
 
     #[must_use]
@@ -1150,6 +1202,9 @@ impl FfmpegDecoder {
                             }
                         }
                     }
+                    if self.position_observation.enabled {
+                        session.enable_object_positions();
+                    }
                     self.session = Some(session);
                 }
                 let session = self.session.as_mut().expect("session was initialized");
@@ -1438,6 +1493,8 @@ impl FfmpegDecoder {
     }
 
     fn reset_inner(&mut self) {
+        self.position_observation.stream_epoch =
+            self.position_observation.stream_epoch.saturating_add(1);
         let mut orientation_reset_failed = false;
         if self.orientation_pull_samples.is_some() {
             if let Some(session) = self.session.as_mut() {

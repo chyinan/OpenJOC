@@ -55,7 +55,7 @@ struct ShortOrientationPose {
 
 #[test]
 fn version_and_struct_initialization_are_stable() {
-    assert_eq!(openjoc_get_abi_version(), 0x0001_0007);
+    assert_eq!(openjoc_get_abi_version(), 0x0001_0008);
     let current_size = {
         let mut config = std::mem::MaybeUninit::uninit();
         assert_eq!(

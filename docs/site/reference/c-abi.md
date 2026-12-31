@@ -14,7 +14,7 @@ For a Python interface that bundles the native stream decoder, see the [Python A
 
 ## ABI policy
 
-The ABI is `1.7-experimental`, independent of the OpenJOC package version.
+The ABI is `1.8-experimental`, independent of the OpenJOC package version.
 Major changes may break layout or ownership rules and require an ABI-major
 increment. Minor additions must append fields or functions and preserve the
 meaning of existing fields. Configuration, PCM-frame, and output-info structs
@@ -50,12 +50,13 @@ See the [custom-layout transport boundary](rust-api.md#custom-layout-transport-b
 
 `openjoc_decoder_config_init()` initializes only the ABI 1.3 prefix; callers
 must provide sufficient writable storage for that prefix. It never writes
-fields appended in ABIs 1.4 or 1.6, so an ABI 1.3
+fields appended in ABIs 1.4, 1.6 or 1.7, so an ABI 1.3
 caller may link it against a newer library without a struct over-write. ABI
 1.4 callers use `openjoc_decoder_config_init_v1_4()` for the custom-layout
 field. ABI 1.6 callers use `openjoc_decoder_config_init_v1_6()` for the v1.6
-prefix and explicit HRTF selection. ABI 1.7 callers use
-`openjoc_decoder_config_init_v1_7()`. The v1.7 orientation field follows a
+prefix and explicit HRTF selection. ABI 1.7 and 1.8 callers use
+`openjoc_decoder_config_init_v1_7()`; 1.8 does not extend the decoder
+configuration structure. The v1.7 orientation field follows a
 reserved v1.6 alignment word, so legacy trailing padding cannot accidentally
 enable orientation mode; the v1.6 initializer writes exactly the v1.6 prefix.
 
@@ -139,6 +140,70 @@ layout. Its directions are read from the shared scene topology (including
 FL/FR at ±52.5°); LFE1/LFE2 are excluded from HRIR preparation. Built-in
 D1/D2 identity-pose HRIRs and PCM match the static path. Tested pose coverage
 does not guarantee arbitrary poses or device latency.
+
+
+## Opt-in source position events
+
+ABI 1.8 adds independent V1 event and batch structures and four functions,
+without changing the v1.7 configuration, PCM, output-info or live inspection
+layouts. Callers can use the version query to detect support. Capture is off by
+default. Enable it using `openjoc_decoder_enable_object_positions` or
+`openjoc_stream_decoder_enable_object_positions`; no new configuration
+initializer or audio output mode is required. Enable before the first input for
+full source coverage. The native stream bridge applies this setting when its
+lazy JOC session is created and retains it through reset.
+
+Call the matching `*_read_object_positions_v1` on the same serialized decoder
+thread after processing input or receiving output. It takes caller-owned,
+nonoverlapping V1 batch and row storage, their exact `sizeof` values, and a row
+capacity. A null or short row buffer with pending records returns
+`OPENJOC_STATUS_OUTPUT_PENDING` and writes only batch information, including
+the required `pending_count`. It does not acknowledge or modify any rows.
+Retry with sufficient storage. A successful copy returns `OK` and acknowledges
+all copied records; `pending_count` in that returned batch is the number copied.
+An empty batch succeeds. Incorrect V1 structure sizes are rejected without
+writing either buffer. A decoder-owned pointer is never returned.
+
+The bounded pending queue holds at most 65,536 position records. The batch
+reports cumulative `dropped_count` and `unresolved_aus` within
+`stream_epoch`. Reset, flush or accepted discontinuity clears queued records
+and starts a new epoch; a late enable cannot reconstruct earlier observations,
+and `coverage_start_sample` is valid only when its flag is set. In-band
+reconstruction resets or topology changes advance `topology_epoch`.
+Treat any gap or change as a scene invalidation/recovery signal, not a complete
+lossless log of empty topology transitions.
+
+Each event's `object_index` is an OAMD content-prefix slot (not an authored ADM
+ID or JOC reconstruction row); `source_object_count` includes non-dynamic
+slots. Bed, ISF and LFE are excluded from position events. Coordinates use the
+resolved room cube: X 0 left to 1 right, Y 0 front to 1 back, Z 0 ear level to 1
+ceiling (negative below); an infinity position uses its boundary intersection.
+Screen coordinates require explicit geometry; ABI 1.8 does not add a screen
+configuration field and the existing C decoder default remains unconfigured.
+No substitute geometry is invented. Use
+`OPENJOC_OBJECT_POSITION_HAS_POSITION` to distinguish an actual position
+from an inactive placeholder. `active` reflects metadata activity and
+non-muted gain, not measured audio. A muted but positioned object can retain a
+valid position.
+
+`announcement_sample` is the start of the AU that announced the update;
+`start_sample` is its effective source sample, and `ramp_samples` is the
+metadata transition duration. These can cross AU boundaries. They are relative
+to the stream segment, not a device/audio-renderer clock. The record's
+`OPENJOC_OBJECT_POSITION_HAS_ANNOUNCEMENT_PTS` flag guards its PTS origin as
+known at announcement; an earlier unknown value stays unknown when a later
+packet anchors the direct decoder. The batch separately reports the current
+origin and sample rate with validity flags. The stream decoder keeps its
+existing stricter timestamp policy, including rejection of introducing a
+timestamp into an untimed segment.
+
+The observer records decoded announcements, potentially ahead of successful
+rendering or returned PCM. A host must use its own actual PCM timing,
+algorithmic and device latency, queue, and presentation clock; after an audio
+failure, follow the existing error/reset contract and do not treat the queued
+events as rendered. This is not a measured object audio level, interpolated
+audible scene, network protocol, or automatic player UI. The ordinary C
+decoder, existing Rust observer, CLI, and PCM contract are unchanged.
 
 ## Ownership and calls
 

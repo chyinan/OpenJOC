@@ -1994,3 +1994,59 @@ fn invalid_and_pending_lifecycle_is_structured() {
         .expect_err("drained session rejects input");
     assert_eq!(error, OpenJocError::AlreadyDrained);
 }
+
+#[test]
+fn announced_position_queue_reports_the_bound_and_sticky_drops() {
+    let fixture = include_bytes!("../tests/fixtures/positions-v1.ec3");
+    let mut session = OpenJocSession::new(OpenJocConfig {
+        speaker_layout: "7.1.4".to_owned(),
+        ..OpenJocConfig::default()
+    })
+    .unwrap();
+    session.enable_object_positions();
+    // Use a real decoded position and its span, then prefill the private queue
+    // to exercise its actual capacity without decoding 65,536 updates in CI.
+    session
+        .push_packet(OpenJocPacket {
+            data: &fixture[..4096],
+            pts_samples: None,
+            discontinuity: false,
+            preroll: false,
+        })
+        .unwrap();
+    while session.receive_frame().is_some() {}
+    assert_eq!(session.object_positions.len(), 2);
+    let position = session.object_positions[1];
+    session
+        .object_positions
+        .resize(MAX_PENDING_OBJECT_POSITIONS, position);
+    session
+        .object_position_presence
+        .resize(MAX_PENDING_OBJECT_POSITIONS, true);
+    for bytes in fixture[4096..].chunks_exact(4096) {
+        session
+            .push_packet(OpenJocPacket {
+                data: bytes,
+                pts_samples: None,
+                discontinuity: false,
+                preroll: false,
+            })
+            .unwrap();
+        while session.receive_frame().is_some() {}
+    }
+    let full = session.object_position_status();
+    assert_eq!(full.pending_positions, MAX_PENDING_OBJECT_POSITIONS);
+    assert_eq!(full.dropped_positions, 1);
+    assert_eq!(
+        session.object_position_events().count(),
+        MAX_PENDING_OBJECT_POSITIONS
+    );
+    session.clear_object_position_events();
+    assert_eq!(session.object_position_status().pending_positions, 0);
+    assert_eq!(session.object_position_status().dropped_positions, 1);
+    session.try_reset().unwrap();
+    let reset = session.object_position_status();
+    assert_eq!(reset.stream_epoch, full.stream_epoch + 1);
+    assert_eq!(reset.dropped_positions, 0);
+    assert!(reset.enabled);
+}

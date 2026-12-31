@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define OPENJOC_ABI_VERSION_MAJOR 1u
-#define OPENJOC_ABI_VERSION_MINOR 7u
+#define OPENJOC_ABI_VERSION_MINOR 8u
 #define OPENJOC_NO_PTS INT64_MIN
 #define OPENJOC_NO_ORIENTATION_SEQUENCE UINT64_MAX
 
@@ -266,6 +266,79 @@ openjoc_status openjoc_pcm_frame_init(openjoc_pcm_frame *output);
 openjoc_status openjoc_output_info_init(openjoc_output_info *output);
 openjoc_status openjoc_decoder_get_output_info(openjoc_decoder *decoder, openjoc_output_info *output);
 const char *openjoc_decoder_get_channel_label(const openjoc_decoder *decoder, size_t index);
+
+/* ABI 1.8: opt-in announced dynamic OAMD position events. This is source
+ * metadata, not the audible/playout scene. XYZ is the resolved room cube:
+ * x 0=left..1=right, y 0=front..1=back, z 0=ear height..1=ceiling
+ * (negative below). Infinity is its boundary intersection; resolved screen
+ * positions use explicit reference geometry. Bed, ISF and LFE are not position
+ * records. object_index is an OAMD slot, not an ADM identity or JOC row.
+ * source_object_count is the total prefix count (including non-dynamic slots).
+ * start_sample and announcement_sample are segment-relative source samples,
+ * independent of returned PCM timing. The ramp is a metadata target transition;
+ * it is not a guarantee of renderer gain interpolation or object audibility.
+ * active is false for inactive or minus-infinity gain (metadata state, not measured audio).
+ * A position is valid only when OPENJOC_OBJECT_POSITION_HAS_POSITION is set;
+ * inactive entries do not present the parser's numeric default as a location.
+ * Unknown PTS is represented by a record flag; earlier announcements
+ * retain absence if an origin is learned from a later packet.
+ *
+ * Each read copies and acknowledges the entire pending batch, or writes just
+ * batch metadata and returns OUTPUT_PENDING when capacity is short or records
+ * is NULL with events pending. On success an empty batch is valid. Wrong V1
+ * record_size or batch_size returns INVALID_ARGUMENT without writing. Both
+ * buffers must be nonoverlapping caller-owned storage, and all operations on
+ * the handle must be serialized. The latest topology epoch/start and coverage
+ * indicate gaps; dropped_count/unresolved_aus are cumulative within stream
+ * epoch. Caller must consider incomplete observations invalid for an
+ * authoritative scene. Enabling midstream cannot restore earlier metadata.
+ * Reset/flush/discontinuity discard records and advance the stream epoch.
+ * A decoded announcement may precede successful rendering; after failed audio
+ * processing do not pretend it is audible and follow existing reset policy.
+ */
+#define OPENJOC_OBJECT_POSITION_HAS_ANNOUNCEMENT_PTS 1u
+#define OPENJOC_OBJECT_POSITION_HAS_POSITION 2u
+typedef struct openjoc_object_position_v1 {
+    uint64_t start_sample;
+    uint64_t announcement_sample;
+    uint64_t topology_epoch;
+    int64_t announcement_pts_origin;
+    uint16_t object_index;
+    uint16_t ramp_samples;
+    uint16_t source_object_count;
+    uint8_t active;
+    uint8_t flags;
+    double x;
+    double y;
+    double z;
+} openjoc_object_position_v1;
+
+typedef struct openjoc_object_positions_batch_v1 {
+    uint64_t stream_epoch;
+    uint64_t topology_epoch;
+    uint64_t topology_start_sample;
+    uint64_t coverage_start_sample;
+    uint64_t pending_count;
+    uint64_t dropped_count;
+    uint64_t unresolved_aus;
+    int64_t pts_origin;
+    uint32_t sample_rate;
+    uint16_t source_object_count;
+    uint8_t enabled;
+    uint8_t has_pts_origin;
+    uint8_t has_sample_rate;
+    uint8_t has_source_object_count;
+    uint8_t has_coverage_start_sample;
+    uint8_t reserved[5];
+} openjoc_object_positions_batch_v1;
+openjoc_status openjoc_decoder_enable_object_positions(openjoc_decoder *decoder);
+openjoc_status openjoc_stream_decoder_enable_object_positions(openjoc_stream_decoder *decoder);
+openjoc_status openjoc_decoder_read_object_positions_v1(openjoc_decoder *decoder,
+    openjoc_object_positions_batch_v1 *batch, size_t batch_size,
+    openjoc_object_position_v1 *records, size_t record_size, size_t record_capacity);
+openjoc_status openjoc_stream_decoder_read_object_positions_v1(openjoc_stream_decoder *decoder,
+    openjoc_object_positions_batch_v1 *batch, size_t batch_size,
+    openjoc_object_position_v1 *records, size_t record_size, size_t record_capacity);
 
 /* Experimental orientation pull API. Create a decoder with nonzero
  * listener_orientation_pull_samples, obtain its immutable preparer before

@@ -10,7 +10,7 @@ or FFmpeg release announcement. The product wording is deliberately
 The closed playback stack is:
 
 ```text
-OpenJOC renderer and C ABI 1.7
+OpenJOC renderer and C ABI 1.8
         ↓
 patched FFmpeg 9.0.3 native libavcodec wrapper (libopenjoc)
         ↓
@@ -29,7 +29,7 @@ The canonical contract is
 It pins FFmpeg `n9.0.3` at
 `76c070aa057b590b75343e848f8b98b03c496572`, mpv `v0.41.0` at
 `41f6a645068483470267271e1d09966ca3b9f413`, both OpenJOC patch hashes, the
-packaged OpenJOC C ABI 1.7, the FFmpeg bridge's minimum C ABI 1.6, archive
+packaged OpenJOC C ABI 1.8, the FFmpeg bridge's minimum C ABI 1.6, archive
 names, profiles, loader policy, and external-runtime policy.
 The standalone package containing `openjoc-ffmpeg` and `openjoc-ffprobe`
 reuses this patched build and records the same revision and patch hash. The
