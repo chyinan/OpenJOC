@@ -32,6 +32,10 @@ struct Metadata<'a> {
     up_type: Option<&'a str>,
     up_units: Option<&'a str>,
     delay_units: Option<&'a str>,
+    ir_values: [f64; 8],
+    reverse_receivers: bool,
+    check_ir_checksum: bool,
+    spherical_sources: [f64; 6],
 }
 
 impl Default for Metadata<'_> {
@@ -45,6 +49,10 @@ impl Default for Metadata<'_> {
             up_type: Some("cartesian"),
             up_units: Some("metre"),
             delay_units: Some("samples"),
+            ir_values: [1., 2., 3., 4., 5., 6., 7., 8.],
+            reverse_receivers: false,
+            check_ir_checksum: false,
+            spherical_sources: [0., 0., 1., 90., 0., 1.],
         }
     }
 }
@@ -68,14 +76,17 @@ fn fixture_with_metadata(
     }
     let ir = file.create_dataset("Data.IR");
     if use_f32 {
-        ir.with_f32_data(&[1., 2., 3., 4., 5., 6., 7., 8.]);
+        ir.with_f32_data(&metadata.ir_values.map(|v| v as f32));
     } else {
-        ir.with_f64_data(&[1., 2., 3., 4., 5., 6., 7., 8.]);
+        ir.with_f64_data(&metadata.ir_values);
     }
     ir.with_shape(&[2, 2, 2])
         .with_chunks(chunks)
         .with_shuffle()
         .with_deflate(6);
+    if metadata.check_ir_checksum {
+        ir.with_fletcher32();
+    }
     let rate = file.create_dataset("Data.SamplingRate");
     if use_f32 {
         rate.with_f32_data(&[48000.]);
@@ -112,7 +123,11 @@ fn fixture_with_metadata(
         ),
         (
             "ReceiverPosition",
-            vec![0., 0.09, 0., 0., -0.09, 0.],
+            if metadata.reverse_receivers {
+                vec![0., -0.09, 0., 0., 0.09, 0.]
+            } else {
+                vec![0., 0.09, 0., 0., -0.09, 0.]
+            },
             receiver_shape.to_vec(),
             "cartesian",
             "metre",
@@ -121,7 +136,7 @@ fn fixture_with_metadata(
             "SourcePosition",
             metadata
                 .source
-                .map_or([0., 0., 1., 90., 0., 1.], |s| s.0)
+                .map_or(metadata.spherical_sources, |s| s.0)
                 .to_vec(),
             vec![2, 3],
             if metadata.source.is_some() {
@@ -413,4 +428,123 @@ fn listener_pose_does_not_rotate_or_translate_local_receiver_ears() {
             assert!((actual - expected).abs() < 1e-12);
         }
     }
+}
+
+#[test]
+fn compressed_hdf5_preserves_both_ear_bits_and_delays_in_reversed_receiver_order() {
+    for f32_input in [false, true] {
+        let tiny = if f32_input {
+            f64::from(f32::from_bits(1))
+        } else {
+            f64::from_bits(1)
+        };
+        let metadata = Metadata {
+            ir_values: [1., -0., tiny, -2., 3., -0., -tiny, 4.],
+            reverse_receivers: true,
+            ..Metadata::default()
+        };
+        for chunks in [[1, 1, 1], [2, 2, 1], [40_000, 1, 2]] {
+            let bytes = fixture_with_metadata(&[2, 3, 1], &[1, 2], &chunks, f32_input, &metadata);
+            let loaded = parse_simple_free_field_hrir(&bytes, SofaLoadLimits::default()).unwrap();
+            for (i, (left, right)) in [
+                ([0., tiny, -2.], [1., -0., 0.]),
+                ([0., -tiny, 4.], [3., -0., 0.]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let pair = loaded.bank.entries()[i].pair();
+                assert_eq!(
+                    pair.left_taps()
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
+                    left.map(f64::to_bits)
+                );
+                assert_eq!(
+                    pair.right_taps()
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
+                    right.map(f64::to_bits)
+                );
+                assert_eq!(pair.delay_samples(openjoc_render::HrirEar::Left), 1);
+                assert_eq!(pair.delay_samples(openjoc_render::HrirEar::Right), 0);
+            }
+        }
+    }
+}
+
+// Corrupt the payload, not its metadata. A whole-dataset preload would expose
+// the late chunk failure before admitting/validating the first measurement.
+fn corrupt_later_ir_chunk(data: &mut [u8]) {
+    let hdf = hdf5_pure::File::from_bytes(data.to_vec()).unwrap();
+    let chunk = hdf
+        .dataset("Data.IR")
+        .unwrap()
+        .chunks()
+        .unwrap()
+        .into_iter()
+        .find(|chunk| chunk.offset == [1, 0, 0])
+        .unwrap();
+    let end = usize::try_from(chunk.address + chunk.storage_size).unwrap();
+    data[end - 1] ^= 1;
+}
+
+#[test]
+fn malformed_late_chunk_does_not_preempt_ear_or_expanded_budget_validation() {
+    let metadata = Metadata {
+        check_ir_checksum: true,
+        ..Metadata::default()
+    };
+    let mut bytes = fixture_with_metadata(&[2, 3, 1], &[1, 2], &[1, 2, 2], false, &metadata);
+    corrupt_later_ir_chunk(&mut bytes);
+    assert!(matches!(
+        parse_simple_free_field_hrir(&bytes, SofaLoadLimits::default()),
+        Err(SofaError::InvalidContainer("HDF5 variable data"))
+    ));
+    assert!(matches!(
+        parse_simple_free_field_hrir(
+            &bytes,
+            SofaLoadLimits {
+                max_total_coefficients: 11,
+                ..SofaLoadLimits::default()
+            }
+        ),
+        Err(SofaError::ResourceLimitExceeded(
+            "expanded FIR coefficients"
+        ))
+    ));
+    let metadata = Metadata {
+        check_ir_checksum: true,
+        ir_values: [f64::NAN, 2., 3., 4., 5., 6., 7., 8.],
+        ..Metadata::default()
+    };
+    let mut bytes = fixture_with_metadata(&[2, 3, 1], &[1, 2], &[1, 2, 2], false, &metadata);
+    corrupt_later_ir_chunk(&mut bytes);
+    assert!(matches!(
+        parse_simple_free_field_hrir(&bytes, SofaLoadLimits::default()),
+        Err(SofaError::InvalidImpulseResponse(_))
+    ));
+}
+
+#[test]
+fn discarded_seam_measurement_still_requires_valid_both_ear_taps() {
+    let metadata = Metadata {
+        spherical_sources: [-180., 0., 1., 180., 0., 1.],
+        ..Metadata::default()
+    };
+    let bytes = fixture_with_metadata(&[2, 3, 1], &[1, 2], &[2, 1, 2], false, &metadata);
+    let bank = parse_simple_free_field_hrir(&bytes, SofaLoadLimits::default()).unwrap();
+    assert_eq!(bank.bank.entries().len(), 1);
+    assert_eq!(bank.bank.entries()[0].id().get(), 1);
+    let metadata = Metadata {
+        ir_values: [1., 2., f64::NAN, 4., 5., 6., 7., 8.],
+        ..metadata
+    };
+    let bytes = fixture_with_metadata(&[2, 3, 1], &[1, 2], &[2, 1, 2], false, &metadata);
+    assert!(matches!(
+        parse_simple_free_field_hrir(&bytes, SofaLoadLimits::default()),
+        Err(SofaError::InvalidImpulseResponse(_))
+    ));
 }
