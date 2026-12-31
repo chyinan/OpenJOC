@@ -1,8 +1,9 @@
-//! Shared scalar and adjacent-output SIMD for direct binaural FIR.
+//! Shared scalar and adjacent-output kernels for direct binaural FIR.
 //!
 //! Each lane is a separate output sample, initialized with the preceding
 //! sources' accumulated output. Tap order and gain/multiply/add rounding stay
-//! identical to the scalar loop. The history prefix may use AVX; the remainder stays scalar.
+//! identical to the scalar loop. The history prefix may use AVX; incomplete
+//! groups stay scalar.
 
 use crate::{BinauralRegisteredSource, OutputChannel};
 
@@ -122,8 +123,8 @@ pub(crate) fn accumulate_sample(
     }
 }
 
-/// Advances over complete SIMD groups, or leaves `offset` unchanged when this
-/// machine has no supported accelerator. Errors retain sample-then-ear order.
+/// Advances over complete four-output groups, or leaves `offset` unchanged
+/// when no group accelerator is available. Errors retain sample-then-ear order.
 pub(crate) fn accumulate_interior(
     source: &impl FirKernel,
     samples: &[f64],
@@ -131,9 +132,9 @@ pub(crate) fn accumulate_interior(
     right: &mut [f64],
     offset: usize,
 ) -> Result<usize, (OutputChannel, usize)> {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
     if samples.len() - offset >= 4 {
-        return accumulate_aarch64_unrolled(source, samples, left, right, offset);
+        return accumulate_adjacent_four(source, samples, left, right, offset);
     }
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if samples.len() - offset >= 4 && std::is_x86_feature_detected!("avx") {
@@ -148,14 +149,14 @@ pub(crate) fn accumulate_interior(
 }
 
 // Keep the four output samples independent while exposing enough instruction
-// level parallelism for AArch64 without changing the arithmetic graph. Each
-// lane starts from its existing accumulator and visits every tap in ascending
-// order; gain multiplication, tap multiplication, and addition remain
-// separate operations. This is deliberately safe Rust; non-AArch64 targets
-// retain the existing scalar fallback.
-#[cfg(target_arch = "aarch64")]
+// level parallelism for AArch64 and WebAssembly without changing the arithmetic
+// graph. Each lane starts from its existing accumulator and visits every tap in
+// ascending order; gain multiplication, tap multiplication, and addition remain
+// separate operations. This is deliberately safe Rust and does not require
+// WebAssembly SIMD support.
+#[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
 #[inline(never)]
-fn accumulate_aarch64_unrolled(
+fn accumulate_adjacent_four(
     source: &impl FirKernel,
     samples: &[f64],
     left: &mut [f64],
