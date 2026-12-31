@@ -99,6 +99,7 @@ The [decoded Objects vs authored Objects](docs/site/concepts/decoded-vs-authored
 ## API and integrations
 
 - [Rust API](docs/site/reference/rust-api.md) — serial `OpenJocSession` lifecycle and owned interleaved `f32` output.
+- [Python binding](bindings/python/README.md) — raw EC3 file or incremental byte chunks to NumPy PCM; build and publication details.
 - [C ABI](docs/site/reference/c-abi.md) — opaque handles, bounded stream decoding, custom geometry, and panic containment.
 - [Integration overview](docs/site/project/integrations.md) — current FFmpeg, GStreamer, mpv, player-bundle, and Windows contracts.
 

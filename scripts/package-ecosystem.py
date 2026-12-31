@@ -312,7 +312,7 @@ def package_sdk(args: argparse.Namespace) -> None:
             ):
                 destination = stage / ("lib" if path.suffix.lower() != ".dll" else "bin") / path.name
                 copy_file(path, destination)
-                if platform == "macos-arm64" and path.suffix.lower() == ".dylib" and shutil.which("install_name_tool"):
+                if platform in ("macos-arm64", "macos-x86_64") and path.suffix.lower() == ".dylib" and shutil.which("install_name_tool"):
                     subprocess.run(["install_name_tool", "-id", f"@rpath/{path.name}", str(destination)], check=True)
         runtime_closure: dict[str, object] = {"missing": 0, "non_system_dlls": []}
         if platform == "windows-x64":
@@ -499,7 +499,7 @@ def main() -> int:
     subparsers = parser.add_subparsers(dest="kind", required=True)
 
     sdk = subparsers.add_parser("sdk")
-    sdk.add_argument("--platform", choices=("macos-arm64", "linux-x86_64", "windows-x64"), required=True)
+    sdk.add_argument("--platform", choices=("macos-arm64", "macos-x86_64", "linux-x86_64", "windows-x64"), required=True)
     sdk.add_argument("--target-dir", required=True)
     sdk.add_argument("--windows-runtime-dir", action="append", default=[])
     sdk.add_argument("--output", required=True, type=pathlib.Path)

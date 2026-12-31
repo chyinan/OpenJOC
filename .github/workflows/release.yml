@@ -604,3 +604,44 @@ jobs:
           set -euo pipefail
           read -r -a packages <<< "$PACKAGE_ARGS"
           cargo publish --locked --registry crates-io "${packages[@]}"
+
+  python-wheels:
+    needs: validate-tag
+    uses: ./.github/workflows/python-wheels.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+    permissions:
+      contents: read
+
+  publish-pypi:
+    name: Publish verified Python wheels to PyPI
+    needs: [publish-release, python-wheels]
+    if: >-
+      github.repository == 'chyinan/OpenJOC' && vars.PUBLISH_PYPI == 'true' &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-python-wheels
+          path: dist
+      - name: Recheck the public stable release and master ancestry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ref_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          test "$ref_commit" = "$GITHUB_SHA"
+          case "$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_REF_NAME...master" --jq .status)" in
+            ahead|identical) ;;
+            *) echo 'Release tag must be on master.' >&2; exit 1 ;;
+          esac
+          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease --jq '.isDraft == false and .isPrerelease == false')" = true
+      - name: Publish with short-lived PyPI credentials
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
