@@ -123,7 +123,7 @@ pub(crate) fn accumulate_sample(
     }
 }
 
-/// Advances over complete four-output groups, or leaves `offset` unchanged
+/// Advances over complete adjacent-output groups, or leaves `offset` unchanged
 /// when no group accelerator is available. Errors retain sample-then-ear order.
 pub(crate) fn accumulate_interior(
     source: &impl FirKernel,
@@ -132,6 +132,12 @@ pub(crate) fn accumulate_interior(
     right: &mut [f64],
     offset: usize,
 ) -> Result<usize, (OutputChannel, usize)> {
+    #[cfg(target_arch = "aarch64")]
+    let offset = if samples.len() - offset >= 8 {
+        accumulate_eight(source, samples, left, right, offset)?
+    } else {
+        offset
+    };
     #[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
     if samples.len() - offset >= 4 {
         return accumulate_adjacent_four(source, samples, left, right, offset);
@@ -145,6 +151,50 @@ pub(crate) fn accumulate_interior(
     }
     // Other architectures retain the original scalar implementation.
     let _ = (source, samples, left, right);
+    Ok(offset)
+}
+
+// AArch64 can keep four independent f64x2 accumulators per ear in registers.
+// Unroll across time, never across taps: each output keeps the portable
+// kernel's exact multiply/multiply/add sequence (including the source gain).
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn accumulate_eight(
+    source: &impl FirKernel,
+    samples: &[f64],
+    left: &mut [f64],
+    right: &mut [f64],
+    mut offset: usize,
+) -> Result<usize, (OutputChannel, usize)> {
+    let (lt, rt) = (source.left_taps(), source.right_taps());
+    assert!(!lt.is_empty() && lt.len() == rt.len() && offset >= lt.len() - 1);
+    assert_eq!(samples.len(), left.len());
+    assert_eq!(samples.len(), right.len());
+    let gain = source.gain();
+    let (left_blocks, _) = left[offset..].as_chunks_mut::<8>();
+    let (right_blocks, _) = right[offset..].as_chunks_mut::<8>();
+    for (left_block, right_block) in left_blocks.iter_mut().zip(right_blocks) {
+        let (mut l, mut r) = (*left_block, *right_block);
+        for (tap, (&l_tap, &r_tap)) in lt.iter().zip(rt).enumerate() {
+            let input = samples[offset - tap..].first_chunk::<8>().unwrap();
+            for lane in 0..8 {
+                let x = input[lane] * gain;
+                l[lane] += x * l_tap;
+                r[lane] += x * r_tap;
+            }
+        }
+        *left_block = l;
+        *right_block = r;
+        for lane in 0..8 {
+            if !l[lane].is_finite() {
+                return Err((OutputChannel::Left, offset + lane));
+            }
+            if !r[lane].is_finite() {
+                return Err((OutputChannel::Right, offset + lane));
+            }
+        }
+        offset += 8;
+    }
     Ok(offset)
 }
 
