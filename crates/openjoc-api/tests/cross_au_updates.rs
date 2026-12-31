@@ -304,3 +304,67 @@ fn position_observer_keeps_announcement_time_separate_from_effective_sample() {
     push(&mut s, &packet(1, &[]));
     assert_eq!(s.take_object_positions(), vec![]);
 }
+
+#[test]
+fn observed_positions_and_pcm_survive_discarded_alignment_queue() {
+    let frames = [
+        packet(0, &[(0, 0, 0), (60, 62, 1)]),
+        packet(1, &[]),
+        packet(2, &[]),
+    ];
+    let expected = render(&mut session(), &frames);
+    assert!(
+        expected
+            .iter()
+            .flatten()
+            .any(|bits| bits & 0x7fff_ffff != 0)
+    );
+
+    let mut observed = session();
+    observed.enable_object_positions();
+    // Observe both announcements before their aligned PCM is available.
+    let push_observed = |s: &mut OpenJocSession, data: &[u8]| {
+        s.push_packet(OpenJocPacket {
+            data,
+            pts_samples: None,
+            discontinuity: false,
+            preroll: false,
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        push_observed(&mut observed, &frames[0]),
+        OpenJocStatus::NeedMoreInput
+    );
+    assert!(observed.receive_frame().is_none());
+    let announcements = observed.take_object_positions();
+    assert_eq!(announcements.len(), 2);
+    assert_eq!(announcements[0].start_sample, 0);
+    assert_eq!(announcements[1].start_sample, 1920);
+
+    assert_eq!(
+        push_observed(&mut observed, &frames[1]),
+        OpenJocStatus::FrameAvailable
+    );
+    observed.try_flush().unwrap();
+    assert!(observed.receive_frame().is_none());
+    assert_eq!(observed.take_object_positions(), vec![]);
+
+    // Flush discards the delayed frame and its queued future position update,
+    // while keeping observation enabled for the next presentation.
+    assert_eq!(render(&mut observed, &frames), expected);
+    let replay = observed.take_object_positions();
+    assert_eq!(replay, announcements);
+    for (first, repeated) in announcements.iter().zip(&replay) {
+        assert_eq!(
+            [first.x.to_bits(), first.y.to_bits(), first.z.to_bits()],
+            [
+                repeated.x.to_bits(),
+                repeated.y.to_bits(),
+                repeated.z.to_bits()
+            ],
+        );
+    }
+    assert!(observed.is_drained());
+    assert_eq!(observed.take_object_positions(), vec![]);
+}
