@@ -70,7 +70,7 @@ fn render_object_fixture(
     frame: &DecodedPayloadFrame,
     planes: &DecodedJocAccessUnitPcm,
 ) -> Result<Vec<Vec<f64>>, OpenJocError> {
-    let mut blocks = renderer.render_frame_aligned(frame, planes, None)?;
+    let mut blocks = renderer.render_frame_aligned(frame.clone(), planes, None)?;
     let tail = ReconstructionBasis {
         rows: vec![
             vec![0.0; renderer.qmf_latency_samples()];
@@ -376,14 +376,12 @@ fn dependent_lfe_does_not_lend_unbound_positions_to_a_later_object_window() {
     bound.compatibility_pcm.channels[0][127] = 0.375;
     next.decoded.reconstruction_basis.rows[0][128 + latency] = 0.25;
     let mut renderer = stereo_speaker_fixture();
-    let mut blocks = renderer
-        .render_frame_aligned(&first, &planes, None)
-        .unwrap();
-    blocks.extend(renderer.render_frame_aligned(&next, &bound, None).unwrap());
-    blocks.extend(renderer.render_frame_aligned(&last, &planes, None).unwrap());
+    let mut blocks = renderer.render_frame_aligned(first, &planes, None).unwrap();
+    blocks.extend(renderer.render_frame_aligned(next, &bound, None).unwrap());
     let tail = ReconstructionBasis {
         rows: vec![vec![0.0; latency]; last.decoded.reconstruction_basis.rows.len()],
     };
+    blocks.extend(renderer.render_frame_aligned(last, &planes, None).unwrap());
     blocks.extend(renderer.finish_with_reconstruction_tail(&tail).unwrap());
     assert_eq!(blocks.len(), 3);
     let expected = base_stereo_reference(&planes.joc_input_pcm);
@@ -472,7 +470,7 @@ fn default_stereo_keeps_object_positions_across_access_units_and_drains_the_last
             _ => activate_object(&mut next, 0, 1.0, 0.0, 0.0),
         }
         next.decoded.reconstruction_basis.rows[0][sample + latency] = 0.25;
-        blocks.extend(renderer.render_frame_aligned(&next, &planes, None).unwrap());
+        blocks.extend(renderer.render_frame_aligned(next, &planes, None).unwrap());
     }
     let mut tail = ReconstructionBasis {
         rows: vec![vec![0.0; latency]; frame.decoded.reconstruction_basis.rows.len()],
@@ -541,7 +539,7 @@ fn screen_point_pcm_matches_its_room_equivalent_through_sparse_updates() {
                     info.depth_factor = 2.0;
                 }
                 next.decoded.reconstruction_basis.rows[0][256 + latency] = 0.25;
-                blocks.extend(renderer.render_frame_aligned(&next, &planes, None).unwrap());
+                blocks.extend(renderer.render_frame_aligned(next, &planes, None).unwrap());
             }
             blocks.extend(
                 renderer
@@ -577,9 +575,7 @@ fn a_splice_finishes_the_previous_object_and_rechecks_the_new_presentation() {
     let mut renderer = stereo_speaker_fixture();
     let mut first = frame.clone();
     activate_object(&mut first, 0, 1.0, 0.0, 0.0);
-    let blocks = renderer
-        .render_frame_aligned(&first, &planes, None)
-        .unwrap();
+    let blocks = renderer.render_frame_aligned(first, &planes, None).unwrap();
     assert!(blocks.is_empty());
     let latency = renderer.qmf_latency_samples();
     let silence = ReconstructionBasis {
@@ -596,7 +592,7 @@ fn a_splice_finishes_the_previous_object_and_rechecks_the_new_presentation() {
     next.decoded.state_reset = true;
     planes.compatibility_pcm.channels[0][0] = 0.25;
     let mut blocks = renderer
-        .render_frame_aligned(&next, &planes, Some(&splice_tail))
+        .render_frame_aligned(next, &planes, Some(&splice_tail))
         .unwrap();
     blocks.extend(renderer.finish_with_reconstruction_tail(&silence).unwrap());
     assert_eq!(blocks.len(), 2);
@@ -631,17 +627,15 @@ fn custom_speaker_session_reports_rendered_objects_without_changing_configuratio
     assert!(!session.renders_decoded_objects());
     assert_eq!(session.effective_config_fingerprint(), expected);
 
+    let row_count = frame.decoded.reconstruction_basis.rows.len();
     let blocks = session
         .speaker
-        .render_frame_aligned(&frame, &planes, None)
+        .render_frame_aligned(frame, &planes, None)
         .unwrap();
     assert!(blocks.is_empty());
     assert!(!session.renders_decoded_objects());
     let tail = ReconstructionBasis {
-        rows: vec![
-            vec![0.0; session.qmf_latency_samples()];
-            frame.decoded.reconstruction_basis.rows.len()
-        ],
+        rows: vec![vec![0.0; session.qmf_latency_samples()]; row_count],
     };
     let blocks = session
         .speaker
@@ -821,11 +815,7 @@ fn automatic_phase_point_ownership_is_scoped_to_admitted_access_units() {
                 e.timing.blocks[0].start_sample = 128;
             }
         }
-        blocks.extend(
-            renderer
-                .render_frame_aligned(&frame, &planes, None)
-                .unwrap(),
-        );
+        blocks.extend(renderer.render_frame_aligned(frame, &planes, None).unwrap());
     }
     let tail = ReconstructionBasis {
         rows: vec![
