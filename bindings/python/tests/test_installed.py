@@ -66,6 +66,35 @@ class Installed(unittest.TestCase):
                                       dialnorm="default", downmix="auto", validation_profile="auto")
         self.assertEqual(explicit.pcm.tobytes(), openjoc.decode_file(FIXTURE).pcm.tobytes())
 
+    def test_fragmented_feed_flush_preserves_owned_frames(self):
+        data = FIXTURE.read_bytes()
+
+        def snapshot(frames):
+            return [(f.pcm.tobytes(), f.pts_samples, f.sample_rate, f.layout,
+                     f.channel_labels, f.pcm.shape) for f in frames]
+
+        for mode in ("7.1.4", "D1", "drc"):
+            with self.subTest(mode=mode), openjoc.Decoder(**MODES[mode]) as dec:
+                expected = snapshot(dec.feed(data, pts_samples=48000) + dec.finish())
+                self.assertTrue(expected)
+                dec.flush()
+                # Discard undrained reconstruction state and a partial AU while
+                # retaining the already-received, owned Python PCM.
+                owned = dec.feed(data[:3 * 4096 + 71], pts_samples=123)
+                self.assertTrue(owned)
+                self.assertEqual(owned[0].pts_samples, 123)
+                held = snapshot(owned)
+                dec.flush()
+
+                frames = []
+                for offset in range(0, len(data), 287):
+                    frames.extend(dec.feed(data[offset:offset + 287],
+                                           pts_samples=48000 if offset == 0 else None))
+                frames.extend(dec.finish())
+                self.assertEqual(snapshot(frames), expected)
+                self.assertEqual(snapshot(owned), held)
+                self.assertEqual(dec.finish(), [])
+
     def test_classification_and_inspection(self):
         self.assertEqual(openjoc.classify_file(FIXTURE), "confirmed_joc")
         self.assertEqual(openjoc.classify_file(ORDINARY), "confirmed_non_joc")
