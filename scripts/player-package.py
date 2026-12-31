@@ -381,7 +381,24 @@ def collect_linux(
     return records, sorted(external)
 
 
-def objdump_output(path: pathlib.Path, *arguments: str) -> str:
+def resolve_windows_objdump(root: pathlib.Path, requested: pathlib.Path | None) -> str:
+    """Resolve the host PE inspection tool, never an executable from the package."""
+    if requested is None:
+        located = shutil.which("objdump")
+        if located is None:
+            raise SystemExit("package verification: Windows PE audit requires MinGW objdump")
+        requested = pathlib.Path(located).resolve()
+    elif not requested.is_absolute():
+        raise SystemExit("package verification: --windows-objdump must be an absolute host path")
+    resolved = requested.resolve()
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        raise SystemExit(f"package verification: Windows PE audit tool is not executable: {resolved}")
+    if resolved.is_relative_to(root.resolve()):
+        raise SystemExit("package verification: Windows PE audit tool must be outside the package")
+    return str(resolved)
+
+
+def objdump_output(path: pathlib.Path, *arguments: str, objdump: str | None = None) -> str:
     """Run objdump without putting a possibly Unicode PE path in its argv.
 
     MinGW's native argv conversion can lose non-ASCII characters. Keep the
@@ -389,7 +406,8 @@ def objdump_output(path: pathlib.Path, *arguments: str) -> str:
     Unicode working directory instead. If the PE filename itself is not
     ASCII, inspect a temporary byte-identical copy with an ASCII basename.
     """
-    objdump = shutil.which("objdump")
+    if objdump is None:
+        objdump = shutil.which("objdump")
     if objdump is None:
         raise RuntimeError("Windows packaging requires MinGW objdump")
     if path.name.isascii():
@@ -400,8 +418,8 @@ def objdump_output(path: pathlib.Path, *arguments: str) -> str:
         return run([objdump, *arguments, inspection_copy.name], cwd=inspection_copy.parent)
 
 
-def pe_imports(path: pathlib.Path) -> list[str]:
-    output = objdump_output(path, "-p")
+def pe_imports(path: pathlib.Path, *, objdump: str | None = None) -> list[str]:
+    output = objdump_output(path, "-p", objdump=objdump)
     return [match.group(1) for match in re.finditer(r"DLL Name: (.+)", output, re.IGNORECASE)]
 
 
@@ -626,6 +644,8 @@ def verify_windows_dependency_closure(root: pathlib.Path, executable: pathlib.Pa
 def verify_windows_dependency_closure_from_roots(
     root: pathlib.Path,
     roots: list[pathlib.Path],
+    *,
+    objdump: str | None = None,
 ) -> tuple[list[str], list[str]]:
     """Audit every reachable non-system PE import using only root/bin."""
     bundled: set[str] = set()
@@ -639,7 +659,7 @@ def verify_windows_dependency_closure_from_roots(
         seen.add(owner)
         if owner.suffix.lower() == ".dll":
             bundled.add(owner.name)
-        for name in pe_imports(owner):
+        for name in pe_imports(owner, objdump=objdump):
             if windows_system_dependency(name):
                 external.add(name)
                 continue
@@ -1060,6 +1080,8 @@ def bundle(arguments: argparse.Namespace) -> int:
 
 def verify(arguments: argparse.Namespace) -> int:
     root = arguments.root.resolve()
+    if arguments.windows_objdump is not None and arguments.platform != "windows-x64":
+        raise SystemExit("package verification: --windows-objdump is only valid on windows-x64")
     launcher = "bin/openjoc-mpv.cmd" if arguments.platform == "windows-x64" else "bin/openjoc-mpv"
     required = [
         "BUILD_INFO.json", "BUILD_INFO.txt", "DEPENDENCIES.json",
@@ -1115,13 +1137,12 @@ def verify(arguments: argparse.Namespace) -> int:
             raise SystemExit("package verification: executable lacks $ORIGIN RUNPATH")
         verify_linux_dependency_closure(root, executable)
     else:
-        if not shutil.which("objdump"):
-            raise SystemExit("package verification: Windows PE audit requires MinGW objdump")
+        objdump = resolve_windows_objdump(root, arguments.windows_objdump)
         for pe in (executable, console_executable):
-            output = objdump_output(pe, "-f")
+            output = objdump_output(pe, "-f", objdump=objdump)
             if "pei-x86-64" not in output.lower():
                 raise SystemExit(f"package verification: unexpected PE architecture: {output.strip()}")
-        verify_windows_dependency_closure_from_roots(root, [executable, console_executable])
+        verify_windows_dependency_closure_from_roots(root, [executable, console_executable], objdump=objdump)
         print("Windows GUI executable mpv.exe and console wrapper mpv.com: present and PE-audited")
     forbidden = [str(root), str(REPOSITORY), *PRIVATE_MARKERS, "target/debug", "target\\debug"]
     forbidden.extend([str(root).replace("/", "\\"), str(REPOSITORY).replace("/", "\\")])
@@ -1278,7 +1299,7 @@ def verify(arguments: argparse.Namespace) -> int:
             if arguments.platform == "windows-x64":
                 owners = [isolated_executable, *sorted((isolated / "bin").glob("*.dll"))]
                 imported = any(
-                    missing_name.lower() in {name.lower() for name in pe_imports(owner)}
+                    missing_name.lower() in {name.lower() for name in pe_imports(owner, objdump=objdump)}
                     for owner in owners
                 )
                 if imported and (failure.returncode == 0 or not failure.stdout.strip()):
@@ -1315,6 +1336,8 @@ def main() -> int:
     verify_parser.add_argument("--run-smoke", action="store_true")
     verify_parser.add_argument("--missing-dependency-smoke", action="store_true")
     verify_parser.add_argument("--fixture", type=pathlib.Path)
+    verify_parser.add_argument("--windows-objdump", type=pathlib.Path,
+                               help="absolute host objdump path for Windows PE inspection only")
     verify_parser.set_defaults(function=verify)
     arguments = parser.parse_args()
     try:
