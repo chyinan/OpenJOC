@@ -103,6 +103,21 @@ One wrapper is serially accessed by one caller. Separate wrappers contain
 separate AU, decoder, FinalLinkedGain, HRTF, and timing state and may run on
 separate threads. There is no global decoder lock or mutable global HRTF state.
 
+### Explicit static HRTF reuse in Rust
+
+Applications opening independent static binaural packet streams with an
+identical validated HRTF, virtual layout and LFE policy can create a
+caller-owned `openjoc_api::StaticBinauralPreparer`. Pass that handle and the
+same `SofaLoadLimits` to
+`FfmpegDecoder::with_static_binaural_preparer(config, timestamp_policy, preparer, limits)`.
+This avoids repeating static HRIR preparation during latency preflight, positive
+JOC admission and subsequent session rebuilds. PTS policy, AU admission,
+independent decoder/FIR histories and reset semantics remain unchanged. The
+ordinary constructors retain their original behavior. See the [Rust API
+reference](../site/reference/rust-api.md#reuse-prepared-static-binaural-hrtfs)
+for the source-identity and retained-payload budget contract. There is no C ABI
+or native FFmpeg decoder-wrapper extension in this API.
+
 ## Packet and access-unit semantics
 
 libavformat defines a packet as containing one or more encoded frames, so the

@@ -57,6 +57,7 @@ use std::{sync::OnceLock, time::Instant};
 
 pub mod admission;
 mod binaural;
+pub use binaural::StaticBinauralPreparer;
 #[cfg(not(target_arch = "wasm32"))]
 mod decode_timing;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1234,15 +1235,23 @@ fn validate_binaural_sample_rate(sample_rate_hz: u32) -> Result<(), OpenJocError
     Ok(())
 }
 
+fn hrir_pair_payload_bytes(pair: &openjoc_render::HrirPair) -> Option<usize> {
+    pair.tap_count()
+        .checked_mul(2)?
+        .checked_mul(std::mem::size_of::<f64>())
+}
+
 fn prepare_binaural_bank(
     sample_rate_hz: u32,
     layout_name: &str,
+    max_retained_tap_bytes: Option<usize>,
     mut resolve: impl FnMut(CartesianPosition) -> Result<openjoc_sofa::ResolvedHrir, OpenJocError>,
 ) -> Result<(HrirBank, Vec<BinauralMapping>, Option<usize>, u32), OpenJocError> {
     let preset = SpeakerLayoutPreset::for_name(layout_name)
         .map_err(|error| OpenJocError::InvalidConfig(error.to_string()))?;
     let mut entries = Vec::with_capacity(preset.labels.len());
     let mut mappings = Vec::new();
+    let mut retained_bytes = 0usize;
     for (channel_index, label) in preset.labels.iter().enumerate() {
         if preset.layout.channels()[channel_index].lfe {
             continue;
@@ -1251,6 +1260,22 @@ fn prepare_binaural_bank(
             OpenJocError::Unsupported(format!("no binaural direction for {label}"))
         })?;
         let resolved = resolve(direction)?;
+        if let Some(limit) = max_retained_tap_bytes {
+            // Charge the pair before taking ownership. On rejection, drop
+            // this candidate without querying or retaining later pairs.
+            // Source-bank parse/resample limits apply independently; one
+            // lookup and its interpolation scratch may be in flight.
+            retained_bytes = hrir_pair_payload_bytes(&resolved.pair)
+                .and_then(|bytes| retained_bytes.checked_add(bytes))
+                .ok_or_else(|| {
+                    OpenJocError::InvalidConfig("prepared static HRTF tap storage overflow".into())
+                })?;
+            if retained_bytes > limit {
+                return Err(OpenJocError::InvalidConfig(
+                    "prepared static HRTF tap storage exceeds caller budget".into(),
+                ));
+            }
+        }
         let entry_id = HrirEntryId::new(channel_index as u64 + 1);
         entries.push(HrirEntry::new(entry_id, direction, resolved.pair)?);
         mappings.push(BinauralMapping {
@@ -1281,3 +1306,56 @@ mod terminal_error_contract;
 
 #[cfg(test)]
 mod terminal_error_record_tests;
+
+#[cfg(test)]
+mod static_preparation_budget_tests {
+    use super::*;
+    use std::cell::Cell;
+    fn resolved() -> openjoc_sofa::ResolvedHrir {
+        openjoc_sofa::ResolvedHrir {
+            pair: openjoc_render::HrirPair::new(48_000, vec![0.5; 16], vec![0.25; 16]).unwrap(),
+            exact_entry: None,
+            neighbor_count: 3,
+        }
+    }
+
+    #[test]
+    fn rejects_before_retaining_over_budget_pair_and_stops_resolving() {
+        let calls = Cell::new(0);
+        let max_bytes = hrir_pair_payload_bytes(&resolved().pair).unwrap();
+        let result = prepare_binaural_bank(48_000, "22.2", Some(max_bytes), |_| {
+            calls.set(calls.get() + 1);
+            Ok(resolved())
+        });
+        assert!(
+            matches!(result, Err(OpenJocError::InvalidConfig(message)) if message.contains("caller budget"))
+        );
+        assert_eq!(
+            calls.get(),
+            2,
+            "one accepted pair and one rejected pair, no later queries"
+        );
+        let result = prepare_binaural_bank(48_000, "22.2", Some(0), |_| {
+            Err(OpenJocError::Render("invalid current pair".into()))
+        });
+        assert_eq!(
+            result.unwrap_err(),
+            OpenJocError::Render("invalid current pair".into())
+        );
+    }
+
+    #[test]
+    fn exact_payload_budget_matches_unlimited_default() {
+        let (baseline, mappings, _, _) =
+            prepare_binaural_bank(48_000, "22.2", None, |_| Ok(resolved())).unwrap();
+        let payload = baseline
+            .entries()
+            .iter()
+            .map(|entry| hrir_pair_payload_bytes(entry.pair()).unwrap())
+            .sum();
+        let (bounded, bounded_mappings, _, _) =
+            prepare_binaural_bank(48_000, "22.2", Some(payload), |_| Ok(resolved())).unwrap();
+        assert_eq!(baseline, bounded);
+        assert_eq!(mappings.len(), bounded_mappings.len());
+    }
+}

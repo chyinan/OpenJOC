@@ -30,6 +30,7 @@ struct SessionOptions<'a> {
     binaural_pull_samples: Option<usize>,
     initial_stream_epoch: u64,
     orientation_preparer: Option<ListenerOrientationPreparer>,
+    static_binaural_preparer: Option<super::StaticBinauralPreparer>,
 }
 
 fn validate_binaural_pull_samples(max_pull_samples: usize) -> Result<(), OpenJocError> {
@@ -165,6 +166,24 @@ impl OpenJocSession {
         )
     }
 
+    /// Creates an independent static binaural session from caller-owned kernels
+    /// already verified for exactly this HRTF/layout/configuration. Explicit SOFA
+    /// bytes must still match by content, and custom load limits must agree.
+    pub fn new_with_static_binaural_preparer(
+        config: OpenJocConfig,
+        preparer: super::StaticBinauralPreparer,
+        limits: SofaLoadLimits,
+    ) -> Result<Self, OpenJocError> {
+        Self::new_with_session_options(
+            config,
+            SessionOptions {
+                static_binaural_preparer: Some(preparer),
+                custom_sofa_load_limits: Some(limits),
+                ..SessionOptions::default()
+            },
+        )
+    }
+
     fn new_with_builtin_hrtf_asset(
         config: OpenJocConfig,
         external_asset: Option<&[u8]>,
@@ -190,8 +209,16 @@ impl OpenJocSession {
             binaural_pull_samples,
             initial_stream_epoch,
             orientation_preparer,
+            static_binaural_preparer,
         } = options;
         config.validate()?;
+        if static_binaural_preparer.is_some()
+            && (config.render_mode != RenderMode::Binaural || listener_orientation_enabled)
+        {
+            return Err(OpenJocError::InvalidConfig(
+                "static preparation requires a static binaural session".into(),
+            ));
+        }
         if let Some(screen) = reference_screen {
             screen.validate().map_err(|_| {
                 OpenJocError::InvalidConfig(
@@ -228,6 +255,12 @@ impl OpenJocSession {
                         custom_sofa_load_limits,
                         initial_stream_epoch,
                         orientation_preparer,
+                    )
+                } else if let Some(preparer) = static_binaural_preparer {
+                    BinauralState::from_static_preparer(
+                        binaural,
+                        &preparer,
+                        custom_sofa_load_limits.unwrap_or_default(),
                     )
                 } else {
                     BinauralState::new(binaural, external_asset, custom_sofa_load_limits)

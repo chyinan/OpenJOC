@@ -217,6 +217,63 @@ a virtual speaker layout, and an explicit LFE policy. The session does not
 retain a filesystem path. The public API currently uses direct convolution;
 partitioned convolution is deferred to a later ABI extension.
 
+## Reuse prepared static binaural HRTFs
+
+When opening multiple independent tracks with exactly the same static binaural
+configuration, Rust callers can explicitly retain a `StaticBinauralPreparer`.
+It resolves the selected virtual-layout HRIR pairs once; each subsequent
+session gets its own independent decoder, convolution histories, and timeline.
+Ordinary constructors are unchanged and do not retain a shared cache. For a
+seek or discontinuity within an existing track/session, use `reset()` instead.
+The experimental moving-listener path continues to use
+`ListenerOrientationPreparer`, not this static preparation. These new constructors
+use the existing default `None` reference screen; they do not add a combined
+prepared-HRTF and explicit reference-screen constructor.
+
+```rust
+use openjoc_api::{
+    BinauralConfig, OpenJocConfig, OpenJocSession, RenderMode,
+    SofaLoadLimits, StaticBinauralPreparer,
+};
+
+let binaural = BinauralConfig::builtin_generic("7.1.4");
+let limits = SofaLoadLimits::default();
+// Application-chosen retained two-ear f64 tap payload budget.
+let prepared = StaticBinauralPreparer::new(&binaural, limits, 1024 * 1024)?;
+let mut config = OpenJocConfig::default();
+config.render_mode = RenderMode::Binaural;
+config.binaural = Some(binaural);
+let first = OpenJocSession::new_with_static_binaural_preparer(
+    config.clone(), prepared.clone(), limits,
+)?;
+let second = OpenJocSession::new_with_static_binaural_preparer(
+    config, prepared.clone(), limits,
+)?;
+```
+
+A clone shares the immutable selected layout, not a session's FIR state. The
+caller chooses how many preparations to keep and when to drop them; there is
+no global cache. For custom SOFA, use `BinauralConfig::from_sofa_bytes(...)`
+and pass the same validated file bytes and exactly the same `SofaLoadLimits`
+to each session. The actual content SHA-256, byte length, virtual layout,
+LFE policy and target sample rate must match; a mismatch is an explicit error,
+not a fallback or a pathname/mtime cache hit. A caller using a separate built-in
+`.ojhrtf` asset may prepare it with `StaticBinauralPreparer::new_with_hrtf_asset`;
+the existing registry size/digest checks still apply.
+
+The supplied byte budget and `tap_payload_bytes()` cover the logical retained
+f64 coefficient payload, not the original file, source parsing/resampling
+memory, one in-flight pair lookup/interpolation scratch space, metadata,
+allocator overhead or each session's separate renderer buffers. The budget is
+checked before retaining each selected pair. Source loading still validates
+all measurements and enforces its existing limits. Preparation itself consumes
+CPU and memory: reuse reduces repeated startup work, not per-frame FIR cost.
+
+The Rust packet bridge also exposes
+`FfmpegDecoder::with_static_binaural_preparer` using the same handle and limits.
+This is an additive Rust API only; C, Python, browser/WASM exports and the
+native FFmpeg decoder wrapper do not acquire a new automatic cache or API.
+
 ## Experimental listener orientation
 
 Canonical 22.2 is supported with 22 non-LFE virtual sources in the 24-channel
