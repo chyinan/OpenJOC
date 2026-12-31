@@ -1,0 +1,135 @@
+name: Build and verify Python wheels
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Exact stable tag validated by release.yml
+        type: string
+        required: true
+  workflow_dispatch: {}
+  pull_request:
+    paths:
+      - bindings/python/**
+      - .github/workflows/python-wheels.yml
+      - .github/workflows/release.yml
+      - scripts/package-ecosystem.py
+      - crates/openjoc-capi/**
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, platform: linux-x86_64}
+          - {runner: windows-2025, platform: windows-x64}
+          - {runner: macos-15, platform: macos-arm64}
+          - {runner: macos-15-intel, platform: macos-x86_64}
+    runs-on: ${{ matrix.runner }}
+    env:
+      OPENJOC_PYPI_RELEASE_TAG: ${{ inputs.release_tag }}
+      PLATFORM: ${{ matrix.platform }}
+      CARGO_BUILD_JOBS: "2"
+      RUSTUP_TOOLCHAIN: "1.89.0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: runner.os != 'Linux'
+        with:
+          python-version: '3.12'
+      - if: runner.os != 'Linux'
+        run: rustup toolchain install 1.89.0 --profile minimal
+      - if: runner.os != 'Linux'
+        run: python -m pip install "setuptools>=77" wheel
+      - name: Build, repair and install-test in the manylinux baseline
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work \
+            -e OPENJOC_PYPI_RELEASE_TAG -e PLATFORM -e CARGO_BUILD_JOBS -e RUSTUP_TOOLCHAIN \
+            quay.io/pypa/manylinux_2_28_x86_64 bash -euo pipefail -c '
+              git config --global --add safe.directory /work
+              export PATH="/opt/python/cp312-cp312/bin:$HOME/.cargo/bin:$PATH"
+              curl --proto "=https" --tlsv1.2 -fsS https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUSTUP_TOOLCHAIN"
+              python -m pip install "setuptools>=77" wheel auditwheel
+              python bindings/python/ci_wheel.py "$PLATFORM" wheelhouse'
+      - name: Build and install-test on native macOS
+        if: runner.os == 'macOS'
+        run: python bindings/python/ci_wheel.py "$PLATFORM" wheelhouse
+      - name: Provide PE inspection for the official SDK packager
+        id: msys
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-binutils
+      - name: Build and install-test on Windows with MSVC
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          set "PATH=%PATH%;%MSYS_ROOT%\ucrt64\bin"
+          python bindings\python\ci_wheel.py windows-x64 wheelhouse
+      # Test the same wheel on the minimum interpreter without relying on
+      # manylinux images keeping end-of-life CPython versions installed.
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.10'
+      - name: Install and smoke-test the same wheel on CPython 3.10
+        shell: bash
+        run: |
+          python -m venv .wheel-min-env
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            py=.wheel-min-env/Scripts/python.exe
+          else
+            py=.wheel-min-env/bin/python
+          fi
+          "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 10)'
+          "$py" -m pip install wheelhouse/*.whl
+          "$py" -m pip check
+          "$py" -I bindings/python/tests/test_installed.py -v \
+            -k test_chunking_reset_drain_ownership -k test_classification_and_inspection \
+            -k test_advanced_reset_and_defaults
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: python-wheel-${{ matrix.platform }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  verify-set:
+    needs: wheels
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: python-wheel-*
+          merge-multiple: true
+          path: wheelhouse
+      - name: Check exactly four verified wheels, tag, native provenance, metadata and licenses
+        env:
+          OPENJOC_PYPI_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/wheel-check"
+          "$RUNNER_TEMP/wheel-check/bin/pip" install twine packaging
+          "$RUNNER_TEMP/wheel-check/bin/python" -m unittest discover -s bindings/python/tests -p test_release_set.py -v
+          "$RUNNER_TEMP/wheel-check/bin/twine" check --strict wheelhouse/*
+          "$RUNNER_TEMP/wheel-check/bin/python" bindings/python/check_wheel_set.py wheelhouse
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-python-wheels
+          path: wheelhouse/*.whl
+          if-no-files-found: error
