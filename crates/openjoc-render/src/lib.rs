@@ -6273,6 +6273,15 @@ mod tests {
                 tap_count + 5,
                 tap_count + 6,
                 tap_count + 7,
+                // Two eight-output groups and every possible 0..7 tail.
+                tap_count + 15,
+                tap_count + 16,
+                tap_count + 17,
+                tap_count + 18,
+                tap_count + 19,
+                tap_count + 20,
+                tap_count + 21,
+                tap_count + 22,
                 1537,
                 1,
                 0,
@@ -6433,7 +6442,8 @@ mod tests {
             f64::NEG_INFINITY,
             f64::MAX,
         ] {
-            for lane in 0..4 {
+            // Four history samples precede the first eight-output group.
+            for lane in 0..8 {
                 for right_first in [false, true] {
                     let left_taps = [
                         if right_first { 0.5 } else { 2.0 },
@@ -6464,7 +6474,7 @@ mod tests {
                     for round in 0..3 {
                         let mut samples = [vec![0.1; 17], vec![0.1; 17]];
                         if round == 1 {
-                            samples[0][8 + lane] = exceptional;
+                            samples[0][4 + lane] = exceptional;
                             samples[1][4] = exceptional;
                         }
                         // Validation follows caller order; arithmetic follows registered source order.
@@ -6506,7 +6516,7 @@ mod tests {
                                         } else {
                                             OutputChannel::Left
                                         },
-                                        sample_index: 8 + lane
+                                        sample_index: 4 + lane
                                     })
                                 );
                             } else {
