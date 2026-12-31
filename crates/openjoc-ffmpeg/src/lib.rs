@@ -486,6 +486,7 @@ pub struct FfmpegDecoder {
     timestamp_policy: TimestampPolicy,
     orientation_pull_samples: Option<usize>,
     orientation_preparer: Option<ListenerOrientationPreparer>,
+    static_binaural_preparer: Option<StaticBinauralPreparation>,
     orientation_stream_epoch: u64,
     last_accepted_orientation_sequence: u64,
     pending_orientation_update: Option<PreparedBinauralUpdate>,
@@ -517,16 +518,33 @@ impl fmt::Debug for FfmpegDecoder {
     }
 }
 
+// The same immutable handle and the exact custom SOFA limits accompany every
+// admission/reconstruction of this particular wrapper.
+struct StaticBinauralPreparation {
+    preparer: openjoc_api::StaticBinauralPreparer,
+    load_limits: openjoc_api::SofaLoadLimits,
+}
+
+impl StaticBinauralPreparation {
+    fn new_session(&self, config: OpenJocConfig) -> Result<OpenJocSession, OpenJocError> {
+        OpenJocSession::new_with_static_binaural_preparer(
+            config,
+            self.preparer.clone(),
+            self.load_limits,
+        )
+    }
+}
+
 impl FfmpegDecoder {
     pub fn new(config: OpenJocConfig) -> Result<Self, BridgeError> {
-        Self::with_options(config, TimestampPolicy::PtsOnly, None)
+        Self::with_options(config, TimestampPolicy::PtsOnly, None, None)
     }
 
     pub fn with_timestamp_policy(
         config: OpenJocConfig,
         timestamp_policy: TimestampPolicy,
     ) -> Result<Self, BridgeError> {
-        Self::with_options(config, timestamp_policy, None)
+        Self::with_options(config, timestamp_policy, None, None)
     }
 
     /// Creates a stream bridge with opt-in bounded pull-side binauralization.
@@ -534,7 +552,12 @@ impl FfmpegDecoder {
         config: OpenJocConfig,
         max_pull_samples: usize,
     ) -> Result<Self, BridgeError> {
-        Self::with_options(config, TimestampPolicy::PtsOnly, Some(max_pull_samples))
+        Self::with_options(
+            config,
+            TimestampPolicy::PtsOnly,
+            Some(max_pull_samples),
+            None,
+        )
     }
 
     /// Timestamp-policy variant of [`Self::new_with_listener_orientation_pull`].
@@ -543,13 +566,41 @@ impl FfmpegDecoder {
         timestamp_policy: TimestampPolicy,
         max_pull_samples: usize,
     ) -> Result<Self, BridgeError> {
-        Self::with_options(config, timestamp_policy, Some(max_pull_samples))
+        Self::with_options(config, timestamp_policy, Some(max_pull_samples), None)
+    }
+
+    /// Opt-in static bridge using an immutable caller-prepared HRIR layout and
+    /// the same custom SOFA limits that authorized its original load.
+    /// Each session establishes new DSP state and its own selected timestamp
+    /// policy. No prepared resource is retained globally or by default.
+    pub fn with_static_binaural_preparer(
+        config: OpenJocConfig,
+        timestamp_policy: TimestampPolicy,
+        preparer: openjoc_api::StaticBinauralPreparer,
+        load_limits: openjoc_api::SofaLoadLimits,
+    ) -> Result<Self, BridgeError> {
+        if config.render_mode != RenderMode::Binaural {
+            return Err(BridgeError::new(
+                BridgeErrorKind::InvalidConfig,
+                "static preparation requires binaural rendering",
+            ));
+        }
+        Self::with_options(
+            config,
+            timestamp_policy,
+            None,
+            Some(StaticBinauralPreparation {
+                preparer,
+                load_limits,
+            }),
+        )
     }
 
     fn with_options(
         config: OpenJocConfig,
         timestamp_policy: TimestampPolicy,
         orientation_pull_samples: Option<usize>,
+        static_binaural_preparer: Option<StaticBinauralPreparation>,
     ) -> Result<Self, BridgeError> {
         config
             .validate()
@@ -581,11 +632,15 @@ impl FfmpegDecoder {
                 (None, Some(preparer), descriptor, fingerprint, latency)
             } else {
                 let latency = if config.render_mode == RenderMode::Binaural {
-                    OpenJocSession::new(config.clone())
-                        .map_err(|error| {
-                            BridgeError::new(BridgeErrorKind::InvalidConfig, error.to_string())
-                        })?
-                        .latency_samples()
+                    if let Some(preparer) = static_binaural_preparer.as_ref() {
+                        preparer.new_session(config.clone())
+                    } else {
+                        OpenJocSession::new(config.clone())
+                    }
+                    .map_err(|error| {
+                        BridgeError::new(BridgeErrorKind::InvalidConfig, error.to_string())
+                    })?
+                    .latency_samples()
                 } else {
                     QMF_LATENCY_SAMPLES + FINAL_LINKED_GAIN_LATENCY_SAMPLES
                 };
@@ -607,6 +662,7 @@ impl FfmpegDecoder {
             timestamp_policy,
             orientation_pull_samples,
             orientation_preparer,
+            static_binaural_preparer,
             orientation_stream_epoch: 0,
             last_accepted_orientation_sequence: 0,
             pending_orientation_update: None,
@@ -1129,6 +1185,10 @@ impl FfmpegDecoder {
                             })?,
                         )
                         .map_err(|error| {
+                            BridgeError::new(BridgeErrorKind::InvalidConfig, error.to_string())
+                        })?
+                    } else if let Some(preparer) = self.static_binaural_preparer.as_ref() {
+                        preparer.new_session(self.config.clone()).map_err(|error| {
                             BridgeError::new(BridgeErrorKind::InvalidConfig, error.to_string())
                         })?
                     } else {
@@ -6786,5 +6846,47 @@ mod tests {
                 .map(|value| value.id)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn prepared_static_bridge_still_requires_positive_joc_admission() {
+        use openjoc_api::{
+            BinauralConfig, BinauralLfePolicy, SofaLoadLimits, StaticBinauralPreparer,
+        };
+        let config = OpenJocConfig {
+            render_mode: RenderMode::Binaural,
+            speaker_layout: "5.1".into(),
+            binaural: Some(BinauralConfig::from_sofa_bytes(
+                include_bytes!("../tests/fixtures/sofa-latency/48000.sofa").to_vec(),
+                "5.1",
+                BinauralLfePolicy::Exclude,
+            )),
+            ..OpenJocConfig::default()
+        };
+        let prep = StaticBinauralPreparer::new(
+            config.binaural.as_ref().unwrap(),
+            SofaLoadLimits::default(),
+            1 << 20,
+        )
+        .unwrap();
+        let mut cached = FfmpegDecoder::with_static_binaural_preparer(
+            config.clone(),
+            TimestampPolicy::PtsOnly,
+            prep,
+            SofaLoadLimits::default(),
+        )
+        .unwrap();
+        let mut ordinary = FfmpegDecoder::new(config).unwrap();
+        let bytes = ordinary_eac3_frame().repeat(2);
+        assert_eq!(
+            ordinary.send_packet(packet(&bytes, Some(0))),
+            cached.send_packet(packet(&bytes, Some(0)))
+        );
+        assert_eq!(cached.classification(), JocClassification::ConfirmedNonJoc);
+        assert!(cached.session.is_none());
+        assert_eq!(cached.receive_frame().unwrap(), ReceiveOutcome::NotJoc);
+        cached.try_reset().unwrap();
+        assert_eq!(cached.classification(), JocClassification::Unknown);
+        assert!(cached.session.is_none());
     }
 }

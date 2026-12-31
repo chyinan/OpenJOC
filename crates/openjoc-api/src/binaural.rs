@@ -1,20 +1,102 @@
 use super::{
     AppliedBinauralUpdate, BUILTIN_GENERIC_HRTF_SAMPLE_RATE_HZ, BinauralConfig, BinauralLfePolicy,
     BinauralMapping, BinauralRenderer, BinauralSourceBlock, BinauralState,
-    BinauralUpdateAcceptance, BinauralUpdateApplyFailure, CartesianPosition,
+    BinauralUpdateAcceptance, BinauralUpdateApplyFailure, BuiltinHrtf, CartesianPosition,
     DEFAULT_DYNAMIC_BINAURAL_TRANSITION_SAMPLES, DynamicBinauralRenderer, DynamicBinauralSource,
-    HrirEntryId, ListenerOrientation, ListenerOrientationPreparer,
+    HrirBank, HrirEntryId, ListenerOrientation, ListenerOrientationPreparer,
     MAX_DYNAMIC_BINAURAL_BLOCK_SAMPLES, OpenJocError, PreparedBinauralUpdate, RenderedBlock,
     SofaLoadLimits, SourceId, StaticBinauralSource, load_builtin_hrir_f32,
     load_builtin_hrir_f32_from_asset, parse_simple_free_field_hrir, prepare_binaural_bank,
     resample_loaded_hrir_bank, resolve_hrir, resolve_hrir_f32, validate_binaural_sample_rate,
 };
 
-impl BinauralState {
-    pub(super) fn new(
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StaticHrirIdentity {
+    Builtin(BuiltinHrtf, &'static str),
+    Custom {
+        digest: [u8; 32],
+        byte_len: usize,
+        limits: SofaLoadLimits,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StaticBinauralIdentity {
+    hrir: StaticHrirIdentity,
+    virtual_layout: String,
+    lfe_policy: BinauralLfePolicy,
+    sample_rate_hz: u32,
+}
+
+impl StaticBinauralIdentity {
+    fn new(config: &BinauralConfig, limits: SofaLoadLimits) -> Self {
+        let hrir = if config.is_builtin() {
+            StaticHrirIdentity::Builtin(
+                config.builtin_hrtf,
+                config.builtin_hrtf.asset_metadata().asset_sha256,
+            )
+        } else {
+            StaticHrirIdentity::Custom {
+                digest: Sha256::digest(&config.sofa_bytes).into(),
+                byte_len: config.sofa_bytes.len(),
+                limits,
+            }
+        };
+        Self {
+            hrir,
+            virtual_layout: config.virtual_layout.clone(),
+            lfe_policy: config.lfe_policy,
+            sample_rate_hz: BUILTIN_GENERIC_HRTF_SAMPLE_RATE_HZ,
+        }
+    }
+
+    fn matches_config(&self, config: &BinauralConfig, limits: SofaLoadLimits) -> bool {
+        // Reject cheap mismatches first. Digest actual input bytes, never
+        // pathname, modification time or a caller-supplied cache label.
+        if self.virtual_layout != config.virtual_layout
+            || self.lfe_policy != config.lfe_policy
+            || self.sample_rate_hz != BUILTIN_GENERIC_HRTF_SAMPLE_RATE_HZ
+        {
+            return false;
+        }
+        match &self.hrir {
+            StaticHrirIdentity::Builtin(preset, digest) => {
+                config.is_builtin()
+                    && *preset == config.builtin_hrtf
+                    && *digest == config.builtin_hrtf.asset_metadata().asset_sha256
+            }
+            StaticHrirIdentity::Custom {
+                digest,
+                byte_len,
+                limits: original_limits,
+            } => {
+                !config.is_builtin()
+                    && *original_limits == limits
+                    && *byte_len == config.sofa_bytes.len()
+                    && *digest == <[u8; 32]>::from(Sha256::digest(&config.sofa_bytes))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct StaticBinauralLayout {
+    bank: HrirBank,
+    sample_rate_hz: u32,
+    mappings: Vec<BinauralMapping>,
+    lfe_index: Option<usize>,
+    lfe_delay_samples: usize,
+}
+
+impl StaticBinauralLayout {
+    fn load(
         config: &BinauralConfig,
         external_asset: Option<&[u8]>,
         custom_sofa_load_limits: Option<SofaLoadLimits>,
+        max_retained_tap_bytes: Option<usize>,
     ) -> Result<Self, OpenJocError> {
         let mut lfe_delay_samples = 0;
         let (bank, mappings, lfe_index, sample_rate_hz) = if config.is_builtin() {
@@ -27,6 +109,7 @@ impl BinauralState {
             prepare_binaural_bank(
                 loaded.metadata.sample_rate_hz,
                 &config.virtual_layout,
+                max_retained_tap_bytes,
                 |direction| {
                     // System H includes canonical directions whose containing
                     // triangle falls outside the legacy resolver's small window.
@@ -57,10 +140,158 @@ impl BinauralState {
             prepare_binaural_bank(
                 loaded.bank.sample_rate_hz(),
                 &config.virtual_layout,
+                max_retained_tap_bytes,
                 |direction| resolve_hrir(&loaded.bank, direction).map_err(Into::into),
             )?
         };
         Ok(Self {
+            bank,
+            sample_rate_hz,
+            mappings,
+            lfe_index,
+            lfe_delay_samples,
+        })
+    }
+
+    fn tap_payload_bytes(&self) -> Option<usize> {
+        self.bank.entries().iter().try_fold(0usize, |bytes, entry| {
+            bytes.checked_add(super::hrir_pair_payload_bytes(entry.pair())?)
+        })
+    }
+}
+
+/// Caller-owned, immutable static virtual-layout HRIR preparation. Only the
+/// selected exact/render-ready pairs are retained (not the full SOFA bank).
+/// New sessions allocate their own PCM histories, clocks and decoder state.
+/// There is no process-wide cache, path identity or automatic retention.
+/// The ceiling counts logical retained f64 tap payload, checked before each
+/// pair is retained. The existing source bank, loader limits and one
+/// in-flight lookup/interpolation scratch are separate; this is not a
+/// total preparation-time process memory limit.
+#[derive(Clone)]
+pub struct StaticBinauralPreparer {
+    identity: StaticBinauralIdentity,
+    layout: Arc<StaticBinauralLayout>,
+    tap_payload_bytes: usize,
+}
+
+impl std::fmt::Debug for StaticBinauralPreparer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StaticBinauralPreparer")
+            .field("identity", &self.identity)
+            .field("tap_payload_bytes", &self.tap_payload_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StaticBinauralPreparer {
+    /// Prepares the configured static layout from the selected embedded
+    /// built-in HRTF or strictly validated custom SOFA bytes. The caller sets
+    /// a separate byte ceiling for retained, resolved tap payload.
+    pub fn new(
+        config: &BinauralConfig,
+        limits: SofaLoadLimits,
+        max_retained_tap_bytes: usize,
+    ) -> Result<Self, OpenJocError> {
+        Self::new_with_resource_inputs(config, None, limits, max_retained_tap_bytes)
+    }
+
+    /// Prepares a built-in HRTF supplied separately by the caller. The asset
+    /// must match the built-in registry identity and is not retained as bytes.
+    pub fn new_with_hrtf_asset(
+        config: &BinauralConfig,
+        asset: &[u8],
+        max_retained_tap_bytes: usize,
+    ) -> Result<Self, OpenJocError> {
+        if !config.is_builtin() {
+            return Err(OpenJocError::InvalidConfig(
+                "an external built-in HRTF asset cannot prepare a custom SOFA".into(),
+            ));
+        }
+        Self::new_with_resource_inputs(
+            config,
+            Some(asset),
+            SofaLoadLimits::default(),
+            max_retained_tap_bytes,
+        )
+    }
+
+    fn new_with_resource_inputs(
+        config: &BinauralConfig,
+        asset: Option<&[u8]>,
+        limits: SofaLoadLimits,
+        max_retained_tap_bytes: usize,
+    ) -> Result<Self, OpenJocError> {
+        super::SpeakerLayoutPreset::for_name(&config.virtual_layout)
+            .map_err(|error| OpenJocError::InvalidConfig(error.to_string()))?;
+        let layout =
+            StaticBinauralLayout::load(config, asset, Some(limits), Some(max_retained_tap_bytes))?;
+        let tap_payload_bytes = layout.tap_payload_bytes().ok_or_else(|| {
+            OpenJocError::InvalidConfig("prepared static HRTF tap storage overflow".into())
+        })?;
+        if tap_payload_bytes > max_retained_tap_bytes {
+            return Err(OpenJocError::InvalidConfig(
+                "prepared static HRTF tap storage exceeds caller budget".into(),
+            ));
+        }
+        Ok(Self {
+            identity: StaticBinauralIdentity::new(config, limits),
+            layout: Arc::new(layout),
+            tap_payload_bytes,
+        })
+    }
+
+    /// Verifies the selected HRTF identity, layout and LFE policy. For a
+    /// custom SOFA, actual bytes and the original load limits must match.
+    pub fn validate_config(
+        &self,
+        config: &BinauralConfig,
+        limits: SofaLoadLimits,
+    ) -> Result<(), OpenJocError> {
+        if !self.identity.matches_config(config, limits) {
+            return Err(OpenJocError::InvalidConfig("static binaural preparer does not match session content, layout, LFE policy or SOFA limits".to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Logical retained two-ear f64 coefficient bytes; excludes metadata,
+    /// temporary preparation storage and each independent renderer.
+    pub fn tap_payload_bytes(&self) -> usize {
+        self.tap_payload_bytes
+    }
+}
+
+impl BinauralState {
+    pub(super) fn from_static_preparer(
+        config: &BinauralConfig,
+        preparer: &StaticBinauralPreparer,
+        limits: SofaLoadLimits,
+    ) -> Result<Self, OpenJocError> {
+        preparer.validate_config(config, limits)?;
+        Ok(Self::from_static_layout(config, (*preparer.layout).clone()))
+    }
+
+    pub(super) fn new(
+        config: &BinauralConfig,
+        external_asset: Option<&[u8]>,
+        custom_sofa_load_limits: Option<SofaLoadLimits>,
+    ) -> Result<Self, OpenJocError> {
+        Ok(Self::from_static_layout(
+            config,
+            StaticBinauralLayout::load(config, external_asset, custom_sofa_load_limits, None)?,
+        ))
+    }
+
+    fn from_static_layout(config: &BinauralConfig, prepared: StaticBinauralLayout) -> Self {
+        let StaticBinauralLayout {
+            bank,
+            mappings,
+            sample_rate_hz,
+            lfe_index,
+            lfe_delay_samples,
+        } = prepared;
+        Self {
             bank: Some(bank),
             sample_rate_hz,
             mappings,
@@ -72,7 +303,7 @@ impl BinauralState {
             dynamic_engine: None,
             last_orientation_receipt: None,
             drain_started: false,
-        })
+        }
     }
 
     #[cfg(test)]

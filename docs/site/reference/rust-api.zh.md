@@ -69,6 +69,37 @@ PTS 使用解码后的采样域。如果第一个数据包的 PTS 是 `P`，逻�
 
 调用方必须拥有写入区域：区域内已有字节会被覆盖，不会插入或移动后续内容。前缀以及完整 WAV 之后已有的后缀保持不变；写入器不会截断底层对象。头部、数据写入和最终完成前都会检查偏移运算是否溢出。
 
+## 复用静态双耳 HRTF 准备结果
+
+当多个独立音轨使用完全相同的静态双耳配置时，Rust 调用方可以显式保留 `StaticBinauralPreparer`。它只需解析一次所选虚拟扬声器布局的 HRIR 对，之后每个会话仍拥有独立的解码器、卷积历史和时间线。普通构造函数行为不变，不会保留共享缓存。如果仅在同一音轨、同一会话内跳转或处理不连续，请使用 `reset()`。实验性的动态听音者姿态路径继续使用 `ListenerOrientationPreparer`，而非此静态准备接口。新增构造函数沿用参考屏幕默认 `None`；没有新增同时传入参考屏幕与 HRTF 准备结果的组合构造函数。
+
+```rust
+use openjoc_api::{
+    BinauralConfig, OpenJocConfig, OpenJocSession, RenderMode,
+    SofaLoadLimits, StaticBinauralPreparer,
+};
+
+let binaural = BinauralConfig::builtin_generic("7.1.4");
+let limits = SofaLoadLimits::default();
+// 由应用选择保留双耳 f64 滤波器系数的字节预算。
+let prepared = StaticBinauralPreparer::new(&binaural, limits, 1024 * 1024)?;
+let mut config = OpenJocConfig::default();
+config.render_mode = RenderMode::Binaural;
+config.binaural = Some(binaural);
+let first = OpenJocSession::new_with_static_binaural_preparer(
+    config.clone(), prepared.clone(), limits,
+)?;
+let second = OpenJocSession::new_with_static_binaural_preparer(
+    config, prepared.clone(), limits,
+)?;
+```
+
+克隆句柄仅共享不可变的选定布局，不共享会话 FIR 状态。调用方决定保留多少准备结果及何时释放，不存在全局缓存。使用自定义 SOFA 时，通过 `BinauralConfig::from_sofa_bytes(...)` 提供文件，并在每个会话中传入相同的已验证文件字节和完全相同的 `SofaLoadLimits`。实际内容 SHA-256、字节长度、虚拟布局、LFE 策略及目标采样率必须匹配；不匹配会明确报错，不会回退或依据路径、修改时间命中缓存。单独提供内置 `.ojhrtf` 资源时，可使用 `StaticBinauralPreparer::new_with_hrtf_asset`，仍须通过现有注册表的大小和哈希校验。
+
+传入的字节预算与 `tap_payload_bytes()` 统计的是逻辑上的保留 f64 滤波器系数大小，不包括原始文件、源数据解析与重采样内存、当前单个 HRIR 对查询或插值的临时空间、元数据、分配器开销以及各会话的独立渲染缓冲区。预算会在保留每个选中 HRIR 对之前检查；源数据加载仍然验证全部测量并执行已有资源限制。准备本身需要 CPU 和内存：复用减少的是重复初始化开销，并非每帧 FIR 运算成本。
+
+Rust 数据包桥接也提供 `FfmpegDecoder::with_static_binaural_preparer`，接收相同的句柄和限制。这只是新增 Rust API；C、Python、浏览器/WASM 导出及 FFmpeg 原生解码器封装均未增加自动缓存或新接口。
+
 ## 实验性听音者姿态
 
 支持 canonical 22.2：24 声道布局中的 22 个非 LFE 虚拟声源。方向读取共用的 scene topology（包括 FL/FR 的 ±52.5°）；LFE1/LFE2 均不参与 HRIR 准备。内置 D1/D2 的 identity HRIR 与 PCM 精确匹配静态路径。已测姿态覆盖不代表任意姿态或设备延迟保证。
