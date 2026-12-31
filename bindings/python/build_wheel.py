@@ -22,8 +22,8 @@ p.add_argument("--release-tag", help="stable vX.Y.Z tag on this exact native com
 args = p.parse_args()
 sdk, out = args.sdk.resolve(), args.out.resolve()
 meta = json.loads((sdk / "BUILD_INFO").read_text())
-if meta["package_kind"] != "sdk" or meta["c_abi"] not in {"1.7", "1.7-experimental"}:
-    raise ValueError("expected OpenJOC C ABI 1.7 SDK")
+if meta["package_kind"] != "sdk" or meta["c_abi"] not in {"1.8", "1.8-experimental"}:
+    raise ValueError("expected OpenJOC C ABI 1.8 SDK")
 if (sdk / "include/openjoc.h").read_bytes() != (repo / "crates/openjoc-capi/include/openjoc.h").read_bytes():
     raise ValueError("build the wheel against the matching SDK header")
 system = {"linux": "linux", "darwin": "macos", "win32": "windows"}[sys.platform]

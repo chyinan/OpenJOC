@@ -13,6 +13,15 @@ fn packet(index: usize, points: &[(u8, u8, u8)]) -> Vec<u8> {
 }
 
 fn packet_with_offset(index: usize, points: &[(u8, u8, u8)], offset: u8) -> Vec<u8> {
+    packet_with_terminal_inactive(index, points, offset, false)
+}
+
+fn packet_with_terminal_inactive(
+    index: usize,
+    points: &[(u8, u8, u8)],
+    offset: u8,
+    terminal_inactive: bool,
+) -> Vec<u8> {
     let source = include_bytes!("fixtures/joc.lifecycle.ec3");
     let mut frame = source[index * 4096..(index + 1) * 4096].to_vec();
     assert_eq!(frame[9] >> 4, 1);
@@ -58,6 +67,10 @@ fn packet_with_offset(index: usize, points: &[(u8, u8, u8)], offset: u8) -> Vec<
             }
         }
         for (i, &(_, x, _)) in points.iter().enumerate() {
+            if terminal_inactive && i + 1 == points.len() {
+                bits(&mut body, &[(1, 1), (0, 1)]); // inactive; no properties or extras
+                continue;
+            }
             bits(&mut body, &[(0, 1)]); // active dynamic object
             if i == 0 {
                 bits(&mut body, &[(0, 2), (1, 1)]); // 0 dB, default priority
@@ -367,4 +380,111 @@ fn observed_positions_and_pcm_survive_discarded_alignment_queue() {
     }
     assert!(observed.is_drained());
     assert_eq!(observed.take_object_positions(), vec![]);
+}
+
+fn assert_pcm_bits(a: &openjoc_api::OpenJocPcmFrame, b: &openjoc_api::OpenJocPcmFrame) {
+    assert_eq!(a, b);
+    assert!(
+        a.interleaved_f32
+            .iter()
+            .zip(&b.interleaved_f32)
+            .all(|(x, y)| x.to_bits() == y.to_bits())
+    );
+}
+
+#[test]
+fn scene_observer_preserves_source_time_slot_and_pcm() {
+    let packets = [packet(0, &[(0, 0, 0), (60, 62, 1)]), packet(1, &[])];
+    let mut baseline = session();
+    let mut telemetry = session();
+    let mut old_observer = session();
+    telemetry.enable_object_positions();
+    old_observer.enable_object_positions();
+    let mut observed = Vec::new();
+    for data in &packets {
+        push(&mut baseline, data);
+        push(&mut telemetry, data);
+        push(&mut old_observer, data);
+        let expected = old_observer.take_object_positions();
+        let records = telemetry.object_position_events().collect::<Vec<_>>();
+        assert_eq!(
+            records
+                .iter()
+                .map(|event| event.position)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            telemetry.object_position_status().pending_positions,
+            records.len()
+        );
+        observed.extend(records);
+        telemetry.clear_object_position_events();
+        assert!(telemetry.object_position_events().next().is_none());
+        while let Some(frame) = baseline.receive_frame() {
+            assert_pcm_bits(&telemetry.receive_frame().unwrap(), &frame);
+            assert_pcm_bits(&old_observer.receive_frame().unwrap(), &frame);
+        }
+        assert!(telemetry.receive_frame().is_none());
+    }
+    assert_eq!(observed.len(), 2);
+    assert_eq!(observed[0].position.object_index, 1);
+    assert_eq!(observed[1].position.object_index, 1);
+    assert_eq!(observed[1].position.start_sample, 1920);
+    assert_eq!(observed[1].announcement_sample, 0);
+    assert_eq!(observed[1].position.ramp_samples, 512);
+    assert_eq!(observed[1].source_object_count, 2);
+    assert_eq!(observed[0].topology_epoch, observed[1].topology_epoch);
+    baseline.drain().unwrap();
+    telemetry.drain().unwrap();
+    old_observer.drain().unwrap();
+    while let Some(frame) = baseline.receive_frame() {
+        assert_pcm_bits(&telemetry.receive_frame().unwrap(), &frame);
+        assert_pcm_bits(&old_observer.receive_frame().unwrap(), &frame);
+    }
+    assert!(telemetry.receive_frame().is_none());
+    let initial = telemetry.object_position_status();
+    assert_eq!(initial.dropped_positions, 0);
+    assert_eq!(initial.unresolved_aus, 0);
+    telemetry.try_reset().unwrap();
+    let reset = telemetry.object_position_status();
+    assert_eq!(reset.stream_epoch, initial.stream_epoch + 1);
+    assert_eq!(reset.topology_epoch, 0);
+    assert!(reset.enabled);
+    assert_eq!(reset.pending_positions, 0);
+    assert_eq!(reset.source_object_count, None);
+}
+
+#[test]
+fn source_position_batches_distinguish_an_in_band_splice_without_renumbering_slots() {
+    let mut s = session();
+    s.enable_object_positions();
+    push(&mut s, &packet(0, &[(0, 0, 0)]));
+    while s.receive_frame().is_some() {}
+    push(&mut s, &splice(packet(1, &[(0, 62, 0)])));
+    let records = s.object_position_events().collect::<Vec<_>>();
+    assert_eq!(records.len(), 2);
+    assert!(
+        records
+            .iter()
+            .all(|e| e.position.object_index == 1 && e.source_object_count == 2)
+    );
+    assert_eq!(records[0].announcement_sample, 0);
+    assert_eq!(records[1].announcement_sample, 1536);
+    assert_eq!(records[1].topology_epoch, records[0].topology_epoch + 1);
+    assert_eq!(s.object_position_status().topology_start_sample, 1536);
+    let before = s.object_position_status().stream_epoch;
+    s.try_flush().unwrap();
+    assert_eq!(s.object_position_status().stream_epoch, before + 1);
+    assert!(s.object_position_events().next().is_none());
+}
+
+#[test]
+fn c_abi_position_fixture_is_reproducible() {
+    let input = [
+        packet(0, &[(0, 0, 0), (60, 62, 1)]),
+        packet(1, &[]),
+        splice(packet_with_terminal_inactive(2, &[(0, 62, 0)], 0, true)),
+    ];
+    assert_eq!(input.concat(), include_bytes!("fixtures/positions-v1.ec3"));
 }

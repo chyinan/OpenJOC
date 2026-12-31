@@ -130,6 +130,9 @@ jobs:
           OPENJOC_PUBLIC_JOC_FIXTURE="$RUNNER_TEMP/openjoc-player-fixtures/joc.ec3" \
             cargo run -p openjoc-cli --release --locked -- self-test --fixture "$RUNNER_TEMP/openjoc-player-fixtures/joc.ec3"
 
+      - name: C ABI consumer and source-position regression
+        run: scripts/test-c-api.sh --release "$RUNNER_TEMP/openjoc-player-fixtures/joc.ec3"
+
       - name: Cargo package verification
         run: cargo package --workspace --locked
 

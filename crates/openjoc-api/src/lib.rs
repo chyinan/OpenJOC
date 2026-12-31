@@ -709,6 +709,51 @@ pub struct OpenJocObjectPosition {
     pub active: bool,
 }
 
+/// One announced dynamic-object position, with its source/topology identity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpenJocObjectPositionEvent {
+    pub position: OpenJocObjectPosition,
+    /// False for an inactive metadata update whose default XYZ is not a position.
+    pub has_position: bool,
+    /// First source sample of the AU that announced the update.
+    pub announcement_sample: u64,
+    /// PTS origin known when this event was announced; absent stays absent.
+    pub announcement_pts_origin: Option<i64>,
+    /// Distinguishes slot identities across metadata topology changes/splices.
+    pub topology_epoch: u64,
+    /// Total OAMD prefix slots of the announcing AU, not reconstruction rows.
+    pub source_object_count: u16,
+}
+
+/// Bounded, opt-in observer status. Counts are cumulative within stream_epoch.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OpenJocObjectPositionStatus {
+    pub enabled: bool,
+    pub stream_epoch: u64,
+    pub topology_epoch: u64,
+    pub topology_start_sample: u64,
+    /// First logical input sample at which capture was enabled. No history is
+    /// reconstructed for an enable after the stream has already started.
+    pub coverage_start_sample: Option<u64>,
+    pub sample_rate: Option<u32>,
+    /// Current known PTS origin; this does not retroactively retimestamp events.
+    pub pts_origin: Option<i64>,
+    pub source_object_count: Option<u16>,
+    pub pending_positions: usize,
+    pub dropped_positions: u64,
+    pub unresolved_aus: u64,
+}
+
+/// A single contiguous run of positions from one announcing AU.
+#[derive(Debug)]
+struct ObjectPositionSpan {
+    first: usize,
+    announcement_sample: u64,
+    announcement_pts_origin: Option<i64>,
+    topology_epoch: u64,
+    source_object_count: u16,
+}
+
 /// Opt-in timing for one successful AU push through the headless session.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct OpenJocStageTiming {
@@ -904,6 +949,16 @@ pub struct OpenJocSession {
     // Opt-in OAMD dynamic-object positions for visualisation; never affects audio.
     object_positions_enabled: bool,
     object_positions: Vec<OpenJocObjectPosition>,
+    object_position_presence: Vec<bool>,
+    object_position_spans: Vec<ObjectPositionSpan>,
+    object_position_stream_epoch: u64,
+    object_position_coverage_start: Option<u64>,
+    object_position_topology_epoch: u64,
+    object_position_topology_start: u64,
+    object_position_anchors: Vec<openjoc_oamd::ObjectAnchor>,
+    object_position_source_count: Option<u16>,
+    dropped_object_positions: u64,
+    unresolved_object_position_aus: u64,
     #[cfg(not(target_arch = "wasm32"))]
     decode_timing: decode_timing::DecodeTimingState,
     #[cfg(not(target_arch = "wasm32"))]

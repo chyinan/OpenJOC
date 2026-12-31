@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- Add opt-in C ABI 1.8 source-position events for both complete-AU and
+  stream decoders. Caller-owned bounded batches carry resolved room positions,
+  OAMD slot identity, announcement and effective source samples, ramp timing,
+  valid-coordinate and PTS flags, topology/stream epochs and explicit drop
+  counters. Existing configuration layouts, output PCM and default behavior
+  are unchanged. These are decoded metadata targets, not a device-playback
+  scene or measured object audio levels.
+
 ### Changed
 
 - Keep the ordinary Windows, Linux and macOS release archives focused on the

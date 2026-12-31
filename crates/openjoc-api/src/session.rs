@@ -295,6 +295,16 @@ impl OpenJocSession {
             last_stage_timing: OpenJocStageTiming::default(),
             object_positions_enabled: false,
             object_positions: Vec::new(),
+            object_position_presence: Vec::new(),
+            object_position_spans: Vec::new(),
+            object_position_stream_epoch: 1,
+            object_position_coverage_start: None,
+            object_position_topology_epoch: 0,
+            object_position_topology_start: 0,
+            object_position_anchors: Vec::new(),
+            object_position_source_count: None,
+            dropped_object_positions: 0,
+            unresolved_object_position_aus: 0,
             #[cfg(not(target_arch = "wasm32"))]
             decode_timing: decode_timing::DecodeTimingState::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -516,27 +526,102 @@ impl OpenJocSession {
     /// Audio output is unchanged. Positions accumulate (bounded) until
     /// [`Self::take_object_positions`] collects them.
     pub fn enable_object_positions(&mut self) {
-        self.object_positions_enabled = true;
+        if !self.object_positions_enabled {
+            self.object_positions_enabled = true;
+            self.object_position_coverage_start = Some(self.next_input_sample);
+        }
     }
 
     /// Returns and clears the dynamic-object positions recorded since the last call.
     pub fn take_object_positions(&mut self) -> Vec<super::OpenJocObjectPosition> {
+        self.object_position_spans.clear();
+        self.object_position_presence.clear();
         std::mem::take(&mut self.object_positions)
+    }
+
+    /// Reads the precise source-observation status without consuming any records.
+    #[must_use]
+    pub fn object_position_status(&self) -> super::OpenJocObjectPositionStatus {
+        super::OpenJocObjectPositionStatus {
+            enabled: self.object_positions_enabled,
+            stream_epoch: self.object_position_stream_epoch,
+            topology_epoch: self.object_position_topology_epoch,
+            topology_start_sample: self.object_position_topology_start,
+            coverage_start_sample: self.object_position_coverage_start,
+            sample_rate: self.sample_rate,
+            pts_origin: self.segment_pts,
+            source_object_count: self.object_position_source_count,
+            pending_positions: self.object_positions.len(),
+            dropped_positions: self.dropped_object_positions,
+            unresolved_aus: self.unresolved_object_position_aus,
+        }
+    }
+
+    /// Iterates without allocation or consumption. Records are announced
+    /// metadata targets, not a snapshot of the currently audible scene.
+    pub fn object_position_events(
+        &self,
+    ) -> impl Iterator<Item = super::OpenJocObjectPositionEvent> + '_ {
+        self.object_position_spans
+            .iter()
+            .enumerate()
+            .flat_map(move |(i, span)| {
+                let end = self
+                    .object_position_spans
+                    .get(i + 1)
+                    .map_or(self.object_positions.len(), |next| next.first);
+                self.object_positions[span.first..end]
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, position)| super::OpenJocObjectPositionEvent {
+                        position: *position,
+                        has_position: self.object_position_presence[span.first + index],
+                        announcement_sample: span.announcement_sample,
+                        announcement_pts_origin: span.announcement_pts_origin,
+                        topology_epoch: span.topology_epoch,
+                        source_object_count: span.source_object_count,
+                    })
+            })
+    }
+
+    /// Acknowledges all pending events while retaining observer allocation.
+    /// Serialize this and all other session operations on the owning thread.
+    pub fn clear_object_position_events(&mut self) {
+        self.object_positions.clear();
+        self.object_position_spans.clear();
+        self.object_position_presence.clear();
     }
 
     /// Visualisation only: a frame whose metadata cannot be resolved here
     /// contributes no positions and never fails the audio path.
     fn record_object_positions(&mut self, frame: &openjoc_scene::DecodedPayloadFrame) {
         let Ok(anchors) = frame.oamd.prefix.object_anchors() else {
+            self.unresolved_object_position_aus =
+                self.unresolved_object_position_aus.saturating_add(1);
             return;
         };
+        let announcement_sample = frame.sample_range.start_sample;
+        let source_object_count = frame.oamd.prefix.object_count;
+        if self.object_position_topology_epoch == 0
+            || frame.decoded.state_reset
+            || self.object_position_anchors != anchors
+        {
+            self.object_position_topology_epoch =
+                self.object_position_topology_epoch.saturating_add(1);
+            self.object_position_topology_start = announcement_sample;
+            self.object_position_anchors.clone_from(&anchors);
+        }
+        self.object_position_source_count = Some(source_object_count);
         let Ok(updates) = openjoc_scene::metadata_updates_for_frame(
             &frame.oamd,
             frame.sample_range.start_sample,
             self.speaker.reference_screen,
         ) else {
+            self.unresolved_object_position_aus =
+                self.unresolved_object_position_aus.saturating_add(1);
             return;
         };
+        let first = self.object_positions.len();
         for update in updates {
             let is_dynamic = usize::try_from(update.object_id)
                 .ok()
@@ -560,8 +645,10 @@ impl OpenJocSession {
                 continue;
             };
             if self.object_positions.len() >= super::MAX_PENDING_OBJECT_POSITIONS {
-                return;
+                self.dropped_object_positions = self.dropped_object_positions.saturating_add(1);
+                continue;
             }
+            self.object_position_presence.push(update.active);
             self.object_positions.push(super::OpenJocObjectPosition {
                 object_index,
                 start_sample: update.start_sample,
@@ -570,6 +657,15 @@ impl OpenJocSession {
                 y: point.y,
                 z: point.z,
                 active: update.active && update.gain_db.is_some(),
+            });
+        }
+        if self.object_positions.len() > first {
+            self.object_position_spans.push(super::ObjectPositionSpan {
+                first,
+                announcement_sample,
+                announcement_pts_origin: self.segment_pts,
+                topology_epoch: self.object_position_topology_epoch,
+                source_object_count,
             });
         }
     }
@@ -1131,7 +1227,15 @@ impl OpenJocSession {
         self.audio_decoder.reset();
         self.audio_decoder.set_dialnorm_mode(self.config.dialnorm);
         self.payload_decoder = new_payload_decoder(&self.config, self.speaker.reference_screen);
-        self.object_positions.clear();
+        self.clear_object_position_events();
+        self.object_position_stream_epoch = self.object_position_stream_epoch.saturating_add(1);
+        self.object_position_coverage_start = self.object_positions_enabled.then_some(0);
+        self.object_position_topology_epoch = 0;
+        self.object_position_topology_start = 0;
+        self.object_position_anchors.clear();
+        self.object_position_source_count = None;
+        self.dropped_object_positions = 0;
+        self.unresolved_object_position_aus = 0;
         #[cfg(not(target_arch = "wasm32"))]
         if self.decode_timing.enabled {
             self.payload_decoder.enable_reconstruction_timing();

@@ -9,13 +9,13 @@
 
 ## ABI 策略
 
-ABI 版本为 `1.7-experimental`，与 OpenJOC 软件包版本彼此独立。重大改动可能破坏结构布局或所有权规则，需要增加 ABI 主版本号。小版本新增内容必须追加字段或函数，并保持已有字段的含义不变。配置、PCM 帧和输出信息结构体都包含 `struct_size`；调用方必须初始化它们，生产者必须拒绝尺寸更小的结构体。ABI 次版本 1 追加了 `dialnorm_mode` 字段。调用方声明的前缀若在 `dialnorm_mode` 之前结束，则使用 `OPENJOC_DIALNORM_DEFAULT`。历史 ABI 1.0 的结构大小并非在所有目标上都能标识这个前缀，详见下方[旧版初始化边界](#legacy-initialization-boundary)。ABI 1.2 追加了函数和状态码，但没有改变已有结构体布局。`openjoc_get_abi_version()` 返回 `(major << 16) | minor`。
+ABI 版本为 `1.8-experimental`，与 OpenJOC 软件包版本彼此独立。重大改动可能破坏结构布局或所有权规则，需要增加 ABI 主版本号。小版本新增内容必须追加字段或函数，并保持已有字段的含义不变。配置、PCM 帧和输出信息结构体都包含 `struct_size`；调用方必须初始化它们，生产者必须拒绝尺寸更小的结构体。ABI 次版本 1 追加了 `dialnorm_mode` 字段。调用方声明的前缀若在 `dialnorm_mode` 之前结束，则使用 `OPENJOC_DIALNORM_DEFAULT`。历史 ABI 1.0 的结构大小并非在所有目标上都能标识这个前缀，详见下方[旧版初始化边界](#legacy-initialization-boundary)。ABI 1.2 追加了函数和状态码，但没有改变已有结构体布局。`openjoc_get_abi_version()` 返回 `(major << 16) | minor`。
 
 ABI 1.4 在 `openjoc_decoder_config` 中追加了 `custom_speaker_layout`。需要使用自定义几何时，把它设为内存中的 `openjoc_custom_speaker_layout`；其中有序的 `openjoc_custom_speaker` 数组包含有限的方位角/仰角（单位为度），以及 `OPENJOC_SPEAKER_FULL_RANGE` 或 `OPENJOC_SPEAKER_LFE` 角色。描述结构和其中的所有字符串只在 `openjoc_decoder_create` 调用期间借用；解码器会复制经过验证的布局，并通过输出标签报告相同的顺序。原有调用方将此字段留空即可继续使用预设行为。自定义布局的约定、坐标规则、校验限制以及 WAV/CAF 元数据边界，记录在[自定义扬声器布局](../using/custom-speaker-layouts.md)中。
 
 流式 API 的传输范围比直接 `openjoc_decoder` 更窄：`openjoc_stream_decoder_create` 要求自定义名称具有现有的 OpenJOC 到 FFmpeg 声道映射、映射后标识唯一，并且 LFE/全频角色一致。可表示的自定义定义保留原顺序并优先于预设字段；不支持的名称、别名冲突或角色不一致会在创建时、提交音频前返回 `OPENJOC_STATUS_INVALID_ARGUMENT`。流式 API 报告 FFmpeg 声道标签，不传输自定义角度。详见[自定义布局传输边界](rust-api.zh.md#custom-layout-transport-boundary)。
 
-`openjoc_decoder_config_init()` 仍仅初始化 ABI 1.3 前缀，调用方必须为该前缀提供足够可写空间；它不会写入 ABI 1.4 或之后追加的字段。ABI 1.4 调用方使用 `openjoc_decoder_config_init_v1_4()` 初始化自定义布局字段；ABI 1.6 调用方使用 `openjoc_decoder_config_init_v1_6()` 初始化精确的 v1.6 前缀并选择 HRTF；ABI 1.7 调用方使用 `openjoc_decoder_config_init_v1_7()` 初始化完整结构。保留的 v1.6 对齐字段可防止旧结构尾部填充被误读为启用新功能。
+`openjoc_decoder_config_init()` 仍仅初始化 ABI 1.3 前缀，调用方必须为该前缀提供足够可写空间；它不会写入 ABI 1.4 或之后追加的字段。ABI 1.4 调用方使用 `openjoc_decoder_config_init_v1_4()` 初始化自定义布局字段；ABI 1.6 调用方使用 `openjoc_decoder_config_init_v1_6()` 初始化精确的 v1.6 前缀并选择 HRTF；ABI 1.7 和 1.8 调用方使用 `openjoc_decoder_config_init_v1_7()` 初始化完整结构；1.8 没有扩展配置结构。保留的 v1.6 对齐字段可防止旧结构尾部填充被误读为启用新功能。
 
 ### 旧版初始化边界 {#legacy-initialization-boundary}
 
@@ -42,6 +42,56 @@ ABI 1.6 在 `openjoc_decoder_config` 末尾追加 `hrtf_preset`。值 `0` 选择
 ABI 1.7 追加 `listener_orientation_pull_samples`。值 `0` 保持现有固定听音者姿态的双耳路径；`1..=256` 显式启用实验性的设备无关 3DoF 听音者姿态接口，并限制每次拉取的输出采样点数。CLI、WASM、DirectShow/LAV 和默认路径不变。
 
 “实验性”表示 C 接口可能会在 OpenJOC 0.x 集成过程中继续演进，并不表示现有的解码器正确性声明被撤回。
+
+
+## 按需读取源位置事件
+
+ABI 1.8 新增独立的 V1 事件及批次结构和四个函数；原有 v1.7 配置、
+PCM、输出信息及实时检查结构布局均不变。通过 ABI 版本查询判断支持情况。
+默认关闭采集。调用 `openjoc_decoder_enable_object_positions` 或
+`openjoc_stream_decoder_enable_object_positions` 显式启用，不需要新配置
+初始化函数，也不需要改变输出模式。如需完整源时间线覆盖，应在提交第一份
+输入前启用；流式桥接会在延迟创建 JOC 会话时启用采集，reset 后保留该设置。
+
+在处理输入或接收输出后，通过同一串行解码线程调用对应
+`*_read_object_positions_v1` 函数。传入调用方拥有且互不重叠的 V1
+批次和事件缓冲区、各自精确的 `sizeof` 及事件容量。若存在待取事件，
+但事件缓冲区为空或容量不足，返回 `OPENJOC_STATUS_OUTPUT_PENDING`，
+只写批次信息（包括所需的 `pending_count`），不改写或消费事件。
+扩容后重试；成功复制返回 `OK` 且确认所有已复制的记录，返回批次的
+`pending_count` 此时为实际复制数量。空批次亦可成功；V1 结构尺寸
+不符时不写任一缓冲区。不会返回解码器内部的借用指针。
+
+待取队列最多保留 65,536 条位置记录。批次报告当前 `stream_epoch`
+中累计的 `dropped_count` 和 `unresolved_aus`。reset、flush 或已接受
+的不连续输入清空队列并开始新 epoch；中途启用不会恢复过去的观察，
+`coverage_start_sample` 仅在对应有效标志置位时有效。带内重建重置或
+拓扑变化推进 `topology_epoch`。把缺口或变化视作场景失效及恢复信号，
+不能把它当成所有无位置事件的拓扑变迁的无损日志。
+
+事件的 `object_index` 是 OAMD 内容前缀的槽位，并非原始 ADM ID 或 JOC
+重建行；`source_object_count` 包括非动态槽位。Bed、ISF 和 LFE 不产生
+位置事件。坐标属于已转换的房间坐标域：X 从左 0 到右 1，Y 从前 0 到后 1，
+Z 从耳高 0 到天花板 1（耳高以下为负）；无限远位置用房间边界交点。
+屏幕参照转换需要显式几何配置；ABI 1.8 不新增参考屏幕配置字段，
+现有 C 解码器默认仍未配置屏幕，不会臆造替代几何。只有置位
+`OPENJOC_OBJECT_POSITION_HAS_POSITION` 时坐标才有效；不活动记录的
+占位数值并非真实位置。`active` 描述元数据活动且增益非静音，而不是
+音频实测结果；处于静音但仍有位置的对象可以保留有效坐标。
+
+`announcement_sample` 是宣布更新的 AU 首采样点，`start_sample` 是
+更新实际生效的源采样点，`ramp_samples` 是元数据过渡时长，可跨 AU。
+这些时间均相对当前源片段，不是音频设备或渲染时钟。记录的
+`OPENJOC_OBJECT_POSITION_HAS_ANNOUNCEMENT_PTS` 标志表示宣布时已知的
+PTS 原点；完整 AU 解码器后补时间锚点不会使早先的未知值变成已知。
+批次另有带有效标志的当前原点及采样率。流式解码器保持既有更严格的时间戳
+约定，包括不允许在已经无时间戳的连续片段中途开始提供时间戳。
+
+此观察器记录的是已解码、宣布的源元数据，可能早于成功渲染或返回 PCM。
+主机应依据实际 PCM 时间、算法及设备延迟、队列与播放时钟调度显示；
+音频处理失败后遵循原有错误及 reset 约定，不能把队列中的元数据视为
+已渲染结果。这不是对象音量实测值、已插值的可听场景、网络协议或自动
+播放器界面。原有 C 解码接口、Rust 位置观察接口、CLI 和 PCM 契约保持不变。
 
 ## 所有权与调用方式
 
