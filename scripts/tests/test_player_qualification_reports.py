@@ -38,6 +38,10 @@ class PlayerQualificationReportTests(unittest.TestCase):
         self.archive_before = self.archive.read_bytes()
         self.fixtures = self.root / "fixtures"
         self.fixtures.mkdir()
+        self.objdump = self.root / "native-tools" / "objdump.exe"
+        self.objdump.parent.mkdir()
+        self.objdump.touch()
+        self.objdump.chmod(0o700)
 
     def arguments(self, report, platform="linux-x86_64"):
         return [
@@ -91,10 +95,44 @@ class PlayerQualificationReportTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", self.arguments(report, platform)), \
              mock.patch.object(qualifier, "run", side_effect=results), \
              mock.patch.object(qualifier, "run_windows_settings_io_roundtrip", return_value=(True, "driver passed")), \
-             mock.patch.object(qualifier.shutil, "which", return_value=None), \
+             mock.patch.object(qualifier.shutil, "which", side_effect=lambda name: str(self.objdump) if name == "objdump" else None), \
              contextlib.redirect_stdout(io.StringIO()) as output:
             code = qualifier.main()
         return code, json.loads(output.getvalue())
+
+    def test_windows_pe_tool_is_explicit_and_runtime_path_stays_isolated(self):
+        qualifier = load_qualifier()
+        report = self.root / "isolated.json"
+        verifier_output = "mpv.exe direct portable_config Lua menu autoload (no --config-dir): PASS\n"
+        harness_output = "\n".join(qualifier.GAIN_HARNESS_MARKERS.values())
+        with mock.patch.object(sys, "argv", self.arguments(report, "windows-x64")), \
+             mock.patch.object(qualifier.shutil, "which", side_effect=lambda name: str(self.objdump) if name == "objdump" else None), \
+             mock.patch.object(qualifier, "run", side_effect=[(0, verifier_output), (0, harness_output)]) as commands, \
+             mock.patch.object(qualifier, "run_windows_settings_io_roundtrip", return_value=(True, "driver passed")) as settings, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(qualifier.main(), 0)
+        verifier, harness = commands.call_args_list
+        self.assertEqual(verifier.args[0][-2:], ["--windows-objdump", str(self.objdump.resolve())])
+        self.assertNotIn("--windows-objdump", harness.args[0])
+        for env in (verifier.kwargs["env"], harness.kwargs["env"], settings.call_args.args[2]):
+            self.assertNotIn(str(self.objdump.parent.resolve()), env["PATH"])
+            self.assertNotIn(str(self.objdump.resolve()), env["PATH"])
+        self.assert_reports(report, report.with_suffix(".txt"), "QUALIFIED")
+
+    def test_windows_missing_host_pe_tool_blocks_before_any_package_command(self):
+        qualifier = load_qualifier()
+        report = self.root / "missing-objdump.json"
+        with mock.patch.object(sys, "argv", self.arguments(report, "windows-x64")), \
+             mock.patch.object(qualifier.shutil, "which", return_value=None), \
+             mock.patch.object(qualifier, "run") as commands, \
+             mock.patch.object(qualifier, "run_windows_settings_io_roundtrip") as settings, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(qualifier.main(), 1)
+        commands.assert_not_called()
+        settings.assert_not_called()
+        document = self.assert_reports(report, report.with_suffix(".txt"), "BLOCKED")
+        self.assertIn("requires host MinGW objdump", document["evidence"]["package_verifier"])
+        self.assertEqual(document["statuses"]["DEPENDENCIES"], "FAIL")
 
     def test_success_reporting_uses_distinct_paths_on_all_platforms(self):
         for platform in ("linux-x86_64", "macos-arm64", "windows-x64"):

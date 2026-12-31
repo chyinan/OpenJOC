@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +50,73 @@ class PlayerPackageUnicodePathTests(unittest.TestCase):
                 self.assertEqual(kwargs["cwd"], binary_dir)
             self.assertEqual(calls[0][0][1:], ["-f", "mpv.exe"])
             self.assertEqual(calls[1][0][1:], ["-p", "mpv.exe"])
+
+    def test_explicit_objdump_uses_trusted_absolute_tool_not_runtime_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_name:
+            base = Path(temporary_name)
+            root = base / "package"
+            root.mkdir()
+            tool = base / "host-tools" / "objdump.exe"
+            tool.parent.mkdir()
+            tool.touch()
+            tool.chmod(0o700)
+            executable = root / "mpv.exe"
+            executable.touch()
+            with mock.patch.object(player_package.shutil, "which", side_effect=AssertionError("unexpected PATH lookup")), \
+                 mock.patch.object(player_package, "run", return_value="DLL Name: KERNEL32.dll\n") as run:
+                objdump = player_package.resolve_windows_objdump(root, tool)
+                self.assertEqual(player_package.pe_imports(executable, objdump=objdump), ["KERNEL32.dll"])
+                run.assert_called_once_with([str(tool.resolve()), "-p", "mpv.exe"], cwd=root)
+
+    def test_explicit_objdump_rejects_invalid_or_untrusted_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_name:
+            base = Path(temporary_name)
+            root = base / "package"
+            root.mkdir()
+            bundled = root / "objdump.exe"
+            bundled.touch()
+            bundled.chmod(0o700)
+            for path in (Path("objdump.exe"), base / "missing.exe", base, bundled):
+                with self.subTest(path=path), self.assertRaises(SystemExit):
+                    player_package.resolve_windows_objdump(root, path)
+            if os.name != "nt":
+                not_executable = base / "not-executable"
+                not_executable.touch()
+                with self.assertRaises(SystemExit):
+                    player_package.resolve_windows_objdump(root, not_executable)
+
+    def test_windows_objdump_option_rejected_on_other_platforms(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_name:
+            for platform in ("linux-x86_64", "macos-arm64"):
+                with self.subTest(platform=platform):
+                    result = subprocess.run([
+                        sys.executable, str(ROOT / "scripts" / "player-package.py"), "verify",
+                        "--root", temporary_name, "--platform", platform,
+                        "--windows-objdump", sys.executable,
+                    ], capture_output=True, text=True, check=False)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("--windows-objdump is only valid on windows-x64", result.stderr)
+
+    def test_dependency_closure_uses_explicit_tool_and_still_rejects_missing_dll(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_name:
+            root = Path(temporary_name)
+            binary_dir = root / "bin"
+            binary_dir.mkdir()
+            exe = binary_dir / "mpv.exe"
+            dll = binary_dir / "synthetic-test-dependency.dll"
+            exe.touch()
+            dll.touch()
+            tool = str(root.parent / "objdump.exe")
+            def imports(owner, *, objdump):
+                self.assertEqual(objdump, tool)
+                return [dll.name] if owner == exe.resolve() else ["KERNEL32.dll"]
+            with mock.patch.object(player_package, "pe_imports", side_effect=imports):
+                bundled, external = player_package.verify_windows_dependency_closure_from_roots(root, [exe], objdump=tool)
+                self.assertEqual(bundled, [dll.name])
+                self.assertEqual(external, ["KERNEL32.dll"])
+                dll.unlink()
+                with self.assertRaisesRegex(SystemExit, "missing bundled PE dependency"):
+                    player_package.verify_windows_dependency_closure_from_roots(root, [exe], objdump=tool)
 
     def test_objdump_uses_byte_identical_copy_for_unicode_pe_basename(self) -> None:
         with tempfile.TemporaryDirectory(prefix="OpenJOC package — 日本語 ") as temporary_name:

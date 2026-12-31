@@ -203,6 +203,9 @@ def main() -> int:
     harness_ok = False
     direct_gui_config_ok = args.platform != "windows-x64"
     settings_io_roundtrip_ok = args.platform != "windows-x64"
+    # Capture the build-host PE inspector before isolating the runtime PATH.
+    # Its absolute path is passed only to the static verifier, not the player.
+    host_objdump = shutil.which("objdump") if args.platform == "windows-x64" else None
 
     with tempfile.TemporaryDirectory(prefix="openjoc-player-qualification-") as temporary_name:
         temporary = pathlib.Path(temporary_name)
@@ -253,7 +256,12 @@ def main() -> int:
             "--platform", args.platform, "--run-smoke", "--missing-dependency-smoke",
         ]
         verifier.extend(["--fixture", str(fixtures / "joc.single.ec3")])
-        code, output = run(verifier, cwd=root, env=env)
+        if args.platform == "windows-x64" and host_objdump is None:
+            code, output = 1, "package verification: Windows PE audit requires host MinGW objdump"
+        else:
+            if host_objdump is not None:
+                verifier.extend(["--windows-objdump", str(pathlib.Path(host_objdump).resolve())])
+            code, output = run(verifier, cwd=root, env=env)
         evidence["package_verifier"] = clean_output(output, temporary, fixtures)
         if code == 0:
             package_ok = True
