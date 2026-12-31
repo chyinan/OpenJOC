@@ -104,18 +104,20 @@ cygpath() { printf '%s\n' "$2"; }
         }
         for override, message in (
             ({}, ""),
+            ({"RUST_SYSROOT": "/UCRT64"}, ""),
             ({"MSYSTEM": "MINGW64"}, "requires the MSYS2 UCRT64 environment"),
             ({"MINGW_PREFIX": "/mingw64"}, "requires the MSYS2 UCRT64 environment"),
             ({"BAD_TOOL": "cargo"}, "requires a native UCRT64 cargo"),
             ({"PACKAGE_OWNER": "mingw-w64-x86_64-rust"}, "Install the MSYS2 native"),
             ({"RUST_SYSROOT": "/runner/rustup"}, "Rust sysroot is outside UCRT64"),
+            ({"RUST_SYSROOT": "/ucrt64/other"}, "Rust sysroot is outside UCRT64"),
         ):
             with self.subTest(override=override):
                 result = subprocess.run(
                     ["bash", "-c", doubles + preflight], text=True, capture_output=True,
                     env={**valid, **override},
                 )
-                self.assertEqual(result.returncode, 1 if override else 0, result.stderr)
+                self.assertEqual(result.returncode, 1 if message else 0, result.stderr)
                 self.assertIn(message, result.stderr)
 
     @unittest.skipIf(os.name == "nt", "POSIX PE import command doubles run on Unix runners")
