@@ -96,7 +96,8 @@ done
 }
 sysroot=$(cygpath -am "$(rustc --print sysroot)")
 prefix=$(cygpath -am "$MINGW_PREFIX")
-[[ "${sysroot,,}" == "${prefix,,}" ]] || {
+# Compare Windows paths case-insensitively, even in the Bash 3.2 Unix test harness.
+(shopt -s nocasematch && [[ "$sysroot" == "$prefix" ]]) || {
     echo "Rust sysroot is outside UCRT64: $sysroot" >&2
     exit 1
 }
