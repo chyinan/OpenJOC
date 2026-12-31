@@ -367,15 +367,31 @@ pub(crate) fn interpolate_matrix_with_timing(
 
     let channels = previous.len();
     let mut matrix = vec![vec![[0.0; QMF_SUBBANDS]; channels]; timeslots];
+    let mut band_for_subband = [0_usize; QMF_SUBBANDS];
+    for (subband, band) in band_for_subband.iter_mut().enumerate() {
+        *band = usize::from(qmf_subband_to_parameter_band(
+            band_count,
+            u8::try_from(subband).unwrap_or(u8::MAX),
+        )?);
+    }
     for channel in 0..channels {
-        for subband in 0..QMF_SUBBANDS {
-            let parameter_band = usize::from(qmf_subband_to_parameter_band(
-                band_count,
-                u8::try_from(subband).unwrap_or(u8::MAX),
-            )?);
+        // A band's old subband values need not be uniform after a band-count
+        // change. Only reuse arithmetic when every operand is bit-identical,
+        // including the old coefficient's signed zero / NaN payload.
+        let mut subband = 0;
+        while subband < QMF_SUBBANDS {
+            let parameter_band = band_for_subband[subband];
+            let old_bits = previous[channel][subband].to_bits();
+            let mut end = subband + 1;
+            while end < QMF_SUBBANDS
+                && band_for_subband[end] == parameter_band
+                && previous[channel][end].to_bits() == old_bits
+            {
+                end += 1;
+            }
             for (timeslot, slot) in matrix.iter_mut().enumerate() {
                 if let MatrixTiming::SinglePrecision { previous_available } = timing {
-                    slot[channel][subband] = single_precision_coefficient(
+                    let value = single_precision_coefficient(
                         timeslot,
                         previous_available.then_some(previous[channel][subband]),
                         points[0][channel][parameter_band],
@@ -383,13 +399,14 @@ pub(crate) fn interpolate_matrix_with_timing(
                         slope,
                         offsets,
                     );
+                    slot[channel][subband..end].fill(value);
                     continue;
                 }
                 let timeslot_one =
                     f64::from(u32::try_from(timeslot + 1).map_err(|_| {
                         ReconstructionError::InvalidTimeslotCount { count: timeslots }
                     })?);
-                slot[channel][subband] = match slope {
+                let value = match slope {
                     Slope::Smooth if points.len() == 1 => {
                         let delta = points[0][channel][parameter_band] - previous[channel][subband];
                         previous[channel][subband] + timeslot_one * delta / timeslot_denominator
@@ -437,7 +454,9 @@ pub(crate) fn interpolate_matrix_with_timing(
                         }
                     }
                 };
+                slot[channel][subband..end].fill(value);
             }
+            subband = end;
         }
     }
     let last = points
@@ -446,10 +465,7 @@ pub(crate) fn interpolate_matrix_with_timing(
     let mut carry_forward_coefficients = vec![[0.0; QMF_SUBBANDS]; channels];
     for (channel_output, channel_last) in carry_forward_coefficients.iter_mut().zip(last) {
         for (subband, output) in channel_output.iter_mut().enumerate() {
-            let parameter_band = usize::from(qmf_subband_to_parameter_band(
-                band_count,
-                u8::try_from(subband).unwrap_or(u8::MAX),
-            )?);
+            let parameter_band = band_for_subband[subband];
             *output = channel_last[parameter_band];
         }
     }
@@ -556,4 +572,238 @@ fn validate_symbols(symbols: &[u16], steps: u16) -> Result<(), ReconstructionErr
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod interpolation_run_tests {
+    use super::*;
+
+    // Independent pre-broadcast scalar oracle: visit every subband using its own
+    // previous coefficient and original arithmetic. Only the unchanged binary32
+    // helper is shared; do not use run discovery in the oracle.
+    fn conformance_scalar(
+        old: f64,
+        points: &[f64],
+        slot: usize,
+        slots: usize,
+        slope: Slope,
+        offsets: &[Option<u8>],
+    ) -> f64 {
+        let one = (slot + 1) as f64;
+        match slope {
+            Slope::Smooth if points.len() == 1 => old + one * (points[0] - old) / slots as f64,
+            Slope::Smooth => {
+                let midpoint = slots / 2;
+                if slot < midpoint {
+                    old + one * (points[0] - old) / midpoint as f64
+                } else {
+                    points[0]
+                        + (slot - midpoint + 1) as f64 * (points[1] - points[0])
+                            / (slots - midpoint) as f64
+                }
+            }
+            Slope::Steep => {
+                if slot < usize::from(offsets[0].unwrap()) {
+                    old
+                } else if points.len() == 2 && slot >= usize::from(offsets[1].unwrap()) {
+                    points[1]
+                } else {
+                    points[0]
+                }
+            }
+        }
+    }
+
+    fn assert_sample_bits(actual: f64, expected: f64) {
+        if expected.is_nan() {
+            // NaN payload propagation is not a cross-platform PCM contract.
+            assert!(actual.is_nan());
+        } else {
+            assert_eq!(actual.to_bits(), expected.to_bits());
+        }
+    }
+
+    #[test]
+    fn coefficient_runs_match_scalar_oracle_across_changed_band_grids() {
+        let mut previous = vec![[0.0; QMF_SUBBANDS]; 2];
+        // Advance the same carry state through every grid. Both a prior coarse
+        // grid subdivided by a new grid and a new wider band with unequal
+        // previous subbands must behave exactly like individual calculations.
+        for old_grid in JocBandCount::ALL {
+            let old_bands = usize::from(old_grid.value());
+            let old_point = vec![
+                (0..2)
+                    .map(|c| {
+                        (0..old_bands)
+                            .map(|b| (c * 5 + b) as f64 / 9.0 - 1.0)
+                            .collect()
+                    })
+                    .collect(),
+            ];
+            previous = interpolate_matrix_with_timing(
+                &old_point,
+                &previous,
+                Slope::Smooth,
+                &[None],
+                old_grid,
+                24,
+                MatrixTiming::Conformance,
+            )
+            .unwrap()
+            .next_previous;
+            for new_grid in JocBandCount::ALL {
+                let bands = usize::from(new_grid.value());
+                for slope in [Slope::Smooth, Slope::Steep] {
+                    for count in [1, 2] {
+                        let points: Vec<Vec<Vec<f64>>> = (0..count)
+                            .map(|n| {
+                                (0..2)
+                                    .map(|c| {
+                                        (0..bands)
+                                            .map(|b| (n * 3 + c * 5 + b) as f64 / 11.0 - 1.0)
+                                            .collect()
+                                    })
+                                    .collect()
+                            })
+                            .collect();
+                        let offsets = if count == 1 {
+                            vec![Some(8)]
+                        } else {
+                            vec![Some(8), Some(17)]
+                        };
+                        for timing in [
+                            MatrixTiming::Conformance,
+                            MatrixTiming::SinglePrecision {
+                                previous_available: false,
+                            },
+                            MatrixTiming::SinglePrecision {
+                                previous_available: true,
+                            },
+                        ] {
+                            let actual = interpolate_matrix_with_timing(
+                                &points, &previous, slope, &offsets, new_grid, 24, timing,
+                            )
+                            .unwrap();
+                            for (c, row) in previous.iter().enumerate() {
+                                for (subband, old) in row.iter().copied().enumerate() {
+                                    let b = usize::from(
+                                        qmf_subband_to_parameter_band(new_grid, subband as u8)
+                                            .unwrap(),
+                                    );
+                                    let scalar_points =
+                                        points.iter().map(|p| p[c][b]).collect::<Vec<_>>();
+                                    assert_sample_bits(
+                                        actual.next_previous[c][subband],
+                                        *scalar_points.last().unwrap(),
+                                    );
+                                    for (slot, actual_slot) in actual.matrix.iter().enumerate() {
+                                        let expected = match timing {
+                                            MatrixTiming::Conformance => conformance_scalar(
+                                                old,
+                                                &scalar_points,
+                                                slot,
+                                                24,
+                                                slope,
+                                                &offsets,
+                                            ),
+                                            MatrixTiming::SinglePrecision {
+                                                previous_available,
+                                            } => single_precision_coefficient(
+                                                slot,
+                                                previous_available.then_some(old),
+                                                scalar_points[0],
+                                                scalar_points.get(1).copied(),
+                                                slope,
+                                                &offsets,
+                                            ),
+                                        };
+                                        assert_sample_bits(actual_slot[c][subband], expected);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn coefficient_runs_do_not_confuse_signed_zeros_special_values_or_unequal_previous() {
+        let values = [
+            -0.0,
+            0.0,
+            f64::from_bits(1),
+            -f64::from_bits(1),
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::from_bits(0x7ff8_0000_0000_0034),
+            f64::from_bits(0x7ff8_0000_0000_0035),
+            1.0,
+            -1.0,
+        ];
+        let previous = [std::array::from_fn(|i| values[(i / 2) % values.len()])];
+        for slope in [Slope::Smooth, Slope::Steep] {
+            for count in [1, 2] {
+                let points: Vec<Vec<Vec<f64>>> =
+                    (0..count).map(|n| vec![vec![values[n]]]).collect();
+                let offsets = if count == 1 {
+                    vec![Some(8)]
+                } else {
+                    vec![Some(8), Some(17)]
+                };
+                for timing in [
+                    MatrixTiming::Conformance,
+                    MatrixTiming::SinglePrecision {
+                        previous_available: false,
+                    },
+                    MatrixTiming::SinglePrecision {
+                        previous_available: true,
+                    },
+                ] {
+                    for slots in [1, 7, 24] {
+                        if !matches!(timing, MatrixTiming::Conformance) && slots != 24 {
+                            continue;
+                        }
+                        let actual = interpolate_matrix_with_timing(
+                            &points,
+                            &previous,
+                            slope,
+                            &offsets,
+                            JocBandCount::One,
+                            slots,
+                            timing,
+                        )
+                        .unwrap();
+                        for (subband, old) in previous[0].iter().copied().enumerate() {
+                            assert_sample_bits(actual.next_previous[0][subband], values[count - 1]);
+                            for (slot, actual_slot) in actual.matrix.iter().enumerate() {
+                                let expected = match timing {
+                                    MatrixTiming::Conformance => conformance_scalar(
+                                        old,
+                                        &values[..count],
+                                        slot,
+                                        slots,
+                                        slope,
+                                        &offsets,
+                                    ),
+                                    MatrixTiming::SinglePrecision { previous_available } => {
+                                        single_precision_coefficient(
+                                            slot,
+                                            previous_available.then_some(old),
+                                            values[0],
+                                            values.get(1).copied().filter(|_| count == 2),
+                                            slope,
+                                            &offsets,
+                                        )
+                                    }
+                                };
+                                assert_sample_bits(actual_slot[0][subband], expected);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
