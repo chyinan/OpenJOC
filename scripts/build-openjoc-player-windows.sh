@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# MSYS2/MinGW-w64 Windows player build. Run from a MINGW64 shell on a clean
+# MSYS2/MinGW-w64 Windows player build. Run from a UCRT64 shell on a clean
 # Windows runner; the resulting ZIP is extract-and-run and keeps every non-
 # system DLL adjacent to mpv.exe.
 
@@ -78,11 +78,38 @@ sha256_file() {
     exit 1
 }
 
-for command in cargo rustc git make pkg-config meson ninja x86_64-w64-mingw32-gcc objdump python3; do
+[[ ${MSYSTEM:-} == UCRT64 && ${MINGW_PREFIX:-} == /ucrt64 ]] || {
+    echo "Windows player build requires the MSYS2 UCRT64 environment" >&2
+    exit 1
+}
+for command in cargo rustc pkg-config meson ninja x86_64-w64-mingw32-gcc objdump luajit ffmpeg ffprobe; do
+    path=$(command -v "$command") || { echo "missing UCRT64 command: $command" >&2; exit 1; }
+    [[ "$path" == "$MINGW_PREFIX/bin/"* ]] || {
+        echo "Windows player build requires a native UCRT64 $command (found $path)" >&2
+        exit 1
+    }
+done
+[[ "$(pacman -Qoq "$MINGW_PREFIX/bin/rustc.exe")" == mingw-w64-ucrt-x86_64-rust &&
+   "$(pacman -Qoq "$MINGW_PREFIX/bin/cargo.exe")" == mingw-w64-ucrt-x86_64-rust ]] || {
+    echo "Install the MSYS2 native mingw-w64-ucrt-x86_64-rust package, not rustup's GNU std" >&2
+    exit 1
+}
+sysroot=$(cygpath -am "$(rustc --print sysroot)")
+prefix=$(cygpath -am "$MINGW_PREFIX")
+[[ "${sysroot,,}" == "${prefix,,}" ]] || {
+    echo "Rust sysroot is outside UCRT64: $sysroot" >&2
+    exit 1
+}
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+# Explicitly scope pkg-config to the selected native environment; no inherited
+# MSVCRT/MINGW64 directories may participate in this build.
+export PKG_CONFIG_PATH="$MINGW_PREFIX/lib/pkgconfig"
+export PKG_CONFIG_LIBDIR="$MINGW_PREFIX/lib/pkgconfig:$MINGW_PREFIX/share/pkgconfig"
+for command in git make python3; do
     command -v "$command" >/dev/null || { echo "missing MSYS2 command: $command" >&2; exit 1; }
 done
 if ! pkg-config --exists luajit; then
-    echo "Windows player build requires the LuaJIT pkg-config file; install mingw-w64-x86_64-luajit in MINGW64" >&2
+    echo "Windows player build requires the LuaJIT pkg-config file; install mingw-w64-ucrt-x86_64-luajit in UCRT64" >&2
     exit 1
 fi
 if ! git -C "$repo_root" diff --quiet; then
@@ -129,7 +156,8 @@ echo '::endgroup::'
 echo '::group::OpenJOC C ABI'
 phase=OPENJOC_C_ABI
 rust_target=x86_64-pc-windows-gnu
-rustup target add "$rust_target"
+rustc -vV
+gcc --version | head -n 1
 cargo build --manifest-path "$repo_root/Cargo.toml" -p openjoc-capi --release --target "$rust_target" --locked
 openjoc_prefix="$work/prefix/openjoc"
 "$repo_root/integrations/ffmpeg/native/stage-openjoc.sh" "$openjoc_prefix" "$rust_target"
@@ -157,13 +185,13 @@ phase=MPV_CONFIGURE_BUILD
 mpv_prefix="$work/prefix/mpv"
 (
     cd "$work"
-    PKG_CONFIG_PATH="$ffmpeg_prefix/lib/pkgconfig:$openjoc_prefix/lib/pkgconfig:/mingw64/lib/pkgconfig" \
+    PKG_CONFIG_PATH="$ffmpeg_prefix/lib/pkgconfig:$openjoc_prefix/lib/pkgconfig:$MINGW_PREFIX/lib/pkgconfig" \
     MSYS2_ARG_CONV_EXCL='--prefix=' meson setup "$work/build/mpv" "$mpv_source" --prefix=/usr --buildtype=release \
         -Dtests=false -Dmanpage-build=disabled -Dhtml-build=disabled -Dpdf-build=disabled -Dlua=luajit
 )
-PATH="$openjoc_prefix/bin:$ffmpeg_prefix/bin:/mingw64/bin:$PATH" \
+PATH="$openjoc_prefix/bin:$ffmpeg_prefix/bin:$MINGW_PREFIX/bin:$PATH" \
     meson compile -C "$work/build/mpv" -j "${CARGO_BUILD_JOBS:-2}"
-PATH="$openjoc_prefix/bin:$ffmpeg_prefix/bin:/mingw64/bin:$PATH" \
+PATH="$openjoc_prefix/bin:$ffmpeg_prefix/bin:$MINGW_PREFIX/bin:$PATH" \
     DESTDIR="$mpv_prefix" meson install -C "$work/build/mpv"
 cp "$mpv_prefix/usr/bin/mpv.exe" "$work/stage/bin/mpv.exe"
 cp "$mpv_prefix/usr/bin/mpv.com" "$work/stage/bin/mpv.com"
@@ -171,15 +199,37 @@ echo '::endgroup::'
 
 echo '::group::Windows package assembly and dependency audit'
 phase=DLL_CLOSURE_AND_PACKAGE
+# Inspect direct imports of the independently built native components. This
+# catches a wrong GNU sysroot/linker even if Windows happens to load both CRTs.
+for image in "$openjoc_prefix/bin/openjoc_capi.dll" "$ffmpeg_prefix/bin/ffmpeg.exe" \
+    "$ffmpeg_prefix"/bin/*.dll "$mpv_prefix/usr/bin/mpv.exe" "$mpv_prefix/usr/bin/mpv.com"; do
+    # MSYS2's working-directory handling preserves Unicode paths for native
+    # objdump; pass the ASCII image basename just like the closure verifier.
+    imports=$(cd "$(dirname "$image")" && objdump -p "$(basename "$image")" | awk '/DLL Name:/ { print tolower($3) }')
+    if grep -Fxq msvcrt.dll <<< "$imports"; then
+        echo "ERROR: legacy MSVCRT direct import in UCRT64 component: $image" >&2
+        exit 1
+    fi
+    # Console wrapper and DLLs may not directly use the C runtime. The
+    # principal Rust/C executables still need a positive UCRT import.
+    case "${image##*/}" in
+        openjoc_capi.dll|ffmpeg.exe|mpv.exe)
+            grep -Eq '^(ucrtbase[.]dll|api-ms-win-crt-.*[.]dll)$' <<< "$imports" || {
+                echo "ERROR: expected UCRT import in $image" >&2
+                exit 1
+            }
+            ;;
+    esac
+done
 cp "$openjoc_prefix/bin/openjoc_capi.dll" "$work/stage/bin/openjoc_capi.dll"
 for file in "$ffmpeg_prefix"/bin/*.dll; do [[ -f "$file" ]] && cp "$file" "$work/stage/bin/"; done
 
 python3 "$repo_root/scripts/player-package.py" bundle \
     --stage-root "$work/stage" --output "$output" --platform windows-x64 \
     --search-dir "$ffmpeg_prefix/bin" --search-dir "$openjoc_prefix/bin" \
-    --search-dir /mingw64/bin --ffmpeg-source "$ffmpeg_source" \
+    --search-dir "$MINGW_PREFIX/bin" --ffmpeg-source "$ffmpeg_source" \
     --mpv-source "$mpv_source" --private-prefix "$work" \
-    --toolchain "$(rustc -vV | tr '\n' '; '); compiler=$(x86_64-w64-mingw32-gcc --version | head -n 1); msys2=$(uname -srv)" \
+    --toolchain "$(rustc -vV | tr '\n' '; '); compiler=$(x86_64-w64-mingw32-gcc --version | head -n 1); msys2=$MSYSTEM $(uname -srv)" \
     "${release_args[@]}"
 echo '::endgroup::'
 
