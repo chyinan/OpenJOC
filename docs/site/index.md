@@ -25,7 +25,7 @@ OpenJOC is an open-source, clean-room **E-AC-3 JOC Object decoder and spatial re
 
 -   :material-headphones: **Render binaural output**
 
-    Virtualize a speaker field to two-channel headphone output with the bundled SADIE II D1 HRTF or a supported local SOFA file.
+    Virtualize a speaker field to two-channel headphone output with the bundled SADIE II D1/KU100 or D2/KEMAR HRTFs, or a supported local SOFA file.
 
 -   :material-file-music: **Export reconstructed ADM**
 
@@ -33,7 +33,7 @@ OpenJOC is an open-source, clean-room **E-AC-3 JOC Object decoder and spatial re
 
 -   :material-language-rust: **Embed the decoder**
 
-    Use the Rust session API or the versioned C ABI. FFmpeg, GStreamer, mpv, and Windows LAV adapters share the same core session boundary.
+    Use the [Rust session API](reference/rust-api.md), the [versioned C ABI](reference/c-abi.md), or the [Python API](reference/python-api.md) for raw EC-3 to NumPy PCM. FFmpeg, GStreamer, mpv, and Windows LAV adapters share the same core decoder/renderer.
 
 </div>
 
@@ -47,7 +47,7 @@ OpenJOC is an open-source, clean-room **E-AC-3 JOC Object decoder and spatial re
 | Use the OpenJOC mpv Player Bundle | [mpv settings and playback](using/mpv-openjoc.md) |
 | Understand object identity | [Decoded Objects vs authored Objects](concepts/decoded-vs-authored-objects.md) |
 | Export ADM for another tool | [Reconstructed ADM export](using/reconstructed-adm-export.md) |
-| Integrate OpenJOC into software | [Rust API](reference/rust-api.md) or [C ABI](reference/c-abi.md) |
+| Integrate OpenJOC into software | [Rust API](reference/rust-api.md), [C ABI](reference/c-abi.md), or [Python API](reference/python-api.md) |
 
 ## Current release
 

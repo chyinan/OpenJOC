@@ -5,7 +5,8 @@ OpenJOC's core is a Rust workspace with platform-neutral decode, scene, renderer
 | Surface | Current scope |
 | --- | --- |
 | CLI and Rust API | Build from the workspace on the targets supported by the current Rust toolchain and the selected optional dependencies. |
-| Release assets | macOS arm64, Windows x86_64, and GNU/Linux x86_64 are the current release targets. |
+| CLI and C SDK release assets | macOS arm64, Windows x86_64, and GNU/Linux x86_64 are the current release targets. |
+| [Python API](../reference/python-api.md) | Native wheels are built and tested on Windows x86-64, Linux x86-64 (manylinux_2_28), macOS arm64 and macOS Intel; Python 3.10+. Check the index for published versions; not every older OS version has been runtime-tested. |
 | Speaker renderer | Preset and custom geometry render to OpenJOC-owned WAV/CAF output, subject to the [output contract](../reference/output-formats.md). |
 | Binaural renderer | Two-channel virtual-speaker output using the built-in SADIE II D1/KU100 or SADIE II D2/KEMAR profile, or a supported local SOFA file. |
 | FFmpeg | External bridge and a separate native `libopenjoc` wrapper for custom FFmpeg builds; stock FFmpeg is not modified by installing OpenJOC. |

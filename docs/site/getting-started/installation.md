@@ -2,6 +2,12 @@
 
 You can install from crates.io, use a release archive, or build the CLI from the repository. The crates.io route needs Cargo and Rust 1.89 or newer, the minimum version the workspace declares.
 
+For Python applications, use the native Python wheel rather than the CLI or C SDK archive.
+
+## Python package
+
+Install an available version from [PyPI](https://pypi.org/project/openjoc/) with `python -m pip install openjoc`, or use a compatible wheel supplied by the project. The package requires Python 3.10+ and NumPy; it includes the native decoder and both built-in HRTFs. Registry publication is separate from GitHub Releases, so check availability before installing. See the [Python API guide](../reference/python-api.md) for platforms, examples and limitations.
+
 ## crates.io
 
 The CLI and its library crates use the same release version. Check [crates.io](https://crates.io/crates/openjoc-cli) for the available versions; a GitHub Release can precede registry publication.

@@ -20,7 +20,7 @@ OpenJOC 是一个独立的实验性互操作项目。不声明得到 Dolby 的�
 ## 输入与流式处理
 
 - JOC 渲染采用 48 kHz。原始 E-AC-3，以及普通 ISO BMFF 容器中支持随机访问的输入，只有在文档规定的拓扑和访问单元边界内才会被接受。显式 CMAF JOC 适配器可在调用方提供并通过校验 `ec-3`/`dec3` 轨道元数据后处理分片样本；通用 CLI 不会仅凭容器品牌推断 JOC。
-- Rust `OpenJocSession` 的数据包接口每次接收一个完整的 General JOC 访问单元：I0 加按顺序排列的 D0..D7，受公开最大值约束。解复用、任意字节拆分，以及一次传入多个访问单元，属于有界的 C 流式解码器或框架适配器负责的范围。
+- Rust `OpenJocSession` 的数据包接口每次接收一个完整的 General JOC 访问单元：I0 加按顺序排列的 D0..D7，受公开最大值约束。任意字节拆分和一次传入多个访问单元由有界的 C 流式解码器、其 Python 绑定或框架适配器处理，不属于该 Rust 数据包接口；原始码流 API 的容器解复用由主机负责。
 - CMAF Annex E.3 仍限制为 E-AC-3 I0 加可选 D0，每个同步帧包含六个 audio block，每个 sample 为完整的 1,536 个采样，并遵循 `ec-3`/`dec3` 轨道约定。原始 AC-3 Annex-J I0 组合不纳入标准 CMAF JOC 声明；Type 2 不扩展从属子流支持。容器元数据会交叉校验，但不会替代带内 JOC classifier。
 - 标准 flat-7.X 仅由 JOC downmix index 1、七个 JOC 输入和 `L R C Ls Rs Lrs Rrs` Table-47 组装共同识别。JOC reconstruction 使用 I0+D0..Dn 组装后的七输入 plane。通过绑定检查且含前置 LFE 和 15 个动态对象时，实体 Stereo 使用独立 I0 兼容下混；8、12 等较少对象数使用包含对象重建的混音；当组装后的 Flat-7.X plane 是 Stereo 的选定输入时，规范矩阵会以现有同侧 surround 规则接纳独立的 Lrs/Rrs rear-surround 输入，不会把它们重命名为 Ls/Rs。
 - Flat-7.X 的显式 `Lb/Rb` 不会自动折叠到 5.1 输出策略；当目标没有精确的 `Lb/Rb` 路由时，语义结果为 `UnsupportedRoute`。
@@ -62,6 +62,7 @@ OpenJOC 是一个独立的实验性互操作项目。不声明得到 Dolby 的�
 ## API 与集成
 
 - C ABI 1.7 在 OpenJOC 0.x 期间仍是实验性的。公共头文件、结构体大小、所有权规则、数值状态码和兼容初始化函数共同构成接口约定；ABI 仍可能演进。
+- [Python API](../reference/python-api.md) 支持将原始 EC-3 码流或文件解码为 NumPy PCM，并提供分类和实时诊断快照；不暴露容器解复用、离线对象位置／ADM 导出、显式参考屏幕几何或实验性姿态控制。
 - 外部 FFmpeg 桥接是供其他程序嵌入的接口，不是针对已安装 `ffmpeg` 可执行文件的独立插件。原生 `libopenjoc` 解码器需要使用打过补丁的定制 FFmpeg 构建，并且必须显式选择 JOC。
 - GStreamer 使用 OpenJOC 专用的实验性 caps 特性，需要匹配的主机运行时，不会全局修改已安装的 GStreamer。
 - mpv 和 OpenJOC Player Bundles 是项目提供的定制构建，不是官方上游的 mpv 或 FFmpeg 发行版。物理多声道播放仍需要音频输出和设备能够接受请求的声道映射。
