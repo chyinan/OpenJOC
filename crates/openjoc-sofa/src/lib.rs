@@ -604,6 +604,43 @@ struct NetcdfFile<'a> {
     variables: Vec<Variable>,
 }
 
+// A measurement shares its leading chunk slab with neighbouring measurements.
+// For an inner-split grid, retaining only some of a slab can leave every row
+// rereading all its chunks. Leave the normal cache unchanged if the entire
+// working set cannot be retained within the original validated scratch cap.
+fn ir_chunk_cache(
+    shape: &[u64],
+    chunks: &[u64],
+    chunk_bytes: u64,
+    chunk_limit: u64,
+    default: hdf5_pure::ChunkCacheConfig,
+) -> Option<hdf5_pure::ChunkCacheConfig> {
+    if shape.len() != 3
+        || shape[0] < 2
+        || shape[1] != 2
+        || chunks.len() != 3
+        || chunks[0] < 2
+        || chunks.contains(&0)
+    {
+        return None;
+    }
+    let slots = shape[1..]
+        .iter()
+        .zip(&chunks[1..])
+        .try_fold(1_u64, |slots, (length, chunk)| {
+            slots.checked_mul(length.div_ceil(*chunk))
+        })?;
+    let bytes = chunk_bytes.checked_mul(slots)?;
+    let bytes = usize::try_from(bytes).ok()?;
+    if slots > default.max_slots() as u64
+        || bytes <= default.max_bytes()
+        || bytes as u64 > chunk_limit
+    {
+        return None;
+    }
+    Some(default.with_max_bytes(bytes))
+}
+
 impl<'a> NetcdfFile<'a> {
     fn parse(data: &'a [u8], limits: SofaLoadLimits) -> Result<Self, SofaError> {
         if data.len() < 8 {
@@ -687,7 +724,7 @@ impl<'a> NetcdfFile<'a> {
                     resolved = Some((path, dataset));
                 }
             }
-            let Some((_path, dataset)) = resolved else {
+            let Some((path, mut dataset)) = resolved else {
                 continue;
             };
             let shape = dataset
@@ -735,6 +772,26 @@ impl<'a> NetcdfFile<'a> {
                     .min(16 * 1024 * 1024);
                 if chunk_bytes > chunk_limit {
                     return Err(SofaError::ResourceLimitExceeded("HDF5 chunk bytes"));
+                }
+                // Data.IR walks one measurement at a time. Keep a full
+                // overlapping row slab in the existing chunk cache if it fits
+                // the same validated scratch ceiling; do not preload the
+                // dataset or increase the number of cached slots.
+                if name == "Data.IR"
+                    && let Some(cache) = ir_chunk_cache(
+                        &shape,
+                        &chunk_shape,
+                        chunk_bytes,
+                        chunk_limit,
+                        dataset.chunk_cache_config(),
+                    )
+                {
+                    dataset = hdf5
+                        .dataset_with_options(
+                            path,
+                            hdf5_pure::DatasetAccessProperties::new().with_chunk_cache(cache),
+                        )
+                        .map_err(|_| SofaError::InvalidContainer("HDF5 dataset dimensions"))?;
                 }
             }
             let attrs = read_hdf5_attributes(
@@ -827,44 +884,12 @@ impl<'a> NetcdfFile<'a> {
         Ok(values)
     }
 
-    fn copy_values_into(
+    fn copy_netcdf_values_into(
         &self,
         variable: &Variable,
         first_value: usize,
         output: &mut [f64],
     ) -> Result<(), SofaError> {
-        if let Some(dataset) = &variable.hdf5_dataset {
-            let shape = self.shape(variable);
-            if shape.len() != 3 || output.is_empty() {
-                return Err(SofaError::InvalidDimension(
-                    "Data.IR must have shape [M,R,N]".to_string(),
-                ));
-            }
-            let row_len = shape[1]
-                .checked_mul(shape[2])
-                .ok_or(SofaError::ResourceLimitExceeded("variable values"))?;
-            let row = first_value / row_len;
-            let within_row = first_value % row_len;
-            let end = within_row
-                .checked_add(output.len())
-                .ok_or(SofaError::ResourceLimitExceeded("variable values"))?;
-            if end > row_len {
-                return Err(SofaError::TruncatedContainer);
-            }
-            let row_values = dataset
-                .read_f64_rows(
-                    u64::try_from(row)
-                        .map_err(|_| SofaError::ResourceLimitExceeded("HDF5 row index"))?,
-                    1,
-                )
-                .map_err(|_| SofaError::InvalidContainer("HDF5 variable data"))?;
-            output.copy_from_slice(
-                row_values
-                    .get(within_row..end)
-                    .ok_or(SofaError::TruncatedContainer)?,
-            );
-            return Ok(());
-        }
         let width = type_width(variable.ty)
             .ok_or(SofaError::UnsupportedAttributeType(variable.name.clone()))?;
         let byte_start = first_value
@@ -893,6 +918,42 @@ impl<'a> NetcdfFile<'a> {
             .ok_or(SofaError::TruncatedContainer)?;
         for (value, chunk) in output.iter_mut().zip(bytes.chunks_exact(width)) {
             *value = netcdf_number(variable.ty, chunk, &variable.name)?;
+        }
+        Ok(())
+    }
+
+    // A measurement contains both ears. Keep HDF5 reads in measurement order:
+    // reading an entire Data.IR first changes both the scratch footprint and
+    // the point at which later corrupt data would be reported.
+    fn copy_ir_measurement_into(
+        &self,
+        ir: &Variable,
+        measurement: usize,
+        receivers: [usize; 2],
+        outputs: [&mut [f64]; 2],
+    ) -> Result<(), SofaError> {
+        let taps = outputs[0].len();
+        debug_assert_eq!(outputs[1].len(), taps);
+        if let Some(dataset) = &ir.hdf5_dataset {
+            let row_values = dataset
+                .read_f64_rows(
+                    u64::try_from(measurement)
+                        .map_err(|_| SofaError::ResourceLimitExceeded("HDF5 row index"))?,
+                    1,
+                )
+                .map_err(|_| SofaError::InvalidContainer("HDF5 variable data"))?;
+            for (receiver, output) in receivers.into_iter().zip(outputs) {
+                let offset = receiver * taps;
+                output.copy_from_slice(
+                    row_values
+                        .get(offset..offset + taps)
+                        .ok_or(SofaError::TruncatedContainer)?,
+                );
+            }
+        } else {
+            for (receiver, output) in receivers.into_iter().zip(outputs) {
+                self.copy_netcdf_values_into(ir, (measurement * 2 + receiver) * taps, output)?;
+            }
         }
         Ok(())
     }
@@ -1330,15 +1391,14 @@ fn validate_and_build(
         }
         let mut left = vec![0.0; pair_len];
         let mut right = vec![0.0; pair_len];
-        file.copy_values_into(
+        file.copy_ir_measurement_into(
             ir,
-            (measurement * receivers + left_receiver) * taps,
-            &mut left[left_delay..left_len],
-        )?;
-        file.copy_values_into(
-            ir,
-            (measurement * receivers + right_receiver) * taps,
-            &mut right[right_delay..right_len],
+            measurement,
+            [left_receiver, right_receiver],
+            [
+                &mut left[left_delay..left_len],
+                &mut right[right_delay..right_len],
+            ],
         )?;
         let pair = HrirPair::new_with_delays(sample_rate, left, right, [left_delay, right_delay])
             .map_err(|_| {
@@ -4164,5 +4224,92 @@ mod orientation_index_tests {
                     + indexed.index.nodes.capacity() * std::mem::size_of::<DirectionNode>()
             );
         }
+    }
+}
+
+// Exercise the real dependency cache, not a mock or a timing threshold.
+#[cfg(test)]
+mod ir_chunk_cache_tests {
+    use super::*;
+    #[test]
+    fn row_slab_cache_uses_existing_validated_bounds_and_slots() {
+        let default = hdf5_pure::ChunkCacheConfig::new();
+        let budget = 16 * 1024 * 1024;
+        for (shape, chunks, bytes, limit) in [
+            ([64, 2, 2048], [64, 1, 1024], 512 * 1024, 1024 * 1024), // slab exceeds user limit
+            ([64, 2, 2048], [64, 1, 128], 64 * 1024, budget),        // needs 32 slots
+            ([64, 2, 2048], [1, 2, 2048], 32 * 1024, budget),
+            ([64, 2, 2048], [64, 0, 1024], 0, budget),
+            ([64, 2, 2048], [u64::MAX, 1, 1024], u64::MAX, budget),
+        ] {
+            assert!(ir_chunk_cache(&shape, &chunks, bytes, limit, default).is_none());
+        }
+        let cache =
+            ir_chunk_cache(&[64, 2, 2048], &[64, 1, 1024], 512 * 1024, budget, default).unwrap();
+        assert_eq!(cache.max_bytes(), 2 * 1024 * 1024);
+        assert_eq!(cache.max_slots(), default.max_slots());
+    }
+
+    #[test]
+    fn compressed_tiled_rows_share_one_bounded_cache() {
+        const MEASUREMENTS: usize = 129;
+        const CHUNK_MEASUREMENTS: u64 = 64;
+        const TAPS: usize = 2048;
+        let values = (0..MEASUREMENTS * 2 * TAPS)
+            .map(|i| i as f64)
+            .collect::<Vec<_>>();
+        let mut builder = hdf5_pure::FileBuilder::new();
+        builder
+            .create_dataset("Data.IR")
+            .with_f64_data(&values)
+            .with_shape(&[MEASUREMENTS as u64, 2, TAPS as u64])
+            .with_chunks(&[CHUNK_MEASUREMENTS, 1, 1024])
+            .with_shuffle()
+            .with_deflate(3);
+        let bytes = builder.finish().unwrap();
+        let file = hdf5_pure::File::from_bytes(bytes.clone()).unwrap();
+        let netcdf = NetcdfFile::from_hdf5(&bytes, &file, SofaLoadLimits::default()).unwrap();
+        let ir = netcdf.variable("Data.IR").unwrap();
+        let mut ears = [vec![0.; TAPS], vec![0.; TAPS]];
+        for m in 0..MEASUREMENTS {
+            let [left, right] = &mut ears;
+            netcdf
+                .copy_ir_measurement_into(ir, m, [1, 0], [left, right])
+                .unwrap();
+            let start = m * 2 * TAPS;
+            assert_eq!(right, &values[start..start + TAPS]);
+            assert_eq!(left, &values[start + TAPS..start + 2 * TAPS]);
+        }
+        let dataset = ir.hdf5_dataset.as_ref().unwrap();
+        let stats = dataset.chunk_cache_stats();
+        assert_eq!(stats.misses(), 12);
+        assert_eq!(stats.evictions(), 8);
+        assert_eq!(stats.cached_bytes(), 2 * 1024 * 1024);
+        assert_eq!(stats.cached_chunks(), 4);
+        assert!(stats.cached_bytes() <= dataset.chunk_cache_config().max_bytes());
+
+        // A smaller user ceiling can still admit every individual chunk
+        // without admitting the complete working set. Do not reject a file
+        // merely because the optional cache cannot retain the whole slab.
+        let limits = SofaLoadLimits {
+            max_file_bytes: 1024 * 1024,
+            ..SofaLoadLimits::default()
+        };
+        assert!(bytes.len() as u64 <= limits.max_file_bytes);
+        let restricted = NetcdfFile::from_hdf5(&bytes, &file, limits).unwrap();
+        let ir = restricted.variable("Data.IR").unwrap();
+        let [left, right] = &mut ears;
+        restricted
+            .copy_ir_measurement_into(ir, MEASUREMENTS - 1, [1, 0], [left, right])
+            .unwrap();
+        assert_eq!(left, &values[values.len() - TAPS..]);
+        assert_eq!(
+            ir.hdf5_dataset
+                .as_ref()
+                .unwrap()
+                .chunk_cache_config()
+                .max_bytes(),
+            hdf5_pure::ChunkCacheConfig::new().max_bytes()
+        );
     }
 }
