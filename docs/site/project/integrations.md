@@ -1,5 +1,7 @@
 # Integrations
 
+For direct embedding, use the [Rust API](../reference/rust-api.md), [C ABI](../reference/c-abi.md), or [Python API](../reference/python-api.md) (raw EC-3 to NumPy PCM).
+
 The adapters own transport, host lifecycle, and output negotiation. OpenJOC owns E-AC-3/JOC decode, scene construction, spatial rendering, output semantics, latency, and drain state.
 
 The repository keeps adapter-specific contracts in their natural locations rather than copying them into a second manually maintained specification. Use these links for the current implementation detail:

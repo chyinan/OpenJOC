@@ -55,9 +55,10 @@ bit-identical Reference Player output, or proprietary renderer fidelity.
   short-block JOC corpus is claimed.
 - The Rust `OpenJocSession` packet API accepts one complete General JOC access
   unit per push: I0 plus ordered D0..D7 dependents, within the bounded public
-  maximum. Demuxing, arbitrary byte fragmentation, and multiple AUs per call
-  belong to the bounded C stream decoder or framework adapters, not that Rust
-  packet contract.
+  maximum. Arbitrary byte fragmentation and multiple AUs per call belong to
+  the bounded C stream decoder, its Python binding or framework adapters,
+  not that Rust packet contract. Container demuxing is a host responsibility for
+  these raw-stream APIs.
 - CMAF Annex E.3 remains limited to E-AC-3 I0 plus optional D0, with six blocks
   per syncframe, complete 1,536-sample samples, and the `ec-3`/`dec3` track
   contract. The legacy original-syntax AC-3 Annex-J I0 combination is outside
@@ -217,6 +218,10 @@ bit-identical Reference Player output, or proprietary renderer fidelity.
 - C ABI 1.7 is experimental during the OpenJOC 0.x line. The public header,
   structure sizes, ownership rules, numeric statuses, and compatibility
   initializers are the contract; ABI evolution remains possible.
+- The [Python API](../reference/python-api.md) provides raw EC-3 stream/file
+  decoding to NumPy PCM, classification and live diagnostic snapshots. Container
+  demuxing, offline object-position/ADM export, explicit reference-screen geometry
+  and experimental orientation control are not exposed by this binding.
 - The external FFmpeg bridge is an embedding surface, not an out-of-tree
   plugin for an installed `ffmpeg` executable. The native `libopenjoc`
   decoder requires a patched custom FFmpeg build and explicit positive JOC

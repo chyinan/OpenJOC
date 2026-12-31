@@ -10,7 +10,8 @@ OpenJOC 是一个独立的 Rust 解码器，支持文档范围内的 E-AC-3 JOC 
 - `openjoc render-joc`：扬声器或双耳渲染；
 - `openjoc export-adm`：导出重建的 ADM BWF 表示；
 - `openjoc inspect` 和 `openjoc decode`：查看元数据和重建诊断信息；
-- Rust `OpenJocSession` 会话 API 和带版本的 C ABI：嵌入应用；
+- `openjoc export-positions`：流式导出对象元数据，不输出音频；
+- [Rust `OpenJocSession` 会话 API](../reference/rust-api.md)、[带版本的 C ABI](../reference/c-abi.md) 和 [Python API](../reference/python-api.md)：嵌入应用；Python 接收原始 EC-3 并返回 NumPy PCM；
 - 项目提供的 FFmpeg、GStreamer、mpv 和 Windows DirectShow/LAV 集成。
 
 这里有两个需要先分清的概念：

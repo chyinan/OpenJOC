@@ -3,6 +3,8 @@
 
 # 集成
 
+直接嵌入应用时，可选择 [Rust API](../reference/rust-api.md)、[C ABI](../reference/c-abi.md) 或 [Python API](../reference/python-api.md)（原始 EC-3 到 NumPy PCM）。
+
 适配器负责数据传输、主机生命周期和输出协商；OpenJOC 负责 E-AC-3/JOC 解码、场景构建、空间渲染、输出语义、延迟和排空状态。
 
 仓库把各适配器的约定保留在它们自然所属的位置，而不是复制成另一份需要手动同步的规范。当前实现细节请使用以下链接：

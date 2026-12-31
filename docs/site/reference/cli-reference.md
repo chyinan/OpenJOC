@@ -29,6 +29,7 @@ When syntax changes, re-run these help commands with the current CLI executable.
 ```text
 openjoc inspect <FILE> [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]
 openjoc decode <FILE> -o <DIR> [--downmix <FILE> | --internal-base] [--streaming]
+openjoc export-positions <INPUT.ec3> -o <FILE> [--format jsonl|csv] [--overwrite]
 openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--overwrite]
 openjoc validate-adm <FILE> [--json]
 openjoc self-test [--fixture <JOC.ec3>]
@@ -59,6 +60,15 @@ usage: openjoc inspect <FILE> [--json] [--aus] [--objects] [--emdf] [--verbose] 
 - `--trim-config-count N` overrides the normative OAMD trim configuration count; the default is 9.
 
 `inspect` exits zero when traversal completes, including when the report contains malformed metadata. Consumers should inspect `validation` and `diagnostics`, not only the exit code. A truncated or unreadable compressed stream emits its safely known partial report and exits nonzero.
+
+## `export-positions`
+
+```sh
+openjoc export-positions input.ec3 -o positions.jsonl
+openjoc export-positions input.ec3 -o positions.csv --format csv
+```
+
+This bounded metadata-only path reads a raw E-AC-3 stream, not a movie container, and does not synthesize PCM. JSON Lines is the default (`--format jsonl`); CSV contains a header and one row per update. Existing output requires `--overwrite`. Timestamps are source sample points, not a movie timeline; object indices are OAMD slots rather than authored ADM IDs. See the [stream inspector schema and event semantics](https://github.com/chyinan/OpenJOC/blob/master/docs/stream-inspector.md#streaming-object-positions).
 
 ## `render-joc`
 

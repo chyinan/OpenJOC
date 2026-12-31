@@ -7,7 +7,8 @@ The main user-facing surfaces are:
 - `openjoc render-joc` for speaker or binaural rendering;
 - `openjoc export-adm` for a reconstructed ADM BWF representation;
 - `openjoc inspect` and `openjoc decode` for metadata and reconstruction diagnostics;
-- the Rust `OpenJocSession` API and versioned C ABI for embedding;
+- `openjoc export-positions` for streaming object metadata without audio output;
+- the [Rust `OpenJocSession` API](../reference/rust-api.md), [versioned C ABI](../reference/c-abi.md), and [Python API](../reference/python-api.md) for embedding; Python accepts raw EC-3 and returns NumPy PCM;
 - project-provided FFmpeg, GStreamer, mpv, and Windows DirectShow/LAV integrations.
 
 The project has two important semantic boundaries:

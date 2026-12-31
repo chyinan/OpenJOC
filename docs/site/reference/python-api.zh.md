@@ -110,4 +110,4 @@ with openjoc.Decoder() as decoder:
 
 ## 限制
 
-本绑定不支持 MP4/M4A/MKV 自动解封装、普通 AC-3 或已解码 PCM 输入、离线完整对象轨迹或 ADM 导出。头部追踪与四元数更新需要另行处理原生的版本化 preparer/pull 生命周期，当前未提供 Python 接口。离线 `inspect`、`export-positions`、`export-adm`、容器等高级工作流仍可使用原生 CLI。
+本绑定不支持 MP4/M4A/MKV 自动解封装、普通 AC-3 或已解码 PCM 输入、离线完整对象轨迹或 ADM 导出，也不提供显式参考屏幕几何配置。头部追踪与四元数更新需要另行处理原生的版本化 preparer/pull 生命周期，当前未提供 Python 接口。离线 `inspect`、`export-positions`、`export-adm`、容器等高级工作流仍可使用原生 CLI。

@@ -21,7 +21,7 @@ Download the [latest release](https://github.com/chyinan/OpenJOC/releases/latest
 - two-channel virtual-speaker binaural rendering with SADIE II D1/KU100 (default) and D2/KEMAR built-in profiles, or a supported local SOFA file;
 - experimental, device-independent 3DoF head-tracking interface for dynamic binaural rendering, accepting external head orientation through the Rust/C APIs (opt-in);
 - reconstructed ADM BWF interoperability export for decoded JOC Objects with supported OAMD movement, within an exact documented profile;
-- Rust and versioned C ABI embedding surfaces;
+- [Rust crates](docs/site/reference/rust-api.md), the [versioned C ABI](docs/site/reference/c-abi.md), and the [Python binding](bindings/python/README.md) for embedding (raw EC-3 to NumPy PCM in Python);
 - project-provided FFmpeg, GStreamer, mpv, and Windows DirectShow/LAV integrations.
 
 Read the [capability matrix](docs/site/project/capabilities.md) for the evidence boundary behind each claim.
@@ -36,7 +36,9 @@ openjoc --version
 cargo add openjoc-api
 ```
 
-The default install embeds the SADIE II D1/KU100 and D2/KEMAR HRTFs. No extra HRTF download is required for binaural rendering. `openjoc-cli` is the package name; `openjoc` is the command.
+For Python projects, see the [Python installation and API guide](bindings/python/README.md) for platform wheels and the conditional PyPI installation path.
+
+The default CLI install embeds the SADIE II D1/KU100 and D2/KEMAR HRTFs. No extra HRTF download is required for binaural rendering. `openjoc-cli` is the package name; `openjoc` is the command.
 
 Download the ordinary platform archive for the standalone CLI (with the
 built-in HRTFs, documentation and third-party notices). C ABI integrations

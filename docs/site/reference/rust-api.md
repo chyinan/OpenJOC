@@ -4,6 +4,8 @@
 experimental, with decoder and renderer semantics bounded by the current
 capability and limitation contracts.
 
+For Python applications that need raw EC-3 streaming and NumPy PCM, use the [Python API](python-api.md); it wraps the bounded C stream decoder rather than the Rust complete-AU packet API.
+
 ## Lifecycle
 
 ```rust

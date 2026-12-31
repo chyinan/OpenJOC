@@ -5,6 +5,12 @@
 
 你可以从 crates.io 安装，也可以使用发行版压缩包，或者从仓库源代码构建 CLI。crates.io 这种方式需要 Cargo 和 Rust 1.89 或更新版本，这是工作区声明的最低支持版本。
 
+Python 应用应使用独立的原生 wheel，而不是 CLI 或 C SDK 压缩包。
+
+## Python 包
+
+所需版本在 [PyPI](https://pypi.org/project/openjoc/) 发布后，使用 `python -m pip install openjoc` 安装，也可以安装项目提供的兼容 wheel。Python 包要求 Python 3.10+ 和 NumPy，内置原生解码库与两套 HRTF。PyPI 与 GitHub Release 分别发布，安装前请核对版本是否可用。平台、示例与限制详见 [Python API](../reference/python-api.md)。
+
 ## crates.io
 
 CLI 与库 crate 使用相同的发布版本号。GitHub Release 可能早于 crate 上架，可安装版本请以 [crates.io](https://crates.io/crates/openjoc-cli) 为准。

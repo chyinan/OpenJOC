@@ -7,6 +7,8 @@ default/reference profile) and `SADIE II — KEMAR`. Custom SOFA files remain su
 different non-individual HRTFs because HRTF perception depends strongly on
 individual anatomy; no profile is claimed to be best for everyone.
 
+The [Python API](../reference/python-api.md) exposes these presets through `hrtf="D1"` or `hrtf="D2"`, and local SOFA data through `sofa` in binaural mode.
+
 See the [built-in HRTF record](https://github.com/chyinan/OpenJOC/blob/master/docs/hrtf.md)
 for provenance, license, source hashes, and the preparation record.
 

@@ -98,6 +98,8 @@ The C ABI 1.4 appends `custom_speaker_layout` to
 creation. Existing preset callers can leave it null. The ABI does not require
 temporary JSON files.
 
+The [Python API](../reference/python-api.md) accepts ordered `Speaker` definitions in memory. It uses the C stream bridge, so only recognized transport channel labels are accepted there.
+
 For custom physical layouts, WAV is written as deterministic, truthful
 unmasked PCM in the declared channel order; a
 standard WAVEFORMATEXTENSIBLE speaker mask would falsely claim standard

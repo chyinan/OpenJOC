@@ -50,6 +50,18 @@ openjoc validate-adm reconstructed.wav
 
 导出器还会在同一目录生成 `.adm-report.json`。如果要在 DAW 或互操作流程中使用该文件，请先阅读[重建 ADM 导出](../using/reconstructed-adm-export.md)。
 
+## 使用 Python 解码
+
+安装兼容的 [Python 包](../reference/python-api.md) 后，可直接将原始 EC-3 文件解码为 NumPy 数组：
+
+```python
+import openjoc
+track = openjoc.decode_file("input.ec3", layout="7.1.4")
+print(track.pcm.shape, track.channel_labels)
+```
+
+长音轨请使用 `iter_file`。Python 绑定要求调用方自行解封装 MP4/M4A；上面的 CLI 示例使用原生容器处理路径。
+
 ## 下一步
 
 - 扬声器设置：[扬声器渲染](../using/speaker-rendering.md)

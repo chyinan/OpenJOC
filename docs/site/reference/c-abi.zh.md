@@ -5,6 +5,8 @@
 
 可分发的头文件是[canonical `openjoc.h` 头文件](https://github.com/chyinan/OpenJOC/blob/master/crates/openjoc-capi/include/openjoc.h)。它由项目手动维护，内容确定，并由仓库冒烟脚本分别用 C 和 C++ 编译。该 crate 通过 Cargo 构建 `rlib`、静态库和动态库目标。C 集成请使用匹配平台的独立 `openjoc-sdk-<版本>-<平台>` 发行包（从 v0.23.0 之后的版本开始，普通 CLI 包不再附带 SDK）。SDK 包包含 `include/openjoc.h`、位于 `lib/` 的静态库、共享库或导入库，以及 Windows 平台下位于 `bin/` 的运行时 DLL。`.rlib` 是 Rust 内部构建产物，不是主要的 C 调用库。
 
+如需内置原生流式解码库的 Python 接口，请参阅 [Python API](python-api.md)。该绑定不暴露所有 C ABI 函数。
+
 ## ABI 策略
 
 ABI 版本为 `1.7-experimental`，与 OpenJOC 软件包版本彼此独立。重大改动可能破坏结构布局或所有权规则，需要增加 ABI 主版本号。小版本新增内容必须追加字段或函数，并保持已有字段的含义不变。配置、PCM 帧和输出信息结构体都包含 `struct_size`；调用方必须初始化它们，生产者必须拒绝尺寸更小的结构体。ABI 次版本 1 追加了 `dialnorm_mode` 字段。调用方声明的前缀若在 `dialnorm_mode` 之前结束，则使用 `OPENJOC_DIALNORM_DEFAULT`。历史 ABI 1.0 的结构大小并非在所有目标上都能标识这个前缀，详见下方[旧版初始化边界](#legacy-initialization-boundary)。ABI 1.2 追加了函数和状态码，但没有改变已有结构体布局。`openjoc_get_abi_version()` 返回 `(major << 16) | minor`。

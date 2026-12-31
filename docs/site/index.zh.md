@@ -29,7 +29,7 @@ OpenJOC 是一个使用 Rust 编写的开源、以净室方式开发的 **E-AC-3
 
 -   :material-headphones: **生成双耳输出**
 
-    使用内置 SADIE II D1 HRTF，或受支持的本地 SOFA 文件，把虚拟扬声器场渲染成双声道耳机输出。
+    使用内置 SADIE II D1/KU100 或 D2/KEMAR HRTF，或受支持的本地 SOFA 文件，把虚拟扬声器场渲染成双声道耳机输出。
 
 -   :material-file-music: **导出重建 ADM**
 
@@ -37,7 +37,7 @@ OpenJOC 是一个使用 Rust 编写的开源、以净室方式开发的 **E-AC-3
 
 -   :material-language-rust: **嵌入解码器**
 
-    使用 Rust 会话 API 或带版本的 C ABI。FFmpeg、GStreamer、mpv 和 Windows LAV 适配器都基于同一套核心会话接口。
+    通过 [Rust 会话 API](reference/rust-api.md)、[带版本的 C ABI](reference/c-abi.md) 或 [Python API](reference/python-api.md) 嵌入解码器（Python 将原始 EC-3 解码为 NumPy PCM）。FFmpeg、GStreamer、mpv 和 Windows LAV 适配器共享同一核心解码器与渲染器。
 
 </div>
 
@@ -51,7 +51,7 @@ OpenJOC 是一个使用 Rust 编写的开源、以净室方式开发的 **E-AC-3
 | 使用 OpenJOC mpv 播放器软件包 | [mpv 设置与播放](using/mpv-openjoc.zh.md) |
 | 理解对象身份 | [解码对象与创作对象](concepts/decoded-vs-authored-objects.md) |
 | 为其他工具导出 ADM | [重建 ADM 导出](using/reconstructed-adm-export.md) |
-| 将 OpenJOC 集成到软件中 | [Rust API](reference/rust-api.md) 或 [C ABI](reference/c-abi.md) |
+| 将 OpenJOC 集成到软件中 | [Rust API](reference/rust-api.md)、[C ABI](reference/c-abi.md) 或 [Python API](reference/python-api.md) |
 
 ## 当前版本
 

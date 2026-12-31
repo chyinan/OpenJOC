@@ -5,6 +5,8 @@
 
 `openjoc-api` 提供当前的高级嵌入式接口。它仍是实验性的，解码器和渲染器的语义受当前能力矩阵与限制约定约束。
 
+需要原始 EC-3 流式解码与 NumPy PCM 的 Python 应用可使用 [Python API](python-api.md)；它调用受限的 C 流式解码器，而非 Rust 的完整 AU 数据包接口。
+
 ## 生命周期
 
 ```rust

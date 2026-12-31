@@ -47,7 +47,7 @@ ObjectScene。已有规则支持的拼接若重建行数不变仍可解码，但
 固定诊断 WAV 写入器会拒绝。对受支持的源重建段，使用
 `openjoc export-adm input.ec3 -o output.wav` 直接导出 ADM，或使用
 `openjoc render-joc input.ec3 --layout 7.1.4 -o output.wav` 输出物理声道 PCM。
-仅提取对象元数据时可使用 `export-positions`。
+仅提取对象元数据时可使用 [`export-positions`](../reference/cli-reference.md#export-positions)。
 
 两种诊断解码模式均在成功后才发布目标目录；失败清理暂存目录，不修改已存在的目标。
 

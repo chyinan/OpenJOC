@@ -47,6 +47,18 @@ openjoc validate-adm reconstructed.wav
 
 The exporter also writes an adjacent `.adm-report.json`. Read [Reconstructed ADM export](../using/reconstructed-adm-export.md) before using the file in a DAW or interchange workflow.
 
+## Decode from Python
+
+With a compatible [Python package](../reference/python-api.md) installed, decode a raw EC-3 file directly to a NumPy array:
+
+```python
+import openjoc
+track = openjoc.decode_file("input.ec3", layout="7.1.4")
+print(track.pcm.shape, track.channel_labels)
+```
+
+Use `iter_file` for long inputs. In the Python binding, MP4/M4A must be demuxed by the caller; the CLI examples above use the native container path.
+
 ## Pick the right next page
 
 - Speaker setup: [Speaker rendering](../using/speaker-rendering.md)

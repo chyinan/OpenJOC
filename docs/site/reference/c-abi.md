@@ -10,6 +10,8 @@ exposes `include/openjoc.h` and the static/shared or import libraries in
 `lib/`; on Windows the runtime DLL is under `bin/`. The `.rlib` is an
 internal Rust artifact, not the primary C consumer library.
 
+For a Python interface that bundles the native stream decoder, see the [Python API](python-api.md). Not every C ABI function is exposed by that binding.
+
 ## ABI policy
 
 The ABI is `1.7-experimental`, independent of the OpenJOC package version.

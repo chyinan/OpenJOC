@@ -2,6 +2,8 @@
 
 OpenJOC keeps renderer semantics and container semantics separate. The selected output extension controls the container, but it does not change the rendered PCM.
 
+The [Python API](python-api.md) returns float32 NumPy PCM with semantic channel labels, not WAV or CAF files. The caller chooses how to store or play those samples.
+
 For speaker-layout rendering, both `.wav` and `.caf` support `22.2`; the
 containers record its channel identities differently:
 

@@ -45,7 +45,7 @@ can be decoded, but a changed reconstruction-row cardinality is rejected
 by the diagnostic WAV writer. For supported source epochs use direct
 `openjoc export-adm input.ec3 -o output.wav` for the reconstructed ADM, or
 `openjoc render-joc input.ec3 --layout 7.1.4 -o output.wav` for physical PCM.
-For object metadata only, use `export-positions`.
+For object metadata only, use [`export-positions`](../reference/cli-reference.md#export-positions).
 
 Both diagnostic decode modes publish the requested directory only after
 success. Failures remove their staging directory and leave an existing

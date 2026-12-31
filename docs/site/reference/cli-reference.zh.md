@@ -25,6 +25,7 @@ CLI 源码 `crates/openjoc-cli/src/main.rs` 仍是唯一准确信息来源。语
 ```text
 openjoc inspect <FILE> [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]
 openjoc decode <FILE> -o <DIR> [--downmix <FILE> | --internal-base] [--streaming]
+openjoc export-positions <INPUT.ec3> -o <FILE> [--format jsonl|csv] [--overwrite]
 openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--overwrite]
 openjoc validate-adm <FILE> [--json]
 openjoc self-test [--fixture <JOC.ec3>]
@@ -55,6 +56,15 @@ usage: openjoc inspect <FILE> [--json] [--aus] [--objects] [--emdf] [--verbose] 
 - `--trim-config-count N` 覆盖规范中的 OAMD trim 配置数量；默认值为 9。
 
 当遍历完整结束时，`inspect` 返回零，即使报告中包含格式错误的元数据。调用方应检查 `validation` 和 `diagnostics`，不要只看退出码。压缩流被截断或无法读取时，程序会输出安全可知的部分报告并返回非零。
+
+## `export-positions`
+
+```sh
+openjoc export-positions input.ec3 -o positions.jsonl
+openjoc export-positions input.ec3 -o positions.csv --format csv
+```
+
+此有界元数据路径只读取原始 E-AC-3 码流，不读取电影容器，也不合成 PCM。默认格式为 JSON Lines（`--format jsonl`）；CSV 包含表头及每次更新对应的记录。覆盖已有文件需要 `--overwrite`。时间戳是源采样点，不是电影时间线；对象索引代表 OAMD 槽位，不是原始 ADM ID。详见[流检查器字段及事件语义](https://github.com/chyinan/OpenJOC/blob/master/docs/stream-inspector.md#streaming-object-positions)。
 
 ## `render-joc`
 
