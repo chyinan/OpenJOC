@@ -2863,20 +2863,17 @@ impl JocSpatialBridge {
             || self.schedulers.len() != active_count * layout.active_channel_count();
         let reset_routes =
             route_shape_changed || matches!(result.transition, SpatialBindingTransition::Init);
-        let mut next_schedulers = if reset_routes {
-            (0..active_count * layout.active_channel_count())
-                .map(|_| GainScheduler::new())
-                .collect::<Vec<_>>()
-        } else {
-            self.schedulers.clone()
-        };
-        let mut next_targets = if reset_routes {
-            vec![vec![0.0; layout.active_channel_count()]; active_count]
-        } else {
-            self.targets.clone()
-        };
-        let refresh_targets = reset_routes || result.event;
-        if refresh_targets {
+        if reset_routes || result.event {
+            let mut next_schedulers = if reset_routes {
+                vec![GainScheduler::new(); active_count * layout.active_channel_count()]
+            } else {
+                self.schedulers.clone()
+            };
+            let mut next_targets = if reset_routes {
+                vec![vec![0.0; layout.active_channel_count()]; active_count]
+            } else {
+                self.targets.clone()
+            };
             for (index, target) in next_targets.iter_mut().enumerate() {
                 let record = &snapshot.records[index];
                 if record.active {
@@ -2918,8 +2915,60 @@ impl JocSpatialBridge {
             }
         }
 
-        for output in &mut *outputs {
-            output.fill(0.0);
+        if block_length == 0 {
+            return Ok(());
+        }
+        // For each output sample, visit coordinates in their original order.
+        // Loop over contiguous planes rather than asking every zero/constant
+        // scheduler to re-emit the same gain for every sample.
+        let channel_count = layout.active_channel_count();
+        // All validated layouts are nonempty. Leave the empty case to the
+        // original loop so an invalid shape cannot cause a zero-sized chunk.
+        if channel_count != 0 {
+            let mut next = self.schedulers.clone();
+            for (input, routes) in coordinates.iter().zip(next.chunks_exact_mut(channel_count)) {
+                for (output, route) in outputs.iter_mut().zip(routes) {
+                    let moving = if route.remaining_quanta != 0 {
+                        (route
+                            .remaining_quanta
+                            .saturating_mul(Q32 as u64)
+                            .saturating_sub(route.phase as u64))
+                        .min(block_length as u64) as usize
+                    } else {
+                        0
+                    };
+                    for (out, &x) in output[..moving].iter_mut().zip(*input) {
+                        let gain = route.next_sample();
+                        if gain != 0.0 {
+                            *out += gain * x;
+                        }
+                    }
+                    // Even a fully silent route must become target exactly at
+                    // its next settled sample, just like next_sample().
+                    if moving < block_length {
+                        route.current = route.target;
+                        let gain = route.target;
+                        if gain != 0.0 {
+                            for (out, &x) in output[moving..].iter_mut().zip(&input[moving..]) {
+                                *out += gain * x;
+                            }
+                        }
+                    }
+                }
+            }
+            // Under IEEE arithmetic a nonfinite sum cannot become finite by
+            // adding later contributions. Cold replay preserves exact error
+            // choice, partial sibling planes, and scheduler state at failure.
+            if outputs
+                .iter()
+                .all(|plane| plane.iter().all(|x| x.is_finite()))
+            {
+                self.schedulers = next;
+                return Ok(());
+            }
+            for output in &mut *outputs {
+                output.fill(0.0);
+            }
         }
         for sample in 0..block_length {
             for (coordinate, input_plane) in coordinates.iter().take(active_count).enumerate() {
@@ -3080,4 +3129,278 @@ fn validate_block_shapes(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod route_accumulation_tests {
+    use super::*;
+
+    fn layout(channel_count: usize, reversed: bool) -> SpatialLayout {
+        let channels = (0..channel_count)
+            .map(|index| SpatialLayoutChannel {
+                identity: format!("output-{index}"),
+                enabled: true,
+                lfe: false,
+            })
+            .collect();
+        let nodes = (0..2)
+            .map(|index| {
+                let mut vector = vec![0.0; channel_count];
+                vector[if reversed { 1 - index } else { index }] = 1.0;
+                SpatialLayoutNode {
+                    knot_indices: vec![index],
+                    vector,
+                }
+            })
+            .collect();
+        SpatialLayout::new(channels, vec![vec![0.0, 1.0]], nodes, vec![]).unwrap()
+    }
+
+    fn scheduler_bits(scheduler: &GainScheduler) -> (u64, u64, u64, u64, usize) {
+        (
+            scheduler.current.to_bits(),
+            scheduler.target.to_bits(),
+            scheduler.delta.to_bits(),
+            scheduler.remaining_quanta,
+            scheduler.phase,
+        )
+    }
+
+    // Independent sample-major oracle for the accumulation stage. The empty
+    // block initializes exactly the same metadata without advancing a ramp.
+    fn reference_accumulate(
+        bridge: &mut JocSpatialBridge,
+        inputs: &[&[f64]],
+        outputs: &mut [Vec<f64>],
+    ) -> Result<(), SpatialBridgeError> {
+        let channels = outputs.len();
+        let active = bridge.binding.snapshot().unwrap().active_count;
+        for sample in 0..outputs[0].len() {
+            for (coordinate, input) in inputs.iter().take(active).enumerate() {
+                for (channel, output) in outputs.iter_mut().enumerate() {
+                    let gain = bridge.schedulers[coordinate * channels + channel].next_sample();
+                    if gain != 0.0 {
+                        let value = output[sample] + gain * input[sample];
+                        output[sample] = value;
+                        if !value.is_finite() {
+                            output.fill(0.0);
+                            return Err(SpatialBridgeError::NonFiniteOutput { channel, sample });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn route_planes_match_sample_order_across_ramps_shape_changes_and_overflow() {
+        let mut overflow_count = 0;
+        for seed in 0..12 {
+            let mut actual = JocSpatialBridge::new();
+            let mut reference = JocSpatialBridge::new();
+            let topology = SpatialTopologySnapshot {
+                dynamic_records: (0..4)
+                    .map(|index| SpatialBindingRecord {
+                        descriptor: SpatialDescriptor::new(
+                            SpatialSourceClass::DynamicPoint,
+                            format!("object-{index}"),
+                            vec![f64::from(index % 3) / 2.0],
+                        ),
+                        scalar: f64::from(index + 2),
+                        active: index != 3,
+                    })
+                    .collect(),
+                ..SpatialTopologySnapshot::default()
+            };
+            for step in 0..24 {
+                // Keep a single owner through reuse, layout/shape changes,
+                // zero/extra coordinates, invalid projection and retry.
+                let layout = layout(if (9..13).contains(&step) { 3 } else { 2 }, step >= 15);
+                let n = match step {
+                    6 => 0,
+                    7 => 6,
+                    8 => 2,
+                    _ => 4,
+                };
+                let frames = if step == 10 {
+                    65
+                } else {
+                    [0, 1, 31, 32, 33, 64, 127, 128, 129, 513][(seed + step) % 10]
+                };
+                if step == 14 {
+                    actual.reset();
+                    reference.reset();
+                }
+                let init = matches!(step, 0 | 10 | 14 | 22);
+                let scalar = [-0.0, -1.25, 3.5, f64::from_bits(1)][(seed + step) % 4];
+                let updates = [SpatialCoordinateUpdate {
+                    ordinal: (seed + step) % 4,
+                    descriptor: (step == 20).then(|| SpatialDescriptorPatch {
+                        source_class: Some(SpatialSourceClass::FixedLayout),
+                        identity: Some("missing-route".to_owned()),
+                        ..Default::default()
+                    }),
+                    scalar: Some(scalar),
+                    active: Some(step % 5 != 0 || step == 20),
+                }];
+                let updates = (!init && step % 3 != 0 && step != 21).then_some(&updates[..]);
+                let sample_rate = if step % 2 == 0 { 48_000 } else { 96_000 };
+                let duration = if init {
+                    0
+                } else {
+                    [
+                        15,
+                        16,
+                        31,
+                        32,
+                        33,
+                        97,
+                        u64::MAX - 15,
+                        (u64::MAX - 15) / 2,
+                        u64::MAX,
+                    ][(seed + step) % 9]
+                };
+                let input: Vec<Vec<f64>> = (0..n)
+                    .map(|coordinate| {
+                        (0..frames)
+                            .map(|sample| {
+                                let value =
+                                    (seed * 101 + step * 37 + coordinate * 53 + sample * 13) % 41;
+                                match value {
+                                    _ if step == 10 && sample == 2 => f64::MAX,
+                                    0 => -0.0,
+                                    1 => f64::from_bits(1),
+                                    _ => f64::from(u32::try_from(value).unwrap()) / 17.0 - 1.0,
+                                }
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let input_refs = input.iter().map(Vec::as_slice).collect::<Vec<_>>();
+                let empty_inputs = vec![&[][..]; n];
+                let mut empty_outputs = vec![Vec::new(); layout.active_channel_count()];
+                let mut empty_refs = empty_outputs
+                    .iter_mut()
+                    .map(Vec::as_mut_slice)
+                    .collect::<Vec<_>>();
+                let mut expected = vec![vec![0.0; frames]; layout.active_channel_count()];
+                let result = reference
+                    .render_coordinates(
+                        &empty_inputs,
+                        init.then_some(&topology),
+                        updates,
+                        &layout,
+                        duration,
+                        sample_rate,
+                        &mut empty_refs,
+                    )
+                    .and_then(|()| {
+                        reference_accumulate(&mut reference, &input_refs, &mut expected)
+                    });
+                if matches!(step, 20 | 21) {
+                    assert!(matches!(result, Err(SpatialBridgeError::Projection(_))));
+                }
+                if matches!(result, Err(SpatialBridgeError::NonFiniteOutput { .. })) {
+                    overflow_count += 1;
+                }
+                let mut outputs = vec![vec![99.0; frames]; layout.active_channel_count()];
+                let mut output_refs = outputs
+                    .iter_mut()
+                    .map(Vec::as_mut_slice)
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    actual.render_coordinates(
+                        &input_refs,
+                        init.then_some(&topology),
+                        updates,
+                        &layout,
+                        duration,
+                        sample_rate,
+                        &mut output_refs
+                    ),
+                    result,
+                    "seed {seed}, step {step}"
+                );
+                for (produced, expected) in outputs.iter().flatten().zip(expected.iter().flatten())
+                {
+                    assert_eq!(
+                        produced.to_bits(),
+                        expected.to_bits(),
+                        "seed {seed}, step {step}"
+                    );
+                }
+                assert_eq!(
+                    actual
+                        .schedulers
+                        .iter()
+                        .map(scheduler_bits)
+                        .collect::<Vec<_>>(),
+                    reference
+                        .schedulers
+                        .iter()
+                        .map(scheduler_bits)
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(actual.binding, reference.binding);
+                assert_eq!(actual.targets, reference.targets);
+                assert_eq!(actual.last_layout, reference.last_layout);
+                assert_eq!(actual.region_selector, reference.region_selector);
+            }
+        }
+        assert_eq!(overflow_count, 12);
+    }
+
+    #[test]
+    fn unused_input_is_still_validated_before_output_or_state_changes() {
+        let layout = layout(2, false);
+        let mut bridge = JocSpatialBridge::new();
+        let topology = SpatialTopologySnapshot {
+            dynamic_records: vec![SpatialBindingRecord {
+                descriptor: SpatialDescriptor::new(
+                    SpatialSourceClass::DynamicPoint,
+                    "object",
+                    vec![0.0],
+                ),
+                scalar: -0.0,
+                active: false,
+            }],
+            ..Default::default()
+        };
+        let valid = [1.0];
+        let mut a = [99.0];
+        let mut b = [99.0];
+        bridge
+            .render_coordinates(
+                &[&valid],
+                Some(&topology),
+                None,
+                &layout,
+                0,
+                48_000,
+                &mut [&mut a, &mut b],
+            )
+            .unwrap();
+        let before = bridge.clone();
+        a[0] = 99.0;
+        b[0] = -99.0;
+        assert_eq!(
+            bridge.render_coordinates(
+                &[&valid, &[f64::NAN]],
+                None,
+                None,
+                &layout,
+                0,
+                48_000,
+                &mut [&mut a, &mut b]
+            ),
+            Err(SpatialBridgeError::NonFiniteInput {
+                coordinate: 1,
+                sample: 0
+            })
+        );
+        assert_eq!(a[0].to_bits(), 99.0_f64.to_bits());
+        assert_eq!(b[0].to_bits(), (-99.0_f64).to_bits());
+        assert_eq!(before, bridge);
+    }
 }
