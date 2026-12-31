@@ -130,7 +130,7 @@ impl SpeakerRenderer {
 
     pub(super) fn render_frame_aligned(
         &mut self,
-        frame: &DecodedPayloadFrame,
+        frame: DecodedPayloadFrame,
         pcm_planes: &DecodedJocAccessUnitPcm,
         splice_tail: Option<&ReconstructionBasis>,
     ) -> Result<Vec<RenderedBlock>, OpenJocError> {
@@ -208,7 +208,7 @@ impl SpeakerRenderer {
         let point_start =
             super::decode_timing::start(self.render_timing.enabled && can_start_causal);
         let point_event = if (point_rows || can_start_causal) && (use_legacy || !common_binding) {
-            flat7_speaker::point_event(frame, self.reference_screen)
+            flat7_speaker::point_event(&frame, self.reference_screen)
         } else {
             None
         };
@@ -220,7 +220,7 @@ impl SpeakerRenderer {
         });
         let object_binding = if common_binding {
             Some(ObjectRowBinding::Decoded)
-        } else if point_rows && (complete_points || self.retains_carrier_points(frame)) {
+        } else if point_rows && (complete_points || self.retains_carrier_points(&frame)) {
             Some(ObjectRowBinding::CarrierPoints)
         } else {
             None
@@ -253,7 +253,7 @@ impl SpeakerRenderer {
                 if let Some(elapsed) = super::decode_timing::finish(point_start) {
                     self.render_timing.bridge_control_assembly += elapsed;
                 }
-                let block = self.render_flat7_point_block(frame, base, event)?;
+                let block = self.render_flat7_point_block(&frame, base, event)?;
                 self.next_input_frame = self.next_input_frame.saturating_add(1);
                 rendered.push(block);
                 return Ok(rendered);
@@ -274,8 +274,13 @@ impl SpeakerRenderer {
             base.lfe.as_deref(),
             false,
         )?;
+        let compatibility_pcm = self
+            .uses_compatibility_stereo(&frame)
+            .then(|| pcm_planes.compatibility_pcm.clone());
+        // Move the decoded stages into the existing alignment queue; the
+        // session has already published its input-side observations.
         self.pending_frames.push_back(PendingRenderFrame {
-            frame: frame.clone(),
+            frame,
             object_binding,
             dependent_channels_only,
             channel_locations: base.channel_locations.clone(),
@@ -283,9 +288,7 @@ impl SpeakerRenderer {
             downmix: base.downmix,
             dialnorm: base.dialnorm,
             dialnorm_segments: base.dialnorm_segments.clone(),
-            compatibility_pcm: self
-                .uses_compatibility_stereo(frame)
-                .then(|| pcm_planes.compatibility_pcm.clone()),
+            compatibility_pcm,
         });
         self.next_input_frame = self.next_input_frame.saturating_add(1);
         if let Some(previous) = &self.base_coordinates {
@@ -437,7 +440,7 @@ impl SpeakerRenderer {
             let mut aligned_payload = pending.frame;
             aligned_payload.decoded.reconstruction_basis = aligned_frame.reconstruction_basis;
             rendered.push(self.render_aligned_block(
-                &aligned_payload,
+                &mut aligned_payload,
                 &aligned_base,
                 pending.compatibility_pcm.as_ref(),
                 aligned_frame.timeline.logical_start_sample,
@@ -461,7 +464,7 @@ impl SpeakerRenderer {
 
     fn render_aligned_block(
         &mut self,
-        frame: &DecodedPayloadFrame,
+        frame: &mut DecodedPayloadFrame,
         base: &DecodedAccessUnitPcm,
         compatibility_pcm: Option<&DecodedAccessUnitPcm>,
         logical_start_sample: u64,
@@ -505,14 +508,13 @@ impl SpeakerRenderer {
                 false,
             );
         }
-        let mut calibrated_frame = frame.clone();
         if dependent_channels_only {
             // The fallback projects decoded channels, not unbound object events.
-            calibrated_frame.oamd.elements.retain(|element| {
+            frame.oamd.elements.retain(|element| {
                 !matches!(&element.element, openjoc_oamd::OamdElement::Objects(_))
             });
         }
-        for row in &mut calibrated_frame.decoded.reconstruction_basis.rows {
+        for row in &mut frame.decoded.reconstruction_basis.rows {
             base.apply_dialnorm_to_samples(row);
         }
         let coordinate_count = base_coordinates
@@ -529,7 +531,7 @@ impl SpeakerRenderer {
             self.expected_coordinates = Some(coordinate_count);
         }
         let bridge_frame = self.frame_bridge.frame(
-            &calibrated_frame,
+            frame,
             base_coordinates,
             &calibrated_base.channels,
             calibrated_base.lfe.as_deref(),
@@ -544,17 +546,14 @@ impl SpeakerRenderer {
             SpeakerPanning::Automatic => self
                 .assembler
                 .assemble_automatic_speaker_frame_with_reference_screen(
-                    &calibrated_frame,
+                    frame,
                     base_coordinates,
                     object_rows_bound,
                     self.reference_screen,
                 )?,
             policy => (
-                self.assembler.assemble_frame(
-                    &calibrated_frame,
-                    base_coordinates,
-                    self.reference_screen,
-                )?,
+                self.assembler
+                    .assemble_frame(frame, base_coordinates, self.reference_screen)?,
                 (policy == SpeakerPanning::Objects).then_some(0),
             ),
         };
