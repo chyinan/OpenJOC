@@ -1,6 +1,6 @@
 //! Causal single-precision reconstruction for six-block Flat7 access units.
 
-use crate::ReconstructionBasis;
+use crate::{ReconstructionBasis, decoder::MatrixRow};
 use num_complex::{Complex32, Complex64};
 use openjoc_qmf::{QMF_BANDS, QMF_ROUNDTRIP_LATENCY_SAMPLES, SinglePrecisionQmf64};
 
@@ -76,25 +76,25 @@ impl Flat7Reconstruction {
             .collect()
     }
 
-    pub(crate) fn reconstruct(
+    pub(crate) fn reconstruct<'a>(
         &mut self,
         inputs: &[Vec<[Complex64; QMF_BANDS]>],
-        matrices: &[Vec<Vec<[f64; QMF_BANDS]>>],
+        matrices: impl ExactSizeIterator<Item = MatrixRow<'a>>,
         clip_gain: f64,
     ) -> (Vec<Vec<[Complex64; QMF_BANDS]>>, ReconstructionBasis) {
         self.clip_gain = clip_gain as f32;
         let slots = inputs.first().map_or(0, Vec::len);
         let mut qmf = Vec::with_capacity(matrices.len());
         let mut rows = Vec::with_capacity(matrices.len());
-        for (matrix, synthesis) in matrices.iter().zip(&mut self.synthesis) {
+        for (matrix, synthesis) in matrices.zip(&mut self.synthesis) {
             let mut lane_qmf = Vec::with_capacity(slots);
             let mut lane_pcm = Vec::with_capacity(slots * QMF_BANDS);
             for slot in 0..slots {
                 let bands = matrix_slot(
                     inputs
                         .iter()
-                        .zip(matrix)
-                        .map(|(input, weights)| (&input[slot], &weights[slot])),
+                        .zip(matrix.at(slot))
+                        .map(|(input, weights)| (&input[slot], weights)),
                     self.clip_gain,
                 );
                 lane_qmf.push(bands.map(|v| Complex64::new(f64::from(v.re), f64::from(v.im))));
