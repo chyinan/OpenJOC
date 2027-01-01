@@ -152,15 +152,16 @@ class SessionContractTests(unittest.TestCase):
         self.assertTrue(gate.release_lock_matches(path, expected))
         self.assertEqual(path.read_bytes(), original)
         cases = [
-            (b'version = "0.24.0"', b'version = "0.21.1"'),
-            (b'version = "0.24.0"', b'version = "0.19.0"'),
+            (b'version = "0.24.1"', b'version = "0.24.0"'),
+            (b'version = "0.24.1"', b'version = "0.21.1"'),
+            (b'version = "0.24.1"', b'version = "0.19.0"'),
             (b'name = "openjoc-api"', b'name = "renamed-api"'),
             (b'name = "adler2"\nversion = "2.0.1"', b'name = "adler2"\nversion = "2.0.2"'),
             (b'checksum = "320119', b'checksum = "000119'),
             (b' "derive_arbitrary",', b' "adler2",'),
             (b' "derive_arbitrary",\n', b''),
             (b'name = "adler2"', b'name = "openjoc-api"'),
-            (b'name = "openjoc-api"\nversion = "0.24.0"', b'name = "openjoc-api"\nversion = "0.24.0"\nsource = "git+https://example.invalid"'),
+            (b'name = "openjoc-api"\nversion = "0.24.1"', b'name = "openjoc-api"\nversion = "0.24.1"\nsource = "git+https://example.invalid"'),
             (b' "openjoc-api",\n "openjoc-eac3",', b' "openjoc-eac3",\n "openjoc-api",'),
         ]
         for old, new in cases:
@@ -168,9 +169,9 @@ class SessionContractTests(unittest.TestCase):
                 self.assertIn(old, original)
                 path.write_bytes(original.replace(old, new, 1))
                 self.assertFalse(gate.release_lock_matches(path, expected))
-        for unapproved in (b'0.22.2', b'0.23.1', b'0.24.1'):
+        for unapproved in (b'0.22.2', b'0.23.1', b'0.24.2'):
             path.write_bytes(original.replace(
-                b'version = "0.24.0"', b'version = "' + unapproved + b'"'
+                b'version = "0.24.1"', b'version = "' + unapproved + b'"'
             ))
             self.assertFalse(gate.release_lock_matches(path, expected))
         path.write_bytes(original + b'\n')

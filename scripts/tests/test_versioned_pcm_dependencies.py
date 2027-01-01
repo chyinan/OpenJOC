@@ -367,7 +367,10 @@ class VersionedDependenciesTests(unittest.TestCase):
         self.check_release_metadata_contract("0.23.0", "0.23.1")
 
     def test_v0240_metadata_preserves_exact_dependency_contract(self):
-        self.check_release_metadata_contract("0.24.0", "0.24.1")
+        self.check_release_metadata_contract("0.24.0", "0.24.2")
+
+    def test_v0241_metadata_preserves_exact_dependency_contract(self):
+        self.check_release_metadata_contract("0.24.1", "0.24.2")
 
     def check_release_metadata_contract(self, version, unapproved):
         # Test both independently pinned version families. The comparator must

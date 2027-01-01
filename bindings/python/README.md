@@ -20,7 +20,7 @@ If you are testing a compatible wheel provided by the project before it
 appears on PyPI, install that wheel directly using its actual filename:
 
 ```sh
-python -m pip install ./openjoc-0.24.0.dev0-py3-none-win_amd64.whl
+python -m pip install ./openjoc-0.24.1.dev0-py3-none-win_amd64.whl
 ```
 
 ## Quick start

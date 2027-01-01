@@ -445,6 +445,9 @@ jobs:
             fi
           done
 
+      - name: Clippy (same checks as the macOS release)
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
       - name: Test the rest of the workspace with the FFmpeg SDK
         run: cargo test --workspace --all-features --locked --exclude gst-plugin-openjoc
 
