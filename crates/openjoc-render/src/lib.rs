@@ -1332,6 +1332,7 @@ impl BinauralRenderer {
                     id: source.definition.id,
                 })?;
             let history_len = source.history.len();
+            #[cfg(target_arch = "x86_64")]
             let mut offset = if ACCELERATE {
                 match direct_fir::accumulate_prefix(
                     (&source.left_taps, &source.right_taps),
@@ -1348,6 +1349,8 @@ impl BinauralRenderer {
             } else {
                 0
             };
+            #[cfg(not(target_arch = "x86_64"))]
+            let mut offset = 0;
             while offset < block_length {
                 if ACCELERATE && offset == history_len && block_length - offset >= 4 {
                     offset = match direct_fir::accumulate_interior(

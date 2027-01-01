@@ -1,4 +1,4 @@
-# OpenJOC LAV 0.24.0 for Windows x64
+# OpenJOC LAV 0.24.1 for Windows x64
 
 ## PotPlayer users
 

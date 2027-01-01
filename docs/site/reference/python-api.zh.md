@@ -15,7 +15,7 @@ python -m pip install openjoc
 如果使用项目提供的兼容测试 wheel，可以直接通过实际文件名安装。例如：
 
 ```sh
-python -m pip install ./openjoc-0.24.0.dev0-py3-none-win_amd64.whl
+python -m pip install ./openjoc-0.24.1.dev0-py3-none-win_amd64.whl
 ```
 
 ## 快速开始

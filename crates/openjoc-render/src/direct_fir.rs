@@ -68,6 +68,7 @@ pub(crate) fn accumulate_source<const ACCELERATE: bool>(
 ) -> Result<(), (OutputChannel, usize)> {
     let block_length = samples.len();
     let interior_start = offset.max(taps.0.len() - 1);
+    #[cfg(target_arch = "x86_64")]
     if ACCELERATE {
         offset = accumulate_prefix(taps, gain, history, samples, left, right, offset)?;
     }
@@ -342,6 +343,7 @@ unsafe fn accumulate_avx(
 }
 
 /// Accumulate four adjacent output samples at a time before the history-free interior.
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn accumulate_prefix(
     taps: (&[f64], &[f64]),
     gain: f64,
@@ -351,7 +353,6 @@ pub(crate) fn accumulate_prefix(
     right: &mut [f64],
     offset: usize,
 ) -> Result<usize, (OutputChannel, usize)> {
-    #[cfg(target_arch = "x86_64")]
     if samples.len().min(taps.0.len() - 1).saturating_sub(offset) >= 4
         && std::is_x86_feature_detected!("avx")
     {
@@ -360,8 +361,6 @@ pub(crate) fn accumulate_prefix(
         #[allow(unsafe_code)]
         return unsafe { prefix_avx(taps, gain, history, samples, left, right, offset) };
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = (taps, gain, history, samples, left, right);
     Ok(offset)
 }
 
