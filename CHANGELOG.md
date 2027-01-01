@@ -2,8 +2,31 @@
 
 ## [Unreleased]
 
+## [0.24.0] — 2027-01-01
+
 ### Added
 
+- Call the native decoder from Python 3.10+ with `openjoc.decode_file`,
+  `iter_file` or an incremental `Decoder`. Frames expose NumPy float32 PCM,
+  channel labels and source timestamps. Wheels include the matching native
+  library and both built-in HRTFs; supported targets are Windows x64, Linux
+  x86-64 (glibc 2.28+) and macOS Apple Silicon or Intel. This API consumes
+  raw E-AC-3: it does not demux movie containers or export ADM.
+  ([#150](https://github.com/chyinan/OpenJOC/pull/150))
+- Export source-object positions alongside reconstructed ADM in one CLI
+  invocation with `export-adm --positions PATH` (JSON Lines by default;
+  `--positions-format csv` for CSV). Events come from the compressed source,
+  not an inferred mapping of reconstructed tracks. ADM, the report and the
+  optional sidecar are staged together without overwriting existing outputs.
+  ([#172](https://github.com/chyinan/OpenJOC/pull/172))
+- Add an optional, device-independent Rust listener-reference controller:
+  the host supplies poses and a monotonic clock, and chooses a world-locked
+  reference or adaptive recentering. Existing sessions do not change their
+  behavior. Rust hosts can also explicitly share immutable, budgeted static
+  binaural HRIR preparation across compatible sessions; FIR history, timing
+  and decoder state remain per-session.
+  ([#165](https://github.com/chyinan/OpenJOC/pull/165),
+  [#168](https://github.com/chyinan/OpenJOC/pull/168))
 - Add opt-in C ABI 1.8 source-position events for both complete-AU and
   stream decoders. Caller-owned bounded batches carry resolved room positions,
   OAMD slot identity, announcement and effective source samples, ramp timing,
@@ -18,6 +41,77 @@
   complete CLI, documentation and license notices. C ABI headers and libraries
   are available in the separate, matching `openjoc-sdk-*` archives instead;
   existing CLI commands, both embedded HRTFs and the C ABI itself are unchanged.
+- Build the Windows mpv bundle from the native UCRT64 stack; explicitly validate
+  its runtime dependencies. The optional Windows LAV packaging now resolves
+  the installed MSYS2 location rather than guessing its temporary path.
+  ([#145](https://github.com/chyinan/OpenJOC/pull/145),
+  [#153](https://github.com/chyinan/OpenJOC/pull/153),
+  [#155](https://github.com/chyinan/OpenJOC/pull/155))
+
+### Fixed
+
+- Accept `export-adm --normalize-peak=-1` as well as the existing spaced
+  form; both use the same peak validator and attenuation-only exporter.
+  ([#171](https://github.com/chyinan/OpenJOC/pull/171))
+- Place inspected OAMD events on the source sample clock even when the EMDF
+  carrier is offset within the programme interval. This changes diagnostic
+  timing, not the renderer, bitstream admission or object assignment.
+  ([#163](https://github.com/chyinan/OpenJOC/pull/163))
+
+### Performance
+
+- Avoid transposing a full coefficient matrix for each JOC object and reuse
+  interpolation for runs of bit-identical coefficients. Reuse committed
+  ordinary QMF synthesis history and exact conventional E-AC-3 bit
+  allocation within a single syncframe. These paths preserve arithmetic
+  order and do not assume that independent frames share state.
+  ([#164](https://github.com/chyinan/OpenJOC/pull/164),
+  [#166](https://github.com/chyinan/OpenJOC/pull/166),
+  [#169](https://github.com/chyinan/OpenJOC/pull/169),
+  [#170](https://github.com/chyinan/OpenJOC/pull/170))
+- Reduce repeated frame copies, settled spatial-routing work, linked gain
+  delay history and repeated SOFA impulse-response chunk decompression.
+  Process independent outputs in parallel on eligible x86 AVX, AArch64 and
+  WebAssembly decoding/rendering paths. The AVX paths retain a portable
+  fallback; improvements depend on the stream, renderer and target.
+  ([#147](https://github.com/chyinan/OpenJOC/pull/147),
+  [#148](https://github.com/chyinan/OpenJOC/pull/148),
+  [#151](https://github.com/chyinan/OpenJOC/pull/151),
+  [#158](https://github.com/chyinan/OpenJOC/pull/158),
+  [#159](https://github.com/chyinan/OpenJOC/pull/159),
+  [#160](https://github.com/chyinan/OpenJOC/pull/160),
+  [#161](https://github.com/chyinan/OpenJOC/pull/161),
+  [#162](https://github.com/chyinan/OpenJOC/pull/162))
+
+### Measured end-to-end decode speed versus 0.23.0
+
+Median wall time for a **complete CLI decode and render**, including startup
+and writing the float32 WAV. Throughput is input seconds processed per wall
+second; a 50% throughput increase means a 33% shorter wait, not 50%.
+
+| Source | Output | 0.23.0 | 0.24.0 | Less wall time | More throughput |
+|---|---|---:|---:|---:|---:|
+| idx3, 12.032 s | 7.1.4 speakers | 3.013 s | 2.155 s | 28.5% | +39.8% |
+| idx3, 12.032 s | Binaural D1/KU100 | 3.545 s | 2.291 s | 35.4% | +54.8% |
+| idx3, 12.032 s | Binaural D2/KEMAR | 3.743 s | 2.421 s | 35.3% | +54.6% |
+| Flat7x, 30.048 s | 7.1.4 speakers | 6.639 s | 3.791 s | 42.9% | +75.1% |
+| Flat7x, 30.048 s | Binaural D1/KU100 | 8.819 s | 5.110 s | 42.1% | +72.6% |
+| Flat7x, 30.048 s | Binaural D2/KEMAR | 9.084 s | 5.626 s | 38.1% | +61.5% |
+
+Both versions used the same Rust 1.101.0 release profile, default embedded
+HRTFs and one pinned CPU on a Linux x86-64 AMD EPYC 7763. For each row we
+alternated the two builds over three pairs of fresh processes on the same
+continuous synthetic 15-object stream. The entire WAV, PCM payload and
+checked output diagnostics matched in all 36 runs. A separate session
+decode with explicit source PTS also matched every PCM sample and frame
+timestamp for all six pairs. These are two test streams on one machine,
+not a speed guarantee for complete movies, other CPUs, or other targets.
+
+Thanks to [@CSOCSO-FL](https://github.com/CSOCSO-FL) for the ADM CLI report
+and downstream sidecar use case in [Discussion #4](https://github.com/chyinan/OpenJOC/discussions/4),
+[@SakuzyPeng](https://github.com/SakuzyPeng) for identifying legacy offset
+carriage, and [@sky8282](https://github.com/sky8282) for the player and HRTF
+work that inspired independent FIR, SOFA and session integration improvements.
 
 ## [0.23.0] — 2026-12-24
 

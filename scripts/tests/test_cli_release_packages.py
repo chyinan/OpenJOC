@@ -18,7 +18,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = b"synthetic CLI bytes"
-VERSION = "0.23.0"
+VERSION = "0.24.0"
 METADATA = json.dumps({"packages": [{"name": "openjoc-cli", "version": VERSION}]})
 
 
