@@ -65,7 +65,7 @@ use std::{
 };
 use terminal::TerminalCapabilities;
 
-const USAGE: &str = "usage: openjoc --version\n       openjoc inspect FILE [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]\n       openjoc decode FILE -o DIR [--downmix FILE | --internal-base] [--streaming] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--output-format f32|f64]\n       openjoc export-positions INPUT.ec3 -o FILE [--format jsonl|csv] [--overwrite]\n       openjoc export-adm INPUT -o OUTPUT.wav|OUTPUT.bw64 [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--no-progress] [--overwrite]\n       openjoc validate-adm FILE [--json]\n       openjoc sofa inspect FILE [--json]\n       openjoc render-scene SCENE --binaural-sofa FILE --output DIR --backend direct|partitioned [--partition-size N] [--block-size N] [--json]\n       openjoc render-joc FILE (--layout PRESET | --layout-file CUSTOM.json) --output OUTPUT.wav|OUTPUT.caf [--downmix auto|loro|ltrt] [--dialnorm default|digital|analog] [--normalize-peak TARGET_DBFS] [--binaural-sofa HRTF.sofa --backend direct|partitioned --partition-size N --lfe-policy exclude|equal-power-dual-mono] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--output-format f32|f64] [--diagnostic-contribution full|base-only|reconstruction-only] [--no-progress] [--performance-report FILE.json] [--overwrite]\n       openjoc diagnose-tools FILE --vector-id ID --json OUTPUT\n       openjoc census [MANIFEST] -o DIR\n       openjoc diagnose-oamd FILE [-o DIR] [--access-unit N | --au START..END | --all-access-units] [--trim-config-count N] [--diff-payload-11] [--warp-hypotheses] [--adm-reference PATH] [--json PATH] [--force]\n       openjoc decode-payload --downmix FILE --joc FILE --oamd FILE -o DIR [--validation-profile auto|etsi-strict|observed-vendor-compat] [--output-format f32|f64] [--trim-config-count N] [--screen-origin-x X --screen-origin-y Y --screen-origin-z Z --screen-width W --screen-height H]";
+const USAGE: &str = "usage: openjoc --version\n       openjoc inspect FILE [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]\n       openjoc decode FILE -o DIR [--downmix FILE | --internal-base] [--streaming] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--output-format f32|f64]\n       openjoc export-positions INPUT.ec3 -o FILE [--format jsonl|csv] [--overwrite]\n       openjoc export-adm INPUT -o OUTPUT.wav|OUTPUT.bw64 [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--no-progress] [--overwrite]\n       openjoc validate-adm FILE [--json]\n       openjoc sofa inspect FILE [--json]\n       openjoc render-scene SCENE --binaural-sofa FILE --output DIR --backend direct|partitioned [--partition-size N] [--block-size N] [--json]\n       openjoc render-joc FILE (--layout PRESET | --layout-file CUSTOM.json) --output OUTPUT.wav|OUTPUT.caf [--downmix auto|loro|ltrt] [--dialnorm default|digital|analog] [--normalize-peak TARGET_DBFS] [--binaural-sofa HRTF.sofa --backend direct|partitioned --partition-size N --lfe-policy exclude|equal-power-dual-mono] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--output-format f32|f64] [--diagnostic-contribution full|base-only|reconstruction-only] [--no-progress] [--performance-report FILE.json] [--overwrite]\n       openjoc diagnose-tools FILE --vector-id ID --json OUTPUT\n       openjoc census [MANIFEST] -o DIR\n       openjoc diagnose-oamd FILE [-o DIR] [--access-unit N | --au START..END | --all-access-units] [--trim-config-count N] [--diff-payload-11] [--warp-hypotheses] [--adm-reference PATH] [--json PATH] [--force]\n       openjoc decode-payload --downmix FILE --joc FILE --oamd FILE -o DIR [--validation-profile auto|etsi-strict|observed-vendor-compat] [--output-format f32|f64] [--trim-config-count N] [--screen-origin-x X --screen-origin-y Y --screen-origin-z Z --screen-width W --screen-height H]";
 
 // Capture diagnostics are deliberately bounded. Full sample arrays belong in
 // the explicit row WAV artifacts; per-frame Debug output must never duplicate
@@ -345,9 +345,10 @@ fn print_command_help(command: &str) -> Result<(), Box<dyn Error>> {
             "Rows are not authored-object PCM. Within the admitted carrier scope they are decoded JOC output-object PCM. AUTO reports strict status and any compatibility selection; explicit ETSI_STRICT never falls back; it is never downgraded.\n",
         ),
         "export-adm" => concat!(
-            "usage: openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--no-progress] [--overwrite]\n\n",
+            "usage: openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--no-progress] [--overwrite]\n\n",
             "Exports a reconstructed RIFF/RF64 ADM BWF interoperability representation. It does not and cannot recover the original ADM master.\n",
             "Compressed EC3/MP4 input uses production-scale bounded-memory streaming; explicit JSON/scene-directory inputs retain their diagnostic in-memory model.\n",
+            "--positions FILE optionally exports original source OAMD events (raw EC3 only), using the existing ADM preflight traversal; this does not imply ADM object binding. Positions default to JSONL; --positions-format csv selects CSV.\n",
             "--normalize-peak TARGET_DBFS (-120 to 0) measures the entire programme and only attenuates: one common gain for all rows and Base LFE, never clips or boosts. Compressed input measures peak during its full decode preflight. Default: reject out-of-range PCM.\n",
             "Existing audio or adjacent .adm-report.json files require --overwrite; .wav and .bw64 with the same stem share that report.\n",
             "When the scene's audio-to-spatial-metadata binding is unresolved, best-effort emits neutral reconstructed signals and records the omission; strict rejects.\n",
@@ -440,6 +441,8 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
     let mut output = None;
     let mut policy = AdmPolicy::BestEffort;
     let mut normalize_peak = None;
+    let mut positions = None;
+    let mut positions_format = None;
     let mut overwrite = false;
     let mut no_progress = false;
     let mut index = 0;
@@ -472,6 +475,21 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
                     })?,
                 )?);
             }
+            "--positions" if positions.is_none() => {
+                index += 1;
+                positions = Some(PathBuf::from(
+                    arguments
+                        .get(index)
+                        .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                        .ok_or_else(usage_error)?,
+                ));
+            }
+            "--positions-format" if positions_format.is_none() => {
+                index += 1;
+                positions_format = Some(export_positions::Format::parse(
+                    arguments.get(index).ok_or_else(usage_error)?,
+                )?);
+            }
             "--adm-policy" => {
                 index += 1;
                 policy = arguments.get(index).ok_or_else(usage_error)?.parse()?;
@@ -491,35 +509,65 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
     let input = input.ok_or_else(usage_error)?;
     let output = output.ok_or_else(usage_error)?;
     let report_path = output.with_extension("adm-report.json");
-    for path in [&output, &report_path] {
-        if path.symlink_metadata().is_ok() && !overwrite {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!(
-                    "refusing to overwrite ADM output {}; pass --overwrite explicitly",
-                    path.display()
-                ),
-            )
-            .into());
-        }
+    if positions_format.is_some() && positions.is_none() {
+        return Err(usage_error().into());
     }
-    if paths_alias(&input, &output)? || paths_alias(&input, &report_path)? {
+    if positions.is_some() && !matches!(compressed_input_kind(&input)?, InputMediaKind::RawEac3) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "ADM output/report must not alias the input",
+            "--positions requires raw E-AC-3 ADM input",
         )
         .into());
     }
-    if let Some(parent) = output
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent)?;
+    let destinations = std::iter::once(output.as_path())
+        .chain(std::iter::once(report_path.as_path()))
+        .chain(positions.as_deref())
+        .collect::<Vec<_>>();
+    for path in &destinations {
+        match path.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() || path.is_dir() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    format!("ADM output path is a directory: {}", path.display()),
+                )
+                .into());
+            }
+            Ok(_) if !overwrite => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "refusing to overwrite ADM output {}; pass --overwrite explicitly",
+                        path.display()
+                    ),
+                )
+                .into());
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
     }
+    // Early checking keeps output files from also becoming parent directories.
+    validate_adm_destinations(&input, &destinations)?;
+    for path in &destinations {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    // Resolve aliases again now that new directory trees exist.
+    validate_adm_destinations(&input, &destinations)?;
     let output_stage = unique_output_sibling(&output, "partial")?;
     let report_stage = unique_output_sibling(&report_path, "partial")?;
+    let positions_stage = positions
+        .as_deref()
+        .map(|path| unique_output_sibling(path, "positions"))
+        .transpose()?;
     let progress_enabled = terminal.progress_is_tty() && !no_progress;
+    let mut sidecar_created = false;
     let result = (|| -> Result<_, Box<dyn Error>> {
+        let mut positions_stats = None;
         let scene = if input.is_dir() {
             Some(load_scene_directory(&input)?)
         } else if input
@@ -563,16 +611,26 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
                     report.decoded_joc_binding_profile.and(profile);
                 (report, None, adjustment, None, pcm_domain)
             } else {
-                let kind = compressed_input_kind(&input)?;
+                let sidecar = positions_stage
+                    .as_deref()
+                    .map(|path| {
+                        export_positions::Sidecar::new(
+                            path,
+                            positions_format.unwrap_or(export_positions::Format::Jsonl),
+                        )
+                    })
+                    .transpose()?;
+                sidecar_created = sidecar.is_some();
                 let result = stream_compressed_adm(
                     &input,
-                    kind,
                     &output_stage,
                     policy,
                     normalize_peak,
                     progress_enabled,
                     terminal.width,
+                    sidecar,
                 )?;
+                positions_stats = result.4;
                 (
                     result.0,
                     Some(result.1),
@@ -604,20 +662,24 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
                 reconstruction_pcm_time_domain: Some(pcm_domain),
             })?,
         )?;
-        commit_adm_pair(
-            &output_stage,
-            &output,
-            &report_stage,
-            &report_path,
-            overwrite,
-        )?;
-        Ok((validation, streaming_stats))
+        let mut publications = vec![
+            (output_stage.as_path(), output.as_path()),
+            (report_stage.as_path(), report_path.as_path()),
+        ];
+        if let Some((staged, destination)) = positions_stage.as_deref().zip(positions.as_deref()) {
+            publications.push((staged, destination));
+        }
+        commit_adm_outputs(&publications, overwrite)?;
+        Ok((validation, streaming_stats, positions_stats))
     })();
-    let (validation, streaming_stats) = match result {
+    let (validation, streaming_stats, positions_stats) = match result {
         Ok(result) => result,
         Err(error) => {
             let _ = fs::remove_file(&output_stage);
             let _ = fs::remove_file(&report_stage);
+            if sidecar_created && let Some(stage) = positions_stage {
+                let _ = fs::remove_file(stage);
+            }
             return Err(error);
         }
     };
@@ -629,6 +691,10 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
         validation.chna_tracks,
         validation.data_bytes
     );
+    if let Some((path, stats)) = positions.as_deref().zip(positions_stats) {
+        println!("Positions written to {}", path.display());
+        export_positions::warn(&stats);
+    }
     if let Some(stats) = streaming_stats {
         println!(
             "Streaming retention: max {} PCM samples + {} interleaved bytes in one bounded chunk",
@@ -636,6 +702,57 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
         );
     }
     Ok(())
+}
+
+fn validate_adm_destinations(input: &Path, destinations: &[&Path]) -> Result<(), Box<dyn Error>> {
+    for (index, path) in destinations.iter().enumerate() {
+        if adm_paths_alias(input, path)? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ADM outputs must not alias the input",
+            )
+            .into());
+        }
+        for other in &destinations[index + 1..] {
+            if adm_paths_alias(path, other)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "ADM output paths must not alias each other",
+                )
+                .into());
+            }
+            let left = normalize_path(path)?;
+            let right = normalize_path(other)?;
+            if left
+                .ancestors()
+                .any(|ancestor| paths_equal(ancestor, &right))
+                || right
+                    .ancestors()
+                    .any(|ancestor| paths_equal(ancestor, &left))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "ADM output cannot be a parent of another output",
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn adm_paths_alias(left: &Path, right: &Path) -> io::Result<bool> {
+    if paths_alias(left, right)? {
+        return Ok(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (fs::metadata(left), fs::metadata(right)) {
+            return Ok(a.dev() == b.dev() && a.ino() == b.ino());
+        }
+    }
+    Ok(false)
 }
 
 fn compressed_input_kind(input: &Path) -> Result<InputMediaKind, Box<dyn Error>> {
@@ -676,17 +793,19 @@ type CompressedAdmExport = (
     AdmStreamingStats,
     Option<adm_peak::Attenuation>,
     Vec<openjoc_adm::AdmSourceEpochReport>,
+    Option<openjoc_inspect::positions::PositionExportStats>,
 );
 
 fn stream_compressed_adm(
     input: &Path,
-    kind: InputMediaKind,
     output_stage: &Path,
     policy: AdmPolicy,
     normalize_peak: Option<joc_render::PeakNormalization>,
     progress_enabled: bool,
     terminal_width: Option<u16>,
+    mut sidecar: Option<export_positions::Sidecar>,
 ) -> Result<CompressedAdmExport, Box<dyn Error>> {
+    let kind = compressed_input_kind(input)?;
     if progress_enabled {
         eprintln!("Analyzing JOC stream...");
     }
@@ -706,6 +825,14 @@ fn stream_compressed_adm(
         ValidationProfileRequest::Auto,
         &dither,
         InternalBasePolicy::CurrentDefault,
+        |au| {
+            if let Some(sidecar) = &mut sidecar {
+                sidecar
+                    .push(au)
+                    .map_err(|error| eac3_decode::DecodeEac3Error::Sink(error.to_string()))?;
+            }
+            Ok(())
+        },
         |_, output| {
             if normalize_peak.is_some() {
                 adm_peak::observe_peak(
@@ -727,6 +854,7 @@ fn stream_compressed_adm(
         return Err(error.into());
     }
     let preflight = preflight?;
+    let positions_stats = sidecar.map(export_positions::Sidecar::finish).transpose()?;
     let (plan, transports, epoch_reports) = AdmExportPlan::from_source_epochs(
         preflight.sample_rate,
         preflight.duration_samples,
@@ -760,6 +888,7 @@ fn stream_compressed_adm(
         ValidationProfileRequest::Auto,
         &dither,
         InternalBasePolicy::CurrentDefault,
+        |_| Ok(()),
         |epoch_index, output| {
             let result = (|| -> Result<(), AdmError> {
                 let transport = transports.get(epoch_index).ok_or_else(|| {
@@ -843,7 +972,7 @@ fn stream_compressed_adm(
     }
     let (file, report, stats) = writer.finish()?;
     file.sync_all()?;
-    Ok((report, stats, adjustment, epoch_reports))
+    Ok((report, stats, adjustment, epoch_reports, positions_stats))
 }
 
 fn unique_output_sibling(path: &Path, role: &str) -> Result<PathBuf, Box<dyn Error>> {
@@ -875,70 +1004,58 @@ fn unique_output_sibling(path: &Path, role: &str) -> Result<PathBuf, Box<dyn Err
     .into())
 }
 
-fn commit_adm_pair(
-    staged_output: &Path,
-    output: &Path,
-    staged_report: &Path,
-    report: &Path,
-    overwrite: bool,
-) -> Result<(), Box<dyn Error>> {
-    if !overwrite {
-        // Never replace a destination created after preflight. Hard links make
-        // individual files visible atomically where supported; the portable
-        // create-new/copy fallback can expose a partial file while copying.
-        publish_no_replace(staged_output, output, |from, to| fs::hard_link(from, to))?;
-        if let Err(error) =
-            publish_no_replace(staged_report, report, |from, to| fs::hard_link(from, to))
-        {
-            let _ = fs::remove_file(output);
-            return Err(error.into());
-        }
-        let _ = fs::remove_file(staged_output);
-        let _ = fs::remove_file(staged_report);
-        return Ok(());
-    }
-    let output_backup = output
-        .exists()
-        .then(|| unique_output_sibling(output, "backup"))
-        .transpose()?;
-    let report_backup = report
-        .exists()
-        .then(|| unique_output_sibling(report, "backup"))
-        .transpose()?;
-    if let Some(backup) = &output_backup {
-        fs::rename(output, backup)?;
-    }
-    if let Some(backup) = &report_backup {
-        if let Err(error) = fs::rename(report, backup) {
-            if let Some(output_backup) = &output_backup {
-                let _ = fs::rename(output_backup, output);
+/// Publish a fully validated set together using the existing per-destination
+/// no-clobber/backup approach. Ordinary failures roll back the already
+/// installed destinations; this is not a cross-file crash-atomic transaction.
+fn commit_adm_outputs(outputs: &[(&Path, &Path)], overwrite: bool) -> Result<(), Box<dyn Error>> {
+    // Allocate every backup name before moving any existing output.
+    let backups = outputs
+        .iter()
+        .map(|(_, destination)| {
+            if !overwrite {
+                return Ok(None);
             }
-            return Err(error.into());
+            match destination.symlink_metadata() {
+                Ok(metadata) if metadata.is_dir() || destination.is_dir() => Err(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    "ADM output is a directory",
+                )
+                .into()),
+                Ok(metadata) if !metadata.is_file() && !metadata.file_type().is_symlink() => Err(
+                    io::Error::new(io::ErrorKind::InvalidInput, "ADM output must be a file").into(),
+                ),
+                Ok(_) => unique_output_sibling(destination, "backup").map(Some),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    for (index, ((_, destination), backup)) in outputs.iter().zip(&backups).enumerate() {
+        if let Some(backup) = backup
+            && let Err(error) = fs::rename(destination, backup)
+        {
+            return Err(rollback_adm_outputs(
+                &outputs[..index],
+                &backups[..index],
+                0,
+                error,
+            ));
         }
     }
-    if let Err(error) = fs::rename(staged_output, output) {
-        restore_adm_backups(
-            output,
-            output_backup.as_deref(),
-            report,
-            report_backup.as_deref(),
-        );
-        return Err(error.into());
+    // Even authorized replacements only replace the files moved to backups.
+    // No-clobber installation also detects aliases the path comparisons could
+    // not know about, such as absent case-folded names on a case-insensitive FS.
+    for (index, (staged, destination)) in outputs.iter().enumerate() {
+        if let Err(error) =
+            publish_no_replace(staged, destination, |from, to| fs::hard_link(from, to))
+        {
+            return Err(rollback_adm_outputs(outputs, &backups, index, error));
+        }
     }
-    if let Err(error) = fs::rename(staged_report, report) {
-        let _ = fs::rename(output, staged_output);
-        restore_adm_backups(
-            output,
-            output_backup.as_deref(),
-            report,
-            report_backup.as_deref(),
-        );
-        return Err(error.into());
+    for (stage, _) in outputs {
+        let _ = fs::remove_file(stage);
     }
-    if let Some(backup) = output_backup {
-        let _ = fs::remove_file(backup);
-    }
-    if let Some(backup) = report_backup {
+    for backup in backups.into_iter().flatten() {
         let _ = fs::remove_file(backup);
     }
     Ok(())
@@ -970,17 +1087,69 @@ fn publish_no_replace(
     result
 }
 
-fn restore_adm_backups(
-    output: &Path,
-    output_backup: Option<&Path>,
-    report: &Path,
-    report_backup: Option<&Path>,
-) {
-    if let Some(backup) = output_backup {
-        let _ = fs::rename(backup, output);
+fn restore_adm_backup(backup: &Path, destination: &Path) -> io::Result<()> {
+    // Restore without clobbering anything that appeared while publishing.
+    // A symlink fallback must recreate the link, not copy its referent.
+    let metadata = backup.symlink_metadata()?;
+    if metadata.file_type().is_symlink() {
+        let target = fs::read_link(backup)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, destination)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTypeExt;
+            if metadata.file_type().is_symlink_dir() {
+                std::os::windows::fs::symlink_dir(target, destination)?;
+            } else {
+                std::os::windows::fs::symlink_file(target, destination)?;
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "cannot restore symlink",
+        ));
+    } else {
+        publish_no_replace(backup, destination, |from, to| fs::hard_link(from, to))?;
+        fs::set_permissions(destination, metadata.permissions())?;
     }
-    if let Some(backup) = report_backup {
-        let _ = fs::rename(backup, report);
+    fs::remove_file(backup)
+}
+
+fn rollback_adm_outputs(
+    outputs: &[(&Path, &Path)],
+    backups: &[Option<PathBuf>],
+    installed: usize,
+    reason: io::Error,
+) -> Box<dyn Error> {
+    let mut failures = Vec::new();
+    for (_, destination) in &outputs[..installed] {
+        if let Err(error) = fs::remove_file(destination) {
+            failures.push(format!(
+                "could not remove installed {}: {error}",
+                destination.display()
+            ));
+        }
+    }
+    for ((_, destination), backup) in outputs.iter().zip(backups) {
+        if let Some(backup) = backup
+            && let Err(error) = restore_adm_backup(backup, destination)
+        {
+            failures.push(format!(
+                "could not restore {} (backup {}): {error}",
+                destination.display(),
+                backup.display()
+            ));
+        }
+    }
+    if failures.is_empty() {
+        reason.into()
+    } else {
+        io::Error::other(format!(
+            "{reason}; ADM publication rollback incomplete: {}",
+            failures.join("; ")
+        ))
+        .into()
     }
 }
 
@@ -6406,8 +6575,22 @@ mod internal_base_tests {
 
 #[cfg(test)]
 mod adm_transaction_tests {
-    use super::commit_adm_pair;
-    use std::{fs, path::PathBuf, time::SystemTime};
+    use super::commit_adm_outputs;
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        time::SystemTime,
+    };
+
+    fn commit_adm_pair(
+        staged: &Path,
+        output: &Path,
+        staged_report: &Path,
+        report: &Path,
+        overwrite: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        commit_adm_outputs(&[(staged, output), (staged_report, report)], overwrite)
+    }
 
     fn root(label: &str) -> PathBuf {
         let nonce = SystemTime::now()
@@ -6527,6 +6710,109 @@ mod adm_transaction_tests {
         assert_eq!(fs::read(&report).expect("report"), b"new report");
         assert_eq!(fs::read_dir(&root).expect("entries").count(), 2);
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn no_clobber_install_rejects_two_absent_alias_destinations_even_with_overwrite() {
+        let root = root("late-alias");
+        let output = root.join("mix.wav");
+        let report = root.join("mix.adm-report.json");
+        let alias = root.join(".").join("mix.wav");
+        let adm_stage = root.join("stage-adm");
+        let report_stage = root.join("stage-report");
+        let side_stage = root.join("stage-positions");
+        fs::write(&adm_stage, b"audio").unwrap();
+        fs::write(&report_stage, b"report").unwrap();
+        fs::write(&side_stage, b"positions").unwrap();
+        fs::write(&report, b"old-report").unwrap();
+        // Deliberately bypass early path comparisons to simulate a filesystem
+        // alias discovered only by the real create operation.
+        assert!(
+            commit_adm_outputs(
+                &[
+                    (&adm_stage, &output),
+                    (&report_stage, &report),
+                    (&side_stage, &alias),
+                ],
+                true
+            )
+            .is_err()
+        );
+        assert!(!output.exists());
+        assert_eq!(fs::read(&report).unwrap(), b"old-report");
+        assert_eq!(fs::read(&adm_stage).unwrap(), b"audio");
+        assert_eq!(fs::read(&report_stage).unwrap(), b"report");
+        assert_eq!(fs::read(&side_stage).unwrap(), b"positions");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 4);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn backup_restore_preserves_newly_occupied_destination() {
+        let root = root("restore-race");
+        let backup = root.join("backup");
+        let occupied = root.join("output");
+        fs::write(&backup, b"old").unwrap();
+        fs::write(&occupied, b"new outsider").unwrap();
+        assert_eq!(
+            super::restore_adm_backup(&backup, &occupied)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&backup).unwrap(), b"old");
+        assert_eq!(fs::read(&occupied).unwrap(), b"new outsider");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn third_destination_failure_rolls_back_the_other_two() {
+        for overwrite in [false, true] {
+            let root = root(if overwrite {
+                "three-replace"
+            } else {
+                "three-no-replace"
+            });
+            let files =
+                ["adm.wav", "adm-report.json", "positions.jsonl"].map(|name| root.join(name));
+            let stages =
+                ["stage-wav", "stage-report", "stage-positions"].map(|name| root.join(name));
+            for index in 0..3 {
+                if overwrite || index == 2 {
+                    fs::write(&files[index], format!("old-{index}")).unwrap();
+                }
+                if !overwrite || index != 2 {
+                    fs::write(&stages[index], format!("new-{index}")).unwrap();
+                }
+            }
+            let outputs = stages
+                .iter()
+                .zip(&files)
+                .map(|(a, b)| (a.as_path(), b.as_path()))
+                .collect::<Vec<_>>();
+            assert!(commit_adm_outputs(&outputs, overwrite).is_err());
+            for index in 0..3 {
+                if overwrite || index == 2 {
+                    assert_eq!(
+                        fs::read(&files[index]).unwrap(),
+                        format!("old-{index}").as_bytes()
+                    );
+                } else {
+                    assert!(!files[index].exists());
+                }
+                if !overwrite || index != 2 {
+                    assert_eq!(
+                        fs::read(&stages[index]).unwrap(),
+                        format!("new-{index}").as_bytes()
+                    );
+                }
+            }
+            assert_eq!(
+                fs::read_dir(&root).unwrap().count(),
+                if overwrite { 5 } else { 4 }
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

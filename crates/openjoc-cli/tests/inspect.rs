@@ -1580,6 +1580,7 @@ fn diagnostic_capture_rolls_back_unrepresentable_scene_and_allows_retry() {
 
 #[test]
 fn export_adm_explicit_source_epochs_keep_real_tails_and_transport_identity() {
+    let _lock = ADM_EXPORT_TEST_LOCK.lock().expect("ADM export test lock");
     let root = std::env::temp_dir().join(format!("openjoc-adm-epochs-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     let prefix = [
@@ -1607,6 +1608,48 @@ fn export_adm_explicit_source_epochs_keep_real_tails_and_transport_identity() {
             result.status.success(),
             "{}",
             String::from_utf8_lossy(&result.stderr)
+        );
+        // The joint raw positions sidecar must not change the ADM's resolved,
+        // proven-null, or resumed transport epochs, or their source-time tails.
+        let both = root.join(format!("{name}-both.wav"));
+        let separate_positions = root.join(format!("{name}-positions.jsonl"));
+        let both_positions = root.join(format!("{name}-both-positions.jsonl"));
+        let positions = Command::new(env!("CARGO_BIN_EXE_openjoc"))
+            .arg("export-positions")
+            .arg(&source)
+            .arg("-o")
+            .arg(&separate_positions)
+            .output()
+            .unwrap();
+        assert!(
+            positions.status.success(),
+            "{}",
+            String::from_utf8_lossy(&positions.stderr)
+        );
+        let joint = Command::new(env!("CARGO_BIN_EXE_openjoc"))
+            .arg("export-adm")
+            .arg(&source)
+            .arg("-o")
+            .arg(&both)
+            .arg("--adm-policy")
+            .arg(policy)
+            .arg("--positions")
+            .arg(&both_positions)
+            .output()
+            .unwrap();
+        assert!(
+            joint.status.success(),
+            "{}",
+            String::from_utf8_lossy(&joint.stderr)
+        );
+        assert_eq!(fs::read(&wave).unwrap(), fs::read(&both).unwrap());
+        assert_eq!(
+            fs::read(wave.with_extension("adm-report.json")).unwrap(),
+            fs::read(both.with_extension("adm-report.json")).unwrap()
+        );
+        assert_eq!(
+            fs::read(separate_positions).unwrap(),
+            fs::read(both_positions).unwrap()
         );
         let validation = Command::new(env!("CARGO_BIN_EXE_openjoc"))
             .arg("validate-adm")

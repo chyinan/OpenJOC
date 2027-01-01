@@ -152,6 +152,25 @@ the source-aligned ADM transport rows: it counts their explicit inter-epoch
 zero padding and omits proven-null bed reconstruction rows that were not
 assigned transport tracks.
 
+For raw E-AC-3 input, also export original source position events in the same
+invocation:
+
+```sh
+openjoc export-adm INPUT.ec3 -o OUTPUT.wav --normalize-peak -1 --positions positions.jsonl
+```
+
+Use `--positions-format csv` for CSV (default: JSONL). This metadata sidecar is
+equivalent to a standalone `export-positions` file, not a mapping between raw
+object slots and reconstructed ADM tracks. It uses the existing ADM preflight
+read; the two reconstruction passes for planning and writing remain unchanged.
+All three destinations are staged before publication; existing files require
+`--overwrite`. A failure rolls back ordinary publication errors on a best-effort
+basis, not a crash-atomic multi-file commit. Authorized overwrite moves
+existing destinations to backups before no-clobber publication. Filesystems
+without hard-link support (such as FAT/exFAT) require a temporary full-file
+copy, which can take additional time and disk space. Scene and container
+inputs do not support this joint mode.
+
 Interactive stderr shows throttled analysis, export, finalization, and
 validation progress. Redirected/non-TTY execution is quiet apart from the final
 summary or error; `--no-progress` disables interactive updates explicitly.
