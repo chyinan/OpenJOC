@@ -355,6 +355,10 @@ jobs:
           rustc -vV
           cargo -Vv
 
+      - name: Clippy (same checks as the Windows release)
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
       - name: Platform-neutral workspace tests
         shell: pwsh
         run: cargo test --workspace --locked

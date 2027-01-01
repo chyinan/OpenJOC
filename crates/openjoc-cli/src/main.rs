@@ -742,17 +742,21 @@ fn validate_adm_destinations(input: &Path, destinations: &[&Path]) -> Result<(),
 }
 
 fn adm_paths_alias(left: &Path, right: &Path) -> io::Result<bool> {
-    if paths_alias(left, right)? {
-        return Ok(true);
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        if paths_alias(left, right)? {
+            return Ok(true);
+        }
         if let (Ok(a), Ok(b)) = (fs::metadata(left), fs::metadata(right)) {
             return Ok(a.dev() == b.dev() && a.ino() == b.ino());
         }
+        Ok(false)
     }
-    Ok(false)
+    #[cfg(not(unix))]
+    {
+        paths_alias(left, right)
+    }
 }
 
 fn compressed_input_kind(input: &Path) -> Result<InputMediaKind, Box<dyn Error>> {
