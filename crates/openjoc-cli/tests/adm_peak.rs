@@ -139,3 +139,65 @@ fn run_cases(dir: &Path) {
         );
     }
 }
+
+#[test]
+fn normalize_peak_spellings_share_the_same_cli_contract() {
+    let dir = std::env::temp_dir().join(format!("openjoc-adm-peak-args-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let input =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/adm/reconstructed-scene.json");
+        let out = dir.join("output.wav");
+        for target in ["-120", "-1", "0"] {
+            let attached = format!("--normalize-peak={target}");
+            let before = export(&input, &out, &["--overwrite", "--normalize-peak", target]);
+            assert!(
+                before.status.success(),
+                "{}",
+                String::from_utf8_lossy(&before.stderr)
+            );
+            let wav = fs::read(&out).unwrap();
+            let report = fs::read(out.with_extension("adm-report.json")).unwrap();
+            let after = export(&input, &out, &[&attached, "--overwrite"]);
+            assert!(
+                after.status.success(),
+                "{}",
+                String::from_utf8_lossy(&after.stderr)
+            );
+            assert_eq!(wav, fs::read(&out).unwrap());
+            assert_eq!(
+                report,
+                fs::read(out.with_extension("adm-report.json")).unwrap()
+            );
+        }
+        let invalid = dir.join("invalid.wav");
+        for value in ["", "1", "-121", "NaN", "inf", "abc"] {
+            let attached = format!("--normalize-peak={value}");
+            let a = export(&input, &invalid, &["--normalize-peak", value]);
+            let b = export(&input, &invalid, &[&attached]);
+            assert!(!a.status.success());
+            assert_eq!(a.status, b.status);
+            assert_eq!(a.stderr, b.stderr);
+        }
+        for options in [
+            &["--normalize-peak=-1", "--normalize-peak=-2"][..],
+            &["--normalize-peak", "-1", "--normalize-peak=-2"][..],
+            &["--normalize-peak=-1", "--normalize-peak", "-2"][..],
+        ] {
+            let failure = export(&input, &invalid, options);
+            assert!(!failure.status.success());
+            assert!(String::from_utf8_lossy(&failure.stderr).contains("only once"));
+        }
+        for options in [&["--normalize-peak"][..], &["--normalize-peaks=-1"][..]] {
+            let failure = export(&input, &invalid, options);
+            assert!(!failure.status.success());
+            assert!(String::from_utf8_lossy(&failure.stderr).contains("usage:"));
+        }
+        assert!(!invalid.exists());
+        assert!(!invalid.with_extension("adm-report.json").exists());
+    });
+    fs::remove_dir_all(&dir).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}

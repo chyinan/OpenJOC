@@ -449,7 +449,7 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
                 index += 1;
                 output = arguments.get(index).map(PathBuf::from);
             }
-            "--normalize-peak" => {
+            flag if flag == "--normalize-peak" || flag.starts_with("--normalize-peak=") => {
                 if normalize_peak.is_some() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
@@ -457,8 +457,12 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
                     )
                     .into());
                 }
-                index += 1;
-                let value = arguments.get(index).ok_or_else(usage_error)?;
+                let value = if let Some(value) = flag.strip_prefix("--normalize-peak=") {
+                    value
+                } else {
+                    index += 1;
+                    arguments.get(index).ok_or_else(usage_error)?.as_str()
+                };
                 normalize_peak = Some(joc_render::PeakNormalization::new(
                     value.parse::<f64>().map_err(|_| {
                         io::Error::new(
