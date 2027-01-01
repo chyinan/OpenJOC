@@ -364,19 +364,25 @@ class VersionedDependenciesTests(unittest.TestCase):
             self.validate_without_rewriting_metadata()
 
     def test_v0230_metadata_preserves_exact_dependency_contract(self):
+        self.check_release_metadata_contract("0.23.0", "0.23.1")
+
+    def test_v0240_metadata_preserves_exact_dependency_contract(self):
+        self.check_release_metadata_contract("0.24.0", "0.24.1")
+
+    def check_release_metadata_contract(self, version, unapproved):
         # Test both independently pinned version families. The comparator must
         # admit only the explicitly released workspace version, not arbitrary
         # changes to lockfile records or internal dependency requirements.
         for path in [self.candidate / "Cargo.lock", *self.candidate.rglob("Cargo.toml")]:
-            path.write_text(path.read_text().replace('"0.18.0"', '"0.23.0"'))
+            path.write_text(path.read_text().replace('"0.18.0"', f'"{version}"'))
         self.validate_without_rewriting_metadata()
         for path in [self.baseline / "Cargo.lock", *self.baseline.rglob("Cargo.toml")]:
             path.write_text(path.read_text().replace('"0.18.0"', '"0.20.1"'))
         self.validate_without_rewriting_metadata()
         cases = [
-            ("crates/openjoc-cli/Cargo.toml", 'version = "0.23.0"', 'version = "0.22.1"'),
+            ("crates/openjoc-cli/Cargo.toml", f'version = "{version}"', 'version = "0.22.1"'),
             ("Cargo.lock", 'name = "adler2"\nversion = "2.0.1"', 'name = "adler2"\nversion = "2.0.2"'),
-            ("Cargo.toml", 'version = "0.23.0"', 'version = "0.23.1"'),
+            ("Cargo.toml", f'version = "{version}"', f'version = "{unapproved}"'),
         ]
         for relative, old, new in cases:
             with self.subTest(relative=relative, new=new):
