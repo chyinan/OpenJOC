@@ -30,7 +30,7 @@ When syntax changes, re-run these help commands with the current CLI executable.
 openjoc inspect <FILE> [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]
 openjoc decode <FILE> -o <DIR> [--downmix <FILE> | --internal-base] [--streaming]
 openjoc export-positions <INPUT.ec3> -o <FILE> [--format jsonl|csv] [--overwrite]
-openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--overwrite]
+openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--overwrite]
 openjoc validate-adm <FILE> [--json]
 openjoc self-test [--fixture <JOC.ec3>]
 openjoc diagnose-tools <FILE> --vector-id <ID> --json <OUTPUT>
@@ -95,10 +95,12 @@ In binaural mode, `--binaural-hrtf` selects a built-in profile: `sadie-ii-d1-ku1
 ## `export-adm`
 
 ```text
-usage: openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--no-progress] [--overwrite]
+usage: openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--no-progress] [--overwrite]
 ```
 
 The command exports a reconstructed RIFF/RF64 ADM BWF representation. It cannot recover the original ADM master. Best-effort is the default; strict rejects unsupported or unresolved dynamic binding.
+
+For raw E-AC-3 only, add `--positions FILE` to write source OAMD events together with the ADM output and its report. Choose JSONL (default) or CSV using `--positions-format`. See [Reconstructed ADM export](../using/reconstructed-adm-export.md).
 
 ## Output and profile boundaries
 

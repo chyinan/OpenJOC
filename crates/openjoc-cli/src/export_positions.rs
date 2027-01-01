@@ -1,6 +1,9 @@
 // pattern: Imperative Shell
 
-use openjoc_inspect::positions::{PositionEvent, export_positions};
+use openjoc_container::RawEac3AccessUnit;
+use openjoc_inspect::positions::{
+    PositionEvent, PositionEventStream, PositionExportStats, export_positions,
+};
 use std::{
     error::Error,
     fs::{self, File},
@@ -38,7 +41,7 @@ const COLUMNS: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Format {
+pub(crate) enum Format {
     Jsonl,
     Csv,
 }
@@ -71,6 +74,65 @@ fn write_event(out: &mut impl Write, format: Format, event: &PositionEvent) -> i
     out.write_all(b"\r\n")
 }
 
+impl Format {
+    pub(crate) fn parse(value: &str) -> Result<Self, Box<dyn Error>> {
+        match value {
+            "jsonl" => Ok(Self::Jsonl),
+            "csv" => Ok(Self::Csv),
+            _ => Err(super::usage_error().into()),
+        }
+    }
+
+    fn header(self, out: &mut impl Write) -> io::Result<()> {
+        if self == Self::Csv {
+            write!(out, "{}\r\n", COLUMNS.join(","))?;
+        }
+        Ok(())
+    }
+}
+
+/// Receives only the raw AUs already visited by compressed ADM preflight;
+/// the staged event file is independently serialized from the original OAMD.
+pub(crate) struct Sidecar {
+    timeline: PositionEventStream,
+    out: BufWriter<File>,
+    format: Format,
+}
+
+impl Sidecar {
+    pub(crate) fn new(path: &Path, format: Format) -> io::Result<Self> {
+        let mut out = BufWriter::new(File::create_new(path)?);
+        if let Err(error) = format.header(&mut out) {
+            drop(out);
+            let _ = fs::remove_file(path);
+            return Err(error);
+        }
+        Ok(Self {
+            timeline: PositionEventStream::default(),
+            out,
+            format,
+        })
+    }
+
+    pub(crate) fn push(&mut self, au: &RawEac3AccessUnit) -> io::Result<()> {
+        self.timeline.push(&au.bytes, &au.frames, |row| {
+            write_event(&mut self.out, self.format, row)
+        })
+    }
+
+    pub(crate) fn finish(self) -> io::Result<PositionExportStats> {
+        let Self {
+            timeline,
+            mut out,
+            format,
+        } = self;
+        let stats = timeline.finish(|row| write_event(&mut out, format, row))?;
+        out.flush()?;
+        out.get_ref().sync_all()?;
+        Ok(stats)
+    }
+}
+
 pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let mut args = args.iter();
     let input = Path::new(
@@ -85,11 +147,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 output = Some(Path::new(args.next().ok_or_else(super::usage_error)?));
             }
             "--format" if format.is_none() => {
-                format = Some(match args.next().map(String::as_str) {
-                    Some("jsonl") => Format::Jsonl,
-                    Some("csv") => Format::Csv,
-                    _ => return Err(super::usage_error().into()),
-                });
+                format = Some(Format::parse(args.next().ok_or_else(super::usage_error)?)?);
             }
             "--overwrite" => overwrite = true,
             _ => return Err(super::usage_error().into()),
@@ -116,9 +174,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let file = File::create_new(&staged)?;
     let result = (|| -> Result<_, Box<dyn Error>> {
         let mut out = BufWriter::new(file);
-        if format == Format::Csv {
-            write!(out, "{}\r\n", COLUMNS.join(","))?;
-        }
+        format.header(&mut out)?;
         let stats = export_positions(BufReader::new(input_file), |row| {
             write_event(&mut out, format, row)
         })?;
@@ -134,14 +190,17 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     if staged.exists() {
         fs::remove_file(&staged)?;
     }
-    let stats = result?;
+    warn(&result?);
+    Ok(())
+}
+
+pub(crate) fn warn(stats: &PositionExportStats) {
     if stats.unresolved_skip_blocks != 0 || stats.opaque_elements != 0 {
         eprintln!(
             "openjoc: {} audio blocks could not be fully inspected for skipfld; {} opaque metadata elements were not interpreted",
             stats.unresolved_skip_blocks, stats.opaque_elements
         );
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -355,3 +355,39 @@ fn late_change_becomes_visible_on_a_blank_au_and_cannot_cross_a_live_reset() {
     observe(&mut obs, &blank, 1);
     assert!(obs.snapshot().first_observed_metadata_change.is_none());
 }
+
+#[test]
+fn complete_au_position_sink_matches_standalone_and_stays_bounded() {
+    use openjoc_container::RawEac3AccessUnitReader;
+    use openjoc_inspect::positions::PositionEventStream;
+    let active = frame();
+    let blank = five_channel_frame(None, &[]);
+    let source = [active.as_slice(), blank.as_slice()].concat().repeat(32);
+    let mut independent = Vec::new();
+    let a = export_positions(source.as_slice(), |r| {
+        serde_json::to_writer(&mut independent, r)?;
+        independent.push(b'\n');
+        Ok(())
+    })
+    .unwrap();
+    let mut from_decoder = Vec::new();
+    let mut state = PositionEventStream::default();
+    let mut reader = RawEac3AccessUnitReader::new(source.as_slice(), 4096);
+    let mut emit = |r: &openjoc_inspect::positions::PositionEvent| {
+        serde_json::to_writer(&mut from_decoder, r)?;
+        from_decoder.push(b'\n');
+        Ok(())
+    };
+    while let Some(au) = reader.next_access_unit().unwrap() {
+        state.push(&au.bytes, &au.frames, &mut emit).unwrap();
+    }
+    let b = state.finish(&mut emit).unwrap();
+    assert_eq!(a.events, b.events);
+    assert_eq!(a.access_units, 64);
+    assert_eq!(a.max_pending_events, b.max_pending_events);
+    assert!(a.max_pending_events < a.events as usize / 8);
+    assert_eq!(a.opaque_elements, b.opaque_elements);
+    assert_eq!(a.unresolved_skip_blocks, b.unresolved_skip_blocks);
+    assert_eq!(a.topology_changes, b.topology_changes);
+    assert_eq!(independent, from_decoder);
+}

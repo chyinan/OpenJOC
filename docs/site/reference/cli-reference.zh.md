@@ -26,7 +26,7 @@ CLI 源码 `crates/openjoc-cli/src/main.rs` 仍是唯一准确信息来源。语
 openjoc inspect <FILE> [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]
 openjoc decode <FILE> -o <DIR> [--downmix <FILE> | --internal-base] [--streaming]
 openjoc export-positions <INPUT.ec3> -o <FILE> [--format jsonl|csv] [--overwrite]
-openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--overwrite]
+openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--overwrite]
 openjoc validate-adm <FILE> [--json]
 openjoc self-test [--fixture <JOC.ec3>]
 openjoc diagnose-tools <FILE> --vector-id <ID> --json <OUTPUT>
@@ -91,10 +91,12 @@ usage: openjoc render-joc <FILE> [--topology <TOPOLOGY.json>] (--layout <PRESET>
 ## `export-adm`
 
 ```text
-usage: openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--no-progress] [--overwrite]
+usage: openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--no-progress] [--overwrite]
 ```
 
 该命令导出重建的 RIFF/RF64 ADM BWF 文件。它无法恢复原始 ADM 母版。尽力模式是默认策略；严格模式会拒绝不支持或无法确认绑定关系的动态数据。
+
+仅对于原始 E-AC-3 输入，可用 `--positions FILE` 同时写出源 OAMD 位置事件、ADM 文件及其报告。位置格式通过 `--positions-format` 选择 JSONL（默认）或 CSV。详见[重建 ADM 导出](../using/reconstructed-adm-export.zh.md)。
 
 ## 命令边界
 

@@ -623,6 +623,7 @@ struct PreparedAccessUnit {
     byte_count: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visit_prepared_access_units<R: Read>(
     reader: R,
     max_frame_bytes: usize,
@@ -630,6 +631,7 @@ fn visit_prepared_access_units<R: Read>(
     validation_profile: ValidationProfileRequest,
     dither_values: &[f64],
     base_policy: InternalBasePolicy,
+    mut observe: impl FnMut(&RawEac3AccessUnit) -> Result<(), DecodeEac3Error>,
     mut visit: impl FnMut(PreparedAccessUnit) -> Result<(), DecodeEac3Error>,
 ) -> Result<[u8; 32], DecodeEac3Error> {
     let mut audio_decoder = JocAccessUnitPcmDecoder::new();
@@ -639,6 +641,7 @@ fn visit_prepared_access_units<R: Read>(
     let mut source_digest = Sha256::new();
     while let Some(access_unit) = access_units.next_access_unit()? {
         source_digest.update(&access_unit.bytes);
+        observe(&access_unit)?;
         let pcm_planes = audio_decoder.decode_pcm_planes_with_policy(
             &access_unit.bytes,
             &access_unit.frames,
@@ -735,6 +738,7 @@ where
         validation_profile,
         dither_values,
         base_policy,
+        |_| Ok(()),
         |unit| {
             let pcm = &unit.pcm.joc_input_pcm;
             let frame_number =
@@ -943,6 +947,7 @@ pub(crate) fn visit_adm_reconstruction<R: Read>(
     validation_profile: ValidationProfileRequest,
     dither_values: &[f64],
     base_policy: InternalBasePolicy,
+    observe: impl FnMut(&RawEac3AccessUnit) -> Result<(), DecodeEac3Error>,
     mut sink: impl FnMut(usize, AlignedReconstructionOutput) -> Result<(), DecodeEac3Error>,
 ) -> Result<AdmStreamPreflight, DecodeEac3Error> {
     let mut current: Option<AdmEpochDecoder> = None;
@@ -962,6 +967,7 @@ pub(crate) fn visit_adm_reconstruction<R: Read>(
         validation_profile,
         dither_values,
         base_policy,
+        observe,
         |unit| {
             let rate = unit.metadata.sample_rate;
             if sample_rate.is_some_and(|expected| expected != rate) {

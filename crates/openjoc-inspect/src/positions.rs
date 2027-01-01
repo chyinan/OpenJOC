@@ -61,8 +61,10 @@ fn invalid(message: impl Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
+/// Bounded position event stream fed complete, source-ordered raw access units.
+/// This is the same event state used by the standalone export.
 #[derive(Default)]
-struct Timeline {
+pub struct PositionEventStream {
     sample: u64,
     rate: Option<u32>,
     // Monotonic source_order breaks ties without dropping coincident same-slot updates.
@@ -71,7 +73,7 @@ struct Timeline {
     stats: PositionExportStats,
 }
 
-impl Timeline {
+impl PositionEventStream {
     fn carrier(
         &mut self,
         carrier: CarrierClassification,
@@ -155,7 +157,24 @@ impl Timeline {
         Ok(())
     }
 
-    fn push(&mut self, bytes: &[u8], frames: &[SyncframeIndexEntry]) -> io::Result<()> {
+    fn push_candidate(&mut self, bytes: &[u8], frames: &[SyncframeIndexEntry]) -> io::Result<()> {
+        // The standalone reader bounds its candidates. Admit the same
+        // domain when a caller supplies a pre-framed AU.
+        if frames.len() > 72 || bytes.len() > 72 * 4096 {
+            return Err(invalid("Programme candidate exceeds supported AU bound"));
+        }
+        let mut next = 0usize;
+        for entry in frames {
+            if entry.offset != next || entry.header.frame_size > 4096 {
+                return Err(invalid("invalid raw position AU frame extent"));
+            }
+            next = next
+                .checked_add(entry.header.frame_size)
+                .ok_or_else(|| invalid("raw position AU extent overflow"))?;
+        }
+        if next != bytes.len() {
+            return Err(invalid("invalid raw position AU byte extent"));
+        }
         let units = eac3::group_access_units(frames).map_err(invalid)?;
         let [unit] = units.as_slice() else {
             return Err(invalid("invalid programme AU grouping"));
@@ -224,30 +243,50 @@ impl Timeline {
     }
 }
 
+impl PositionEventStream {
+    /// Accept a complete raw AU with AU-relative frame offsets, in source order.
+    /// Emits all events before the next AU boundary, retaining coincident and
+    /// future events with their physical source order.
+    pub fn push(
+        &mut self,
+        bytes: &[u8],
+        frames: &[SyncframeIndexEntry],
+        mut emit: impl FnMut(&PositionEvent) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.push_candidate(bytes, frames)
+            .map_err(|e| invalid(format!("AU {}: {e}", self.stats.access_units)))?;
+        self.flush(Some(self.sample), &mut emit)
+    }
+
+    /// Flush the final pending events at exact EOF.
+    pub fn finish(
+        mut self,
+        mut emit: impl FnMut(&PositionEvent) -> io::Result<()>,
+    ) -> io::Result<PositionExportStats> {
+        if self.stats.access_units == 0 {
+            return Err(invalid("empty raw E-AC-3 input"));
+        }
+        self.flush(None, &mut emit)?;
+        Ok(self.stats)
+    }
+}
+
 /// Streams parser-resolved native coordinates; never projects them into a reference screen or room.
 /// `emit` is called synchronously in (sample, source_order) order; I/O errors stop the reader.
 pub fn export_positions(
     reader: impl Read,
     mut emit: impl FnMut(&PositionEvent) -> io::Result<()>,
 ) -> io::Result<PositionExportStats> {
-    let mut state = Timeline::default();
-    let failure = visit_raw_candidates(reader, |bytes, frames| {
-        state
-            .push(bytes, frames)
-            .map_err(|e| invalid(format!("AU {}: {e}", state.stats.access_units)))?;
-        state.flush(Some(state.sample), &mut emit)
-    })?;
+    let mut state = PositionEventStream::default();
+    let failure =
+        visit_raw_candidates(reader, |bytes, frames| state.push(bytes, frames, &mut emit))?;
     if let Some((message, _)) = failure {
         return Err(invalid(format!(
             "after {} complete AUs: {message}",
             state.stats.access_units
         )));
     }
-    if state.stats.access_units == 0 {
-        return Err(invalid("empty raw E-AC-3 input"));
-    }
-    state.flush(None, &mut emit)?;
-    Ok(state.stats)
+    state.finish(emit)
 }
 
 impl PositionEvent {
