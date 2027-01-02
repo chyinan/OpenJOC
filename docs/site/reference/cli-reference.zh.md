@@ -27,6 +27,7 @@ openjoc inspect <FILE> [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-r
 openjoc decode <FILE> -o <DIR> [--downmix <FILE> | --internal-base] [--streaming]
 openjoc export-positions <INPUT.ec3> -o <FILE> [--format jsonl|csv] [--overwrite]
 openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--overwrite]
+openjoc export-reconstruction <INPUT.ec3> -o <OUTPUT.wav> [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--no-progress] [--overwrite]
 openjoc validate-adm <FILE> [--json]
 openjoc self-test [--fixture <JOC.ec3>]
 openjoc diagnose-tools <FILE> --vector-id <ID> --json <OUTPUT>
@@ -87,6 +88,10 @@ usage: openjoc render-joc <FILE> [--topology <TOPOLOGY.json>] (--layout <PRESET>
 双耳模式下，`--binaural-hrtf` 可选择内置 HRTF：`sadie-ii-d1-ku100`（默认）或 `sadie-ii-d2-kemar`。完整示例见[双耳与 SOFA](../using/binaural-sofa.zh.md)。
 
 `--drc` 控制 E-AC-3 中编码的动态范围元数据。`--dialnorm` 控制节目响度校准。`--normalize-peak` 在渲染后对文件输出应用一个可选的静态缩放系数。这些选项都不是限幅器，也不是 LUFS/真峰值归一化器。
+
+## `export-reconstruction`
+
+将原始 E-AC-3 导出为多声道 PCM24 WAVE 和同名 `.reconstruction-report.json`，按需同时写出位置文件。不生成 ADM XML，不要用 `validate-adm` 检查这个 WAVE。见[重建导出](../using/reconstructed-adm-export.zh.md)。
 
 ## `export-adm`
 

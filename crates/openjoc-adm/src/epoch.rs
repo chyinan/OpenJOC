@@ -202,6 +202,23 @@ impl AdmExportPlan {
         epochs: &[AdmSourceEpoch],
         policy: AdmPolicy,
     ) -> Result<(Self, Vec<AdmEpochTransport>, Vec<AdmSourceEpochReport>), AdmError> {
+        Self::plan_source_epochs(
+            sample_rate,
+            duration_samples,
+            base_lfe_present,
+            epochs,
+            policy,
+            true,
+        )
+    }
+    pub(super) fn plan_source_epochs(
+        sample_rate: u32,
+        duration_samples: u64,
+        base_lfe_present: bool,
+        epochs: &[AdmSourceEpoch],
+        policy: AdmPolicy,
+        include_adm: bool,
+    ) -> Result<(Self, Vec<AdmEpochTransport>, Vec<AdmSourceEpochReport>), AdmError> {
         let mut next_sample = 0;
         let mut next_au = 0;
         let mut total_rows = 0usize;
@@ -255,48 +272,56 @@ impl AdmExportPlan {
                 if total_rows > 118 {
                     return Err(AdmError::InvalidScene("independent source epochs exceed the Dolby Atmos ADM limit of 118 object signals; export shorter source intervals".to_owned()));
                 }
-                let result = match &epoch.binding_profile {
-                    Some(profile)
-                        if profile.joc_object_count() == epoch.reconstruction_signal_count
-                            && profile.joc_object_count() == epoch.dynamic_object_count =>
-                    {
-                        dynamic_blocks_for_epoch(
-                            &epoch.metadata_timeline,
-                            profile,
-                            epoch.start_sample,
-                            epoch.end_sample,
-                            duration_samples,
-                        )
-                        .map(|blocks| (profile.profile_name(), blocks))
-                    }
-                    _ => Err(AdmError::StrictUnresolvedBinding),
-                };
-                match result {
-                    Ok((name, blocks)) => {
-                        bound_count += blocks.len();
-                        bound_blocks.extend(
-                            blocks
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, b)| (first_row + i, b)),
-                        );
-                        ("resolved_within_epoch", Some(name), None)
-                    }
-                    Err(error) => {
-                        if policy == AdmPolicy::Strict {
-                            return Err(error);
+                let admitted = epoch.binding_profile.as_ref().filter(|p| {
+                    p.joc_object_count() == epoch.reconstruction_signal_count
+                        && p.joc_object_count() == epoch.dynamic_object_count
+                });
+                if include_adm {
+                    let result =
+                        admitted
+                            .ok_or(AdmError::StrictUnresolvedBinding)
+                            .and_then(|profile| {
+                                dynamic_blocks_for_epoch(
+                                    &epoch.metadata_timeline,
+                                    profile,
+                                    epoch.start_sample,
+                                    epoch.end_sample,
+                                    duration_samples,
+                                )
+                                .map(|blocks| (profile.profile_name(), blocks))
+                            });
+                    match result {
+                        Ok((name, blocks)) => {
+                            bound_count += blocks.len();
+                            bound_blocks.extend(
+                                blocks
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, b)| (first_row + i, b)),
+                            );
+                            ("resolved_within_epoch", Some(name), None)
                         }
-                        (
-                            "unresolved",
-                            None,
-                            Some(
-                                epoch
-                                    .binding_reason
-                                    .clone()
-                                    .unwrap_or_else(|| error.to_string()),
-                            ),
-                        )
+                        Err(error) => {
+                            if policy == AdmPolicy::Strict {
+                                return Err(error);
+                            }
+                            (
+                                "unresolved",
+                                None,
+                                Some(
+                                    epoch
+                                        .binding_reason
+                                        .clone()
+                                        .unwrap_or_else(|| error.to_string()),
+                                ),
+                            )
+                        }
                     }
+                } else if let Some(profile) = admitted {
+                    // The decoder admitted the row/slot relation, not an ADM trajectory.
+                    ("carrier_local_rows", Some(profile.profile_name()), None)
+                } else {
+                    ("unresolved", None, epoch.binding_reason.clone())
                 }
             };
             reports.push(AdmSourceEpochReport {
@@ -329,7 +354,7 @@ impl AdmExportPlan {
             && reports
                 .iter()
                 .all(|r| r.binding_state == "resolved_within_epoch");
-        let mut plan = Self::new(
+        let mut plan = Self::new_for_output(
             sample_rate,
             duration_samples,
             total_rows,
@@ -342,7 +367,11 @@ impl AdmExportPlan {
                 SemanticBindingState::Unresolved
             },
             policy,
+            include_adm,
         )?;
+        if !include_adm {
+            return Ok((plan, transports, reports));
+        }
         if epochs.len() == 1 {
             // Preserve the existing single-epoch report and exact XML.
             if fully_bound {

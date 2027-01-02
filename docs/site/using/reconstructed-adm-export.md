@@ -8,6 +8,16 @@ openjoc export-adm INPUT.ec3 -o OUTPUT.wav
 openjoc validate-adm OUTPUT.wav
 ```
 
+## When a viewer only needs audio and positions
+
+```sh
+openjoc export-reconstruction movie.ec3 -o rows.wav --positions positions.jsonl --normalize-peak=-1
+```
+
+For raw E-AC-3 this writes a PCM24 RIFF/RF64 WAVE, `rows.reconstruction-report.json`, and optionally the native position JSONL (or `--positions-format csv`). It never builds AXML, CHNA or DBMD and does not recover an authored ADM identity. With the same source and normalization, audio `data` bytes and timing match `export-adm`; the positions match `export-positions`. The command retains the same two-pass source consistency checks and whole-programme gain without requiring one-minute cuts. Without normalization, out-of-range samples still fail; they are not clipped.
+
+All indices in the report are zero-based. When an independent Base LFE exists, WAVE channel 3 is the actual LFE, 0/1/2/4/5 are silent placeholders, and reconstruction rows start at 6; otherwise rows start at 0. Each source epoch receives a distinct range of transport rows with zeros outside its interval. Locate the AU/sample interval in `source_reconstruction_epochs`, then consult `epoch_carrier_bindings` for explicit `wave_channel` and `object_index` pairs. These are decoder-admitted, carrier-local relationships, not authored object identities. Unresolved intervals have no pairs: never equate WAVE channel N with object N. The position stream's own `topology_epoch` is not a substitute for the audio interval index. Files are published together; no overwrite by default. Fixed channel count and existing transport layout limits still apply. This is not an unlimited ADM export.
+
 ## What this export means
 
 For the explicitly admitted JOC profile, OpenJOC can associate decoded JOC
