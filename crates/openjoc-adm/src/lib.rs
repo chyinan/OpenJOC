@@ -459,6 +459,7 @@ pub struct AdmExportPlan {
     duration_samples: u64,
     tracks: Vec<TrackDescriptor>,
     xml: String,
+    include_adm: bool,
     report: AdmExportReport,
     data_bytes: u64,
     total_size: u64,
@@ -719,6 +720,30 @@ impl AdmExportPlan {
         semantic_binding: SemanticBindingState,
         policy: AdmPolicy,
     ) -> Result<Self, AdmError> {
+        Self::new_for_output(
+            sample_rate,
+            duration_samples,
+            reconstruction_signal_count,
+            base_lfe_present,
+            dynamic_object_count,
+            metadata_object_count,
+            semantic_binding,
+            policy,
+            true,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn new_for_output(
+        sample_rate: u32,
+        duration_samples: u64,
+        reconstruction_signal_count: usize,
+        base_lfe_present: bool,
+        dynamic_object_count: usize,
+        metadata_object_count: usize,
+        semantic_binding: SemanticBindingState,
+        policy: AdmPolicy,
+        include_adm: bool,
+    ) -> Result<Self, AdmError> {
         if !matches!(sample_rate, 48_000 | 96_000) {
             return Err(AdmError::InvalidScene(
                 "Dolby Atmos ADM BWF sample rate must be 48 kHz or 96 kHz".to_owned(),
@@ -803,12 +828,19 @@ impl AdmExportPlan {
                 dynamic_blocks: Vec::new(),
             });
         }
-        let xml = make_xml(sample_rate, duration_samples, &tracks);
-        let axml_len = u64::try_from(xml.len()).map_err(|_| AdmError::SizeOverflow)?;
-        let chna_len =
-            u64::try_from(chna_payload(&tracks)?.len()).map_err(|_| AdmError::SizeOverflow)?;
-        let dbmd_len = u64::try_from(dbmd_payload().len()).map_err(|_| AdmError::SizeOverflow)?;
-        let (container, total_size) = adm_bwf_layout(axml_len, chna_len, dbmd_len, data_bytes)?;
+        let (xml, container, total_size) = if include_adm {
+            let xml = make_xml(sample_rate, duration_samples, &tracks);
+            let axml_len = u64::try_from(xml.len()).map_err(|_| AdmError::SizeOverflow)?;
+            let chna_len =
+                u64::try_from(chna_payload(&tracks)?.len()).map_err(|_| AdmError::SizeOverflow)?;
+            let dbmd_len =
+                u64::try_from(dbmd_payload().len()).map_err(|_| AdmError::SizeOverflow)?;
+            let (container, total_size) = adm_bwf_layout(axml_len, chna_len, dbmd_len, data_bytes)?;
+            (xml, container, total_size)
+        } else {
+            let (container, total) = reconstruction_wave_layout(data_bytes)?;
+            (String::new(), container, total)
+        };
         let report = make_report(
             sample_rate,
             duration_samples,
@@ -826,6 +858,7 @@ impl AdmExportPlan {
             duration_samples,
             tracks,
             xml,
+            include_adm,
             report,
             data_bytes,
             total_size,
@@ -1183,7 +1216,9 @@ impl<W: Write + Seek> StreamingAdmWriter<W> {
         if self.plan.data_bytes % 2 != 0 {
             self.writer.write_all(&[0])?;
         }
-        write_adm_metadata(&mut self.writer, &self.plan)?;
+        if self.plan.include_adm {
+            write_adm_metadata(&mut self.writer, &self.plan)?;
+        }
         let actual_size = self.writer.stream_position()?;
         if actual_size != self.plan.total_size {
             return Err(AdmError::InvalidScene(format!(
@@ -1195,6 +1230,67 @@ impl<W: Write + Seek> StreamingAdmWriter<W> {
         self.plan.report.pcm_headroom_census = Some(self.pcm_headroom_census.clone());
         self.stats.pcm_headroom_census = Some(self.pcm_headroom_census);
         Ok((self.writer, self.plan.report, self.stats))
+    }
+}
+
+/// PCM-only transport of the same reconstruction rows as ADM, without any
+/// ADM chunks, retained object trajectories, or claims of authoring identity.
+pub struct ReconstructionWaveWriter<W: Write + Seek>(StreamingAdmWriter<W>);
+
+/// Storage and transport description for a completed reconstruction WAVE.
+#[derive(Debug, Serialize)]
+pub struct ReconstructionWaveInfo {
+    pub container: &'static str,
+    pub sample_rate: u32,
+    pub duration_samples: u64,
+    pub pcm_data_bytes: u64,
+    pub channels: usize,
+    /// With an independent Base LFE, the prefix has six channels: 0,0,0,LFE,0,0.
+    pub reconstruction_channel_offset: usize,
+}
+
+impl<W: Write + Seek> ReconstructionWaveWriter<W> {
+    /// Plans distinct ranges of transport channels per source epoch. No timeline
+    /// for ADM serialization is necessary: positions can be streamed separately.
+    pub fn from_source_epochs(
+        writer: W,
+        sample_rate: u32,
+        duration: u64,
+        base_lfe: bool,
+        epochs: &[AdmSourceEpoch],
+        gain: f64,
+    ) -> Result<(Self, Vec<AdmEpochTransport>, Vec<AdmSourceEpochReport>), AdmError> {
+        let (plan, transports, reports) = AdmExportPlan::plan_source_epochs(
+            sample_rate,
+            duration,
+            base_lfe,
+            epochs,
+            AdmPolicy::BestEffort,
+            false,
+        )?;
+        Ok((
+            Self(StreamingAdmWriter::with_pcm_gain(writer, plan, gain)?),
+            transports,
+            reports,
+        ))
+    }
+    /// Writes the same quantized samples and measures the same input-domain peaks as ADM.
+    pub fn write_pcm(&mut self, rows: &[Vec<f64>], lfe: Option<&[f64]>) -> Result<(), AdmError> {
+        self.0.write_pcm(rows, lfe)
+    }
+    /// Check exact sample and byte extents and flush the file.
+    pub fn finish(self) -> Result<(W, ReconstructionWaveInfo, AdmStreamingStats), AdmError> {
+        let p = &self.0.plan;
+        let info = ReconstructionWaveInfo {
+            container: p.container.as_str(),
+            sample_rate: p.sample_rate,
+            duration_samples: p.duration_samples,
+            pcm_data_bytes: p.data_bytes,
+            channels: p.track_count(),
+            reconstruction_channel_offset: p.track_count() - p.reconstruction_signal_count,
+        };
+        let (writer, _, stats) = self.0.finish()?;
+        Ok((writer, info, stats))
     }
 }
 
@@ -1686,6 +1782,23 @@ fn adm_bwf_total_size(
         .and_then(|value| value.checked_add(chunk_total_size(chna_len)))
         .and_then(|value| value.checked_add(chunk_total_size(dbmd_len)))
         .ok_or(AdmError::SizeOverflow)
+}
+
+// Container layout for the shared header (RIFF JUNK reserve or RF64 ds64)
+// followed by fmt and PCM data. No AXML/CHNA/DBMD is built or emitted.
+fn reconstruction_wave_layout(data_bytes: u64) -> Result<(AdmContainer, u64), AdmError> {
+    let payload = data_bytes
+        .checked_add(data_bytes % 2)
+        .ok_or(AdmError::SizeOverflow)?;
+    let riff_size = payload.checked_add(116).ok_or(AdmError::SizeOverflow)?;
+    if u32::try_from(riff_size - 8).is_ok() {
+        Ok((AdmContainer::Riff, riff_size))
+    } else {
+        Ok((
+            AdmContainer::Rf64,
+            payload.checked_add(80).ok_or(AdmError::SizeOverflow)?,
+        ))
+    }
 }
 
 fn adm_bwf_layout(
@@ -3480,6 +3593,21 @@ mod tests {
                 "audioObject ID is outside its Dolby bed/object range"
             ))
         ));
+    }
+
+    #[test]
+    fn reconstruction_wave_switches_to_rf64_on_container_overflow() {
+        // RIFF size is 108 + padded data, independent of ADM metadata.
+        let last = u64::from(u32::MAX) - 109;
+        assert_eq!(
+            reconstruction_wave_layout(last).unwrap(),
+            (AdmContainer::Riff, last + 116)
+        );
+        assert_eq!(
+            reconstruction_wave_layout(last + 1).unwrap(),
+            (AdmContainer::Rf64, last + 2 + 80)
+        );
+        assert!(reconstruction_wave_layout(u64::MAX).is_err());
     }
 
     #[test]

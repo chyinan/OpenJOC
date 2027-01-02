@@ -10,6 +10,16 @@ openjoc export-adm INPUT.ec3 -o OUTPUT.wav
 openjoc validate-adm OUTPUT.wav
 ```
 
+## 查看器只需要音频和位置时
+
+```sh
+openjoc export-reconstruction movie.ec3 -o rows.wav --positions positions.jsonl --normalize-peak=-1
+```
+
+这条命令读取原始 E-AC-3，写出普通 PCM24 RIFF/RF64 WAVE、`rows.reconstruction-report.json`，以及可选的原始位置 JSONL（或 `--positions-format csv`）。不会生成 AXML、CHNA、DBMD 或原工程的 ADM 身份。与 `export-adm` 使用相同源与衰减参数时，重建音频的 `data` 字节及时间轴相同；位置文件与 `export-positions` 相同。解码、源文件两遍一致性检查和全片峰值衰减不变；不必切成一分钟的小段。未指定衰减时仍会拒绝越界采样，不会偷偷削波。
+
+报告中的索引从 0 起。存在独立 Base LFE 时，WAVE 通道 3 是真实 LFE，0、1、2、4、5 是静音占位，重建行从 6 开始；否则重建行从 0 开始。每个源区间分配独立的传输行，区间外用静音填充。在 `source_reconstruction_epochs` 中按源 AU/样点区间定位，再查 `epoch_carrier_bindings` 的 `wave_channel` 和 `object_index`；这是当前区间内经过解码器验证的载体关系，不是创作工程的对象编号。未解析的区间不提供映射，不能假定「通道 N 就是对象 N」。位置流自己的 `topology_epoch` 不代替音频区间索引。文件作为一组发布，已有文件默认不会覆盖。单个 WAVE 仍有固定通道数和传输布局上限；这不是无限制的 ADM 导出。
+
 ## 这个文件到底代表什么
 
 对于明确受支持的 JOC 配置组合，OpenJOC 可以把解码后的 JOC 对象音频信号，与同一个 JOC 节目中解码得到的运动元数据对应起来。因此，生成的 ADM 对象可以带有运动轨迹。这里重建的是 JOC 数据中实际保留下来的对象场，不是原始 Atmos 创作母版。

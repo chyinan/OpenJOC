@@ -31,6 +31,7 @@ openjoc inspect <FILE> [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-r
 openjoc decode <FILE> -o <DIR> [--downmix <FILE> | --internal-base] [--streaming]
 openjoc export-positions <INPUT.ec3> -o <FILE> [--format jsonl|csv] [--overwrite]
 openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--overwrite]
+openjoc export-reconstruction <INPUT.ec3> -o <OUTPUT.wav> [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--no-progress] [--overwrite]
 openjoc validate-adm <FILE> [--json]
 openjoc self-test [--fixture <JOC.ec3>]
 openjoc diagnose-tools <FILE> --vector-id <ID> --json <OUTPUT>
@@ -91,6 +92,10 @@ Supported presets are `2.0`, `5.1`, `5.1.2`, `5.1.4`, `7.1`, `7.1.2`, `7.1.4`, `
 In binaural mode, `--binaural-hrtf` selects a built-in profile: `sadie-ii-d1-ku100` (the default) or `sadie-ii-d2-kemar`. See [Binaural and SOFA](../using/binaural-sofa.md) for complete commands.
 
 `--drc` controls encoded E-AC-3 dynamic-range metadata. `--dialnorm` controls programme calibration. `--normalize-peak` applies one optional static file-output scalar after rendering. None of these options is a limiter or LUFS/true-peak normalizer.
+
+## `export-reconstruction`
+
+Exports raw E-AC-3 as a multichannel PCM24 WAVE, a same-stem `.reconstruction-report.json`, and optionally native position events. It does not create ADM XML and is not input for `validate-adm`. See [reconstruction export](../using/reconstructed-adm-export.md).
 
 ## `export-adm`
 

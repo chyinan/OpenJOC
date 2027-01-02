@@ -803,12 +803,14 @@ fn check_null_rows(epoch: &AdmSourceEpoch, rows: &[Vec<f64>]) -> Result<(), Deco
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_adm_frame(
     epoch: &mut AdmEpochDecoder,
     unit: &PreparedAccessUnit,
     frame: &DecodedPayloadFrame,
     range: (u64, u64),
     retained_updates: &mut usize,
+    retain_adm_events: bool,
     reference_screen: Option<openjoc_oamd::ReferenceScreen>,
     sink: &mut impl FnMut(AlignedReconstructionOutput) -> Result<(), DecodeEac3Error>,
 ) -> Result<(), DecodeEac3Error> {
@@ -850,7 +852,7 @@ fn push_adm_frame(
             ));
         }
     }
-    if epoch.source.binding_profile.is_some() {
+    if retain_adm_events && epoch.source.binding_profile.is_some() {
         let updates = metadata_updates_for_frame(&frame.oamd, range.0, reference_screen)
             .map_err(PayloadDecodeError::from)?;
         // Only admitted dynamic ordinals are retained for the planned XML.
@@ -947,6 +949,7 @@ pub(crate) fn visit_adm_reconstruction<R: Read>(
     validation_profile: ValidationProfileRequest,
     dither_values: &[f64],
     base_policy: InternalBasePolicy,
+    retain_adm_events: bool,
     observe: impl FnMut(&RawEac3AccessUnit) -> Result<(), DecodeEac3Error>,
     mut sink: impl FnMut(usize, AlignedReconstructionOutput) -> Result<(), DecodeEac3Error>,
 ) -> Result<AdmStreamPreflight, DecodeEac3Error> {
@@ -1070,6 +1073,7 @@ pub(crate) fn visit_adm_reconstruction<R: Read>(
                 &frame,
                 (start, end),
                 &mut retained_updates,
+                retain_adm_events,
                 config.reference_screen,
                 &mut |output| sink(epochs.len(), output),
             )?;

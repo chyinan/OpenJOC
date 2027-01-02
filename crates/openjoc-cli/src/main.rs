@@ -65,7 +65,7 @@ use std::{
 };
 use terminal::TerminalCapabilities;
 
-const USAGE: &str = "usage: openjoc --version\n       openjoc inspect FILE [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]\n       openjoc decode FILE -o DIR [--downmix FILE | --internal-base] [--streaming] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--output-format f32|f64]\n       openjoc export-positions INPUT.ec3 -o FILE [--format jsonl|csv] [--overwrite]\n       openjoc export-adm INPUT -o OUTPUT.wav|OUTPUT.bw64 [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--no-progress] [--overwrite]\n       openjoc validate-adm FILE [--json]\n       openjoc sofa inspect FILE [--json]\n       openjoc render-scene SCENE --binaural-sofa FILE --output DIR --backend direct|partitioned [--partition-size N] [--block-size N] [--json]\n       openjoc render-joc FILE (--layout PRESET | --layout-file CUSTOM.json) --output OUTPUT.wav|OUTPUT.caf [--downmix auto|loro|ltrt] [--dialnorm default|digital|analog] [--normalize-peak TARGET_DBFS] [--binaural-sofa HRTF.sofa --backend direct|partitioned --partition-size N --lfe-policy exclude|equal-power-dual-mono] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--output-format f32|f64] [--diagnostic-contribution full|base-only|reconstruction-only] [--no-progress] [--performance-report FILE.json] [--overwrite]\n       openjoc diagnose-tools FILE --vector-id ID --json OUTPUT\n       openjoc census [MANIFEST] -o DIR\n       openjoc diagnose-oamd FILE [-o DIR] [--access-unit N | --au START..END | --all-access-units] [--trim-config-count N] [--diff-payload-11] [--warp-hypotheses] [--adm-reference PATH] [--json PATH] [--force]\n       openjoc decode-payload --downmix FILE --joc FILE --oamd FILE -o DIR [--validation-profile auto|etsi-strict|observed-vendor-compat] [--output-format f32|f64] [--trim-config-count N] [--screen-origin-x X --screen-origin-y Y --screen-origin-z Z --screen-width W --screen-height H]";
+const USAGE: &str = "usage: openjoc --version\n       openjoc inspect FILE [--json] [--aus] [--objects] [--emdf] [--verbose] [--au-range START:END] [--trim-config-count N]\n       openjoc decode FILE -o DIR [--downmix FILE | --internal-base] [--streaming] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--output-format f32|f64]\n       openjoc export-positions INPUT.ec3 -o FILE [--format jsonl|csv] [--overwrite]\n       openjoc export-adm INPUT -o OUTPUT.wav|OUTPUT.bw64 [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--no-progress] [--overwrite]\n       openjoc export-reconstruction INPUT.ec3 -o OUTPUT.wav [--positions FILE [--positions-format jsonl|csv]] [--normalize-peak TARGET_DBFS] [--no-progress] [--overwrite]\n       openjoc validate-adm FILE [--json]\n       openjoc sofa inspect FILE [--json]\n       openjoc render-scene SCENE --binaural-sofa FILE --output DIR --backend direct|partitioned [--partition-size N] [--block-size N] [--json]\n       openjoc render-joc FILE (--layout PRESET | --layout-file CUSTOM.json) --output OUTPUT.wav|OUTPUT.caf [--downmix auto|loro|ltrt] [--dialnorm default|digital|analog] [--normalize-peak TARGET_DBFS] [--binaural-sofa HRTF.sofa --backend direct|partitioned --partition-size N --lfe-policy exclude|equal-power-dual-mono] [--validation-profile auto|etsi-strict|observed-vendor-compat] [--trim-config-count N] [--internal-base-policy current-default|codec-core] [--drc disabled|line|rf|custom] [--drc-boost 0..=100 --drc-cut 0..=100] [--output-format f32|f64] [--diagnostic-contribution full|base-only|reconstruction-only] [--no-progress] [--performance-report FILE.json] [--overwrite]\n       openjoc diagnose-tools FILE --vector-id ID --json OUTPUT\n       openjoc census [MANIFEST] -o DIR\n       openjoc diagnose-oamd FILE [-o DIR] [--access-unit N | --au START..END | --all-access-units] [--trim-config-count N] [--diff-payload-11] [--warp-hypotheses] [--adm-reference PATH] [--json PATH] [--force]\n       openjoc decode-payload --downmix FILE --joc FILE --oamd FILE -o DIR [--validation-profile auto|etsi-strict|observed-vendor-compat] [--output-format f32|f64] [--trim-config-count N] [--screen-origin-x X --screen-origin-y Y --screen-origin-z Z --screen-width W --screen-height H]";
 
 // Capture diagnostics are deliberately bounded. Full sample arrays belong in
 // the explicit row WAV artifacts; per-frame Debug output must never duplicate
@@ -165,7 +165,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         Some("export-positions") => export_positions::run(&arguments[1..]),
         Some("inspect") => stream_inspect::run(&arguments[1..]),
-        Some("export-adm") => export_adm(&arguments[1..], terminal),
+        Some("export-adm" | "export-reconstruction") => export_adm(
+            &arguments[1..],
+            terminal,
+            arguments[0] == "export-reconstruction",
+        ),
         Some("validate-adm") => validate_adm(&arguments[1..]),
         Some("self-test") => self_test(&arguments[1..]),
         Some("sofa") => render_scene::run_sofa(&arguments[1..]),
@@ -217,6 +221,7 @@ fn append_home(output: &mut String, color: bool) -> Result<(), std::fmt::Error> 
         "    openjoc decode <FILE> -o <DIR> [--validation-profile <PROFILE>] [--internal-base] [--streaming]\n",
         "    openjoc export-positions <INPUT.ec3> -o <FILE> [--format jsonl|csv] [--overwrite]\n",
         "    openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict]\n",
+        "    openjoc export-reconstruction <INPUT.ec3> -o <OUTPUT.wav> [--positions FILE]\n",
         "    openjoc validate-adm <FILE> [--json]\n",
         "    openjoc self-test [--fixture <JOC.ec3>]\n",
         "    openjoc census [MANIFEST] -o <DIR>\n",
@@ -242,6 +247,7 @@ fn append_help(output: &mut String, color: bool) -> Result<(), std::fmt::Error> 
         "    openjoc decode <FILE> -o <DIR> [--downmix <FILE> | --internal-base] [--streaming]\n",
         "    openjoc export-positions <INPUT.ec3> -o <FILE> [--format jsonl|csv] [--overwrite]\n",
         "    openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--overwrite]\n",
+        "    openjoc export-reconstruction <INPUT.ec3> -o <OUTPUT.wav> [--positions FILE]\n",
         "    openjoc validate-adm <FILE> [--json]\n",
         "    openjoc self-test [--fixture <JOC.ec3>]\n",
         "                         [--validation-profile auto|etsi-strict|observed-vendor-compat]\n",
@@ -272,6 +278,7 @@ fn append_help(output: &mut String, color: bool) -> Result<(), std::fmt::Error> 
         "  inspect         Inspect E-AC-3 access units and JOC metadata\n",
         "  decode          Decode metadata plus diagnostic ReconstructionBasis rows\n",
         "  export-positions Export timed OAMD slot updates without decoding audio\n",
+        "  export-reconstruction  Write PCM24 reconstruction WAVE and a row map, without ADM XML\n",
         "  export-adm      Export reconstructed interoperable ADM BWF; it is not the original ADM master\n",
         "  validate-adm    Validate supported RIFF/RF64 ADM BWF structure and relationships\n",
         "  self-test       Run a bounded installation/fixture health report\n",
@@ -344,6 +351,9 @@ fn print_command_help(command: &str) -> Result<(), Box<dyn Error>> {
             "Capture and streaming publish the output directory only after successful completion.\n",
             "Rows are not authored-object PCM. Within the admitted carrier scope they are decoded JOC output-object PCM. AUTO reports strict status and any compatibility selection; explicit ETSI_STRICT never falls back; it is never downgraded.\n",
         ),
+        "export-reconstruction" => {
+            "usage: openjoc export-reconstruction INPUT.ec3 -o OUTPUT.wav [--positions FILE [--positions-format jsonl|csv]] [--normalize-peak TARGET_DBFS] [--no-progress] [--overwrite]\n\nExports reconstruction PCM and a .reconstruction-report.json file, without ADM XML. The optional positions file matches export-positions; row numbers alone do not identify objects.\n"
+        }
         "export-adm" => concat!(
             "usage: openjoc export-adm <INPUT|SCENE_DIR> -o <OUTPUT.wav|OUTPUT.bw64> [--adm-policy best-effort|strict] [--normalize-peak TARGET_DBFS] [--positions FILE [--positions-format jsonl|csv]] [--no-progress] [--overwrite]\n\n",
             "Exports a reconstructed RIFF/RF64 ADM BWF interoperability representation. It does not and cannot recover the original ADM master.\n",
@@ -436,7 +446,11 @@ fn print_command_help(command: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<(), Box<dyn Error>> {
+fn export_adm(
+    arguments: &[String],
+    terminal: TerminalCapabilities,
+    pcm_only: bool,
+) -> Result<(), Box<dyn Error>> {
     let mut input = None;
     let mut output = None;
     let mut policy = AdmPolicy::BestEffort;
@@ -490,7 +504,7 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
                     arguments.get(index).ok_or_else(usage_error)?,
                 )?);
             }
-            "--adm-policy" => {
+            "--adm-policy" if !pcm_only => {
                 index += 1;
                 policy = arguments.get(index).ok_or_else(usage_error)?.parse()?;
             }
@@ -508,7 +522,18 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
     }
     let input = input.ok_or_else(usage_error)?;
     let output = output.ok_or_else(usage_error)?;
-    let report_path = output.with_extension("adm-report.json");
+    let report_path = output.with_extension(if pcm_only {
+        "reconstruction-report.json"
+    } else {
+        "adm-report.json"
+    });
+    if pcm_only && !matches!(compressed_input_kind(&input), Ok(InputMediaKind::RawEac3)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "export-reconstruction requires raw E-AC-3 input",
+        )
+        .into());
+    }
     if positions_format.is_some() && positions.is_none() {
         return Err(usage_error().into());
     }
@@ -568,7 +593,9 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
     let mut sidecar_created = false;
     let result = (|| -> Result<_, Box<dyn Error>> {
         let mut positions_stats = None;
-        let scene = if input.is_dir() {
+        let scene = if pcm_only {
+            None
+        } else if input.is_dir() {
             Some(load_scene_directory(&input)?)
         } else if input
             .extension()
@@ -609,7 +636,13 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
                 // carrier. A label can describe an admitted mapping, never grant one.
                 report.decoded_joc_binding_profile =
                     report.decoded_joc_binding_profile.and(profile);
-                (report, None, adjustment, None, pcm_domain)
+                (
+                    PcmReport::Adm(Box::new(report)),
+                    None,
+                    adjustment,
+                    None,
+                    pcm_domain,
+                )
             } else {
                 let sidecar = positions_stage
                     .as_deref()
@@ -629,6 +662,7 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
                     progress_enabled,
                     terminal.width,
                     sidecar,
+                    pcm_only,
                 )?;
                 positions_stats = result.4;
                 (
@@ -639,29 +673,79 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
                     "source_aligned",
                 )
             };
-        if progress_enabled {
-            eprintln!("Validating ADM BWF...");
-        }
-        let validation = validate_adm_bwf(&output_stage)?;
-        if let Some(applied) = adjustment {
-            if report.pcm_headroom_census.as_ref().map(|c| c.peak_abs)
-                != Some(applied.input_sample_peak)
-            {
-                return Err(io::Error::other(
-                    "ADM source peak changed between measurement and export",
+        let (summary, json) = match report {
+            PcmReport::Adm(report) => {
+                if progress_enabled {
+                    eprintln!("Validating ADM BWF...");
+                }
+                let v = validate_adm_bwf(&output_stage)?;
+                if let Some(applied) = adjustment
+                    && report.pcm_headroom_census.as_ref().map(|c| c.peak_abs)
+                        != Some(applied.input_sample_peak)
+                {
+                    return Err(io::Error::other(
+                        "ADM source peak changed between measurement and export",
+                    )
+                    .into());
+                }
+                (
+                    format!(
+                        "Reconstructed {} ADM BWF written to {}\nReport written to {}\nValidated: {} tracks, {} bytes of PCM\nOriginal ADM master recovered: NO",
+                        v.container,
+                        output.display(),
+                        report_path.display(),
+                        v.chna_tracks,
+                        v.data_bytes
+                    ),
+                    serde_json::to_vec_pretty(&adm_peak::ExportReport {
+                        report: &report,
+                        peak_attenuation: adjustment,
+                        source_reconstruction_epochs: source_epochs.as_deref(),
+                        reconstruction_pcm_time_domain: Some(pcm_domain),
+                    })?,
                 )
-                .into());
             }
-        }
-        fs::write(
-            &report_stage,
-            serde_json::to_vec_pretty(&adm_peak::ExportReport {
-                report: &report,
-                peak_attenuation: adjustment,
-                source_reconstruction_epochs: source_epochs.as_deref(),
-                reconstruction_pcm_time_domain: Some(pcm_domain),
-            })?,
-        )?;
+            PcmReport::Wave(info, bindings, sha256) => {
+                let census = streaming_stats
+                    .as_ref()
+                    .and_then(|s| s.pcm_headroom_census.as_ref());
+                if let Some(applied) = adjustment
+                    && census.map(|c| c.peak_abs) != Some(applied.input_sample_peak)
+                {
+                    return Err(io::Error::other(
+                        "reconstruction peak changed between measurement and export",
+                    )
+                    .into());
+                }
+                let offset = info.reconstruction_channel_offset;
+                (
+                    format!(
+                        "Reconstruction {} WAVE written to {} ({} channels, {} PCM bytes; not ADM)\nReport written to {}",
+                        info.container,
+                        output.display(),
+                        info.channels,
+                        info.pcm_data_bytes,
+                        report_path.display()
+                    ),
+                    serde_json::to_vec_pretty(&serde_json::json!({
+                        "schema":"openjoc.reconstruction-wave.v1",
+                        "source_sha256":sha256,
+                        "wave":info,
+                        "source_reconstruction_epochs":source_epochs,
+                        "omitted_metadata_chunks":["axml","chna","dbmd"],
+                        "position_sidecar":positions_stats.as_ref().map(|s|serde_json::json!({
+                            "access_units":s.access_units,"events":s.events,"opaque_elements":s.opaque_elements,
+                            "unresolved_skip_blocks":s.unresolved_skip_blocks,"topology_changes":s.topology_changes
+                        })),
+                        "epoch_carrier_bindings":bindings, "reconstruction_pcm_time_domain":"source_aligned","indices":"zero_based",
+                        "base_lfe_wave_channel":if offset==6 {Some(3)} else {None},"silent_prefix_channels":if offset==6 {vec![0,1,2,4,5]} else {vec![]},
+                        "sample_format":"signed PCM24 little endian","original_authored_identity_recovered":false,
+                        "pcm_headroom_census":census,"peak_attenuation":adjustment
+                    }))?,
+                )
+            }
+        };
+        fs::write(&report_stage, json)?;
         let mut publications = vec![
             (output_stage.as_path(), output.as_path()),
             (report_stage.as_path(), report_path.as_path()),
@@ -670,9 +754,9 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
             publications.push((staged, destination));
         }
         commit_adm_outputs(&publications, overwrite)?;
-        Ok((validation, streaming_stats, positions_stats))
+        Ok((summary, streaming_stats, positions_stats))
     })();
-    let (validation, streaming_stats, positions_stats) = match result {
+    let (summary, streaming_stats, positions_stats) = match result {
         Ok(result) => result,
         Err(error) => {
             let _ = fs::remove_file(&output_stage);
@@ -683,14 +767,7 @@ fn export_adm(arguments: &[String], terminal: TerminalCapabilities) -> Result<()
             return Err(error);
         }
     };
-    println!(
-        "Reconstructed {} ADM BWF written to {}\nReport written to {}\nValidated: {} tracks, {} bytes of PCM\nOriginal ADM master recovered: NO",
-        validation.container,
-        output.display(),
-        report_path.display(),
-        validation.chna_tracks,
-        validation.data_bytes
-    );
+    println!("{summary}");
     if let Some((path, stats)) = positions.as_deref().zip(positions_stats) {
         println!("Positions written to {}", path.display());
         export_positions::warn(&stats);
@@ -792,14 +869,36 @@ fn open_compressed_adm_reader(
     }
 }
 
+enum PcmReport {
+    Adm(Box<openjoc_adm::AdmExportReport>),
+    Wave(
+        openjoc_adm::ReconstructionWaveInfo,
+        Vec<serde_json::Value>,
+        String,
+    ),
+}
+
+enum PcmWriter {
+    Adm(StreamingAdmWriter<fs::File>),
+    Wave(openjoc_adm::ReconstructionWaveWriter<fs::File>),
+}
+impl PcmWriter {
+    fn write_pcm(&mut self, rows: &[Vec<f64>], lfe: Option<&[f64]>) -> Result<(), AdmError> {
+        match self {
+            Self::Adm(w) => w.write_pcm(rows, lfe),
+            Self::Wave(w) => w.write_pcm(rows, lfe),
+        }
+    }
+}
 type CompressedAdmExport = (
-    openjoc_adm::AdmExportReport,
+    PcmReport,
     AdmStreamingStats,
     Option<adm_peak::Attenuation>,
     Vec<openjoc_adm::AdmSourceEpochReport>,
     Option<openjoc_inspect::positions::PositionExportStats>,
 );
 
+#[allow(clippy::too_many_arguments)]
 fn stream_compressed_adm(
     input: &Path,
     output_stage: &Path,
@@ -808,6 +907,7 @@ fn stream_compressed_adm(
     progress_enabled: bool,
     terminal_width: Option<u16>,
     mut sidecar: Option<export_positions::Sidecar>,
+    pcm_only: bool,
 ) -> Result<CompressedAdmExport, Box<dyn Error>> {
     let kind = compressed_input_kind(input)?;
     if progress_enabled {
@@ -829,6 +929,7 @@ fn stream_compressed_adm(
         ValidationProfileRequest::Auto,
         &dither,
         InternalBasePolicy::CurrentDefault,
+        !pcm_only,
         |au| {
             if let Some(sidecar) = &mut sidecar {
                 sidecar
@@ -859,25 +960,46 @@ fn stream_compressed_adm(
     }
     let preflight = preflight?;
     let positions_stats = sidecar.map(export_positions::Sidecar::finish).transpose()?;
-    let (plan, transports, epoch_reports) = AdmExportPlan::from_source_epochs(
-        preflight.sample_rate,
-        preflight.duration_samples,
-        preflight.base_lfe_present,
-        &preflight.source_epochs,
-        policy,
-    )?;
-    let transport_rows = transports.last().map_or(0, |t| t.rows.end);
     let adjustment = normalize_peak.map(|target| adm_peak::Attenuation::new(target, peak));
     let file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(output_stage)?;
-    let mut writer =
-        StreamingAdmWriter::with_pcm_gain(file, plan, adjustment.map_or(1.0, |v| v.gain_linear))?;
+    let gain = adjustment.map_or(1.0, |a| a.gain_linear);
+    let (mut writer, transports, epoch_reports) = if pcm_only {
+        let (writer, transports, reports) =
+            openjoc_adm::ReconstructionWaveWriter::from_source_epochs(
+                file,
+                preflight.sample_rate,
+                preflight.duration_samples,
+                preflight.base_lfe_present,
+                &preflight.source_epochs,
+                gain,
+            )?;
+        (PcmWriter::Wave(writer), transports, reports)
+    } else {
+        let (plan, transports, reports) = AdmExportPlan::from_source_epochs(
+            preflight.sample_rate,
+            preflight.duration_samples,
+            preflight.base_lfe_present,
+            &preflight.source_epochs,
+            policy,
+        )?;
+        (
+            PcmWriter::Adm(StreamingAdmWriter::with_pcm_gain(file, plan, gain)?),
+            transports,
+            reports,
+        )
+    };
+    let transport_rows = transports.last().map_or(0, |t| t.rows.end);
     let mut progress = progress::ProgressReporter::new_named(
         progress_enabled,
         "Exporting",
-        "reconstructed ADM",
+        if pcm_only {
+            "reconstruction WAVE"
+        } else {
+            "reconstructed ADM"
+        },
         preflight.access_units,
         preflight.duration_samples,
         preflight.sample_rate,
@@ -892,6 +1014,7 @@ fn stream_compressed_adm(
         ValidationProfileRequest::Auto,
         &dither,
         InternalBasePolicy::CurrentDefault,
+        !pcm_only,
         |_| Ok(()),
         |epoch_index, output| {
             let result = (|| -> Result<(), AdmError> {
@@ -972,9 +1095,42 @@ fn stream_compressed_adm(
         return Err(io::Error::other("source input, aligned PCM extent or epoch metadata changed between ADM preflight and write").into());
     }
     if progress_enabled {
-        eprintln!("Finalizing ADM BWF...");
+        eprintln!("Finalizing output...");
     }
-    let (file, report, stats) = writer.finish()?;
+    let (file, report, stats) = match writer {
+        PcmWriter::Adm(w) => {
+            let (file, r, s) = w.finish()?;
+            (file, PcmReport::Adm(Box::new(r)), s)
+        }
+        PcmWriter::Wave(w) => {
+            let (file, info, s) = w.finish()?;
+            let mut maps = Vec::new();
+            for (index, (epoch, report)) in preflight
+                .source_epochs
+                .iter()
+                .zip(&epoch_reports)
+                .enumerate()
+            {
+                if report.binding_state == "carrier_local_rows" {
+                    let profile = epoch
+                        .binding_profile
+                        .as_ref()
+                        .ok_or_else(|| io::Error::other("missing admitted epoch profile"))?;
+                    for b in profile
+                        .bind_decoded_objects()
+                        .map_err(|e| io::Error::other(e.to_string()))?
+                    {
+                        maps.push(serde_json::json!({"epoch":index,"local_row":b.reconstruction_row.0,"wave_channel":info.reconstruction_channel_offset+report.first_transport_row+b.reconstruction_row.0,"object_index":b.oamd_total_index.0}));
+                    }
+                }
+            }
+            let digest = format!(
+                "{:x}",
+                sha2::digest::Output::<sha2::Sha256>::from(preflight.source_sha256)
+            );
+            (file, PcmReport::Wave(info, maps, digest), s)
+        }
+    };
     file.sync_all()?;
     Ok((report, stats, adjustment, epoch_reports, positions_stats))
 }

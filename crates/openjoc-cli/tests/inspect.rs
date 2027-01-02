@@ -1651,6 +1651,63 @@ fn export_adm_explicit_source_epochs_keep_real_tails_and_transport_identity() {
             fs::read(separate_positions).unwrap(),
             fs::read(both_positions).unwrap()
         );
+        // A viewer uses the same source epochs and exact late PCM tails without XML.
+        let light = root.join(format!("{name}-rows.wav"));
+        let light_side = root.join(format!("{name}-rows.jsonl"));
+        let status = Command::new(env!("CARGO_BIN_EXE_openjoc"))
+            .arg("export-reconstruction")
+            .arg(&source)
+            .arg("-o")
+            .arg(&light)
+            .arg("--positions")
+            .arg(&light_side)
+            .output()
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        assert!(
+            adm_chunk(&fs::read(&light).unwrap(), *b"data")
+                == adm_chunk(&fs::read(&wave).unwrap(), *b"data")
+        );
+        assert!(
+            fs::read(&light_side).unwrap()
+                == fs::read(root.join(format!("{name}-positions.jsonl"))).unwrap()
+        );
+        let l: serde_json::Value = serde_json::from_slice(
+            &fs::read(light.with_extension("reconstruction-report.json")).unwrap(),
+        )
+        .unwrap();
+        let periods = l["source_reconstruction_epochs"].as_array().unwrap();
+        let pairs = l["epoch_carrier_bindings"].as_array().unwrap();
+        for (index, period) in periods.iter().enumerate() {
+            let found = pairs
+                .iter()
+                .filter(|p| p["epoch"].as_u64().unwrap() == index as u64)
+                .count();
+            if period["binding_state"] == "carrier_local_rows" {
+                assert_eq!(
+                    found as u64,
+                    period["transport_row_count"].as_u64().unwrap()
+                );
+            } else {
+                assert_eq!(found, 0);
+            }
+        }
+        if name == "resume" {
+            assert_eq!(periods.len(), 4);
+            assert_eq!(periods[3]["first_transport_row"], 15);
+            assert_eq!(periods[1]["binding_state"], "proven_null_reconstruction");
+            assert_eq!(
+                pairs
+                    .iter()
+                    .find(|p| p["epoch"] == 3 && p["local_row"] == 0)
+                    .unwrap()["wave_channel"],
+                21
+            );
+        }
         let validation = Command::new(env!("CARGO_BIN_EXE_openjoc"))
             .arg("validate-adm")
             .arg(&wave)
