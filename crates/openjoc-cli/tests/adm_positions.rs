@@ -4,22 +4,26 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "openjoc-adm-positions-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        Self(root)
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Self::new_in(&std::env::temp_dir(), &NEXT)
+    }
+
+    fn new_in(parent: &Path, next: &AtomicUsize) -> Self {
+        loop {
+            let id = next.fetch_add(1, Ordering::Relaxed);
+            let root = parent.join(format!("openjoc-adm-positions-{}-{id}", std::process::id()));
+            match fs::create_dir(&root) {
+                Ok(()) => return Self(root),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("cannot create {}: {e}", root.display()),
+            }
+        }
     }
 }
 impl Drop for Scratch {
@@ -27,6 +31,31 @@ impl Drop for Scratch {
         fs::remove_dir_all(&self.0).unwrap();
     }
 }
+
+#[test]
+fn parallel_scratch_skips_existing_directory_and_only_removes_its_own() {
+    let parent = Scratch::new();
+    let existing = Scratch::new_in(&parent.0, &AtomicUsize::new(0));
+    let marker = existing.0.join("keep");
+    fs::write(&marker, b"untouched").unwrap();
+
+    // Restart the sequence to force a collision with an occupied directory.
+    let next = AtomicUsize::new(0);
+    let dirs = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| s.spawn(|| Scratch::new_in(&parent.0, &next)))
+            .collect();
+        threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(fs::read_dir(&parent.0).unwrap().count(), dirs.len() + 1);
+    drop(dirs);
+    assert_eq!(fs::read_dir(&parent.0).unwrap().count(), 1);
+    assert_eq!(fs::read(marker).unwrap(), b"untouched");
+}
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
