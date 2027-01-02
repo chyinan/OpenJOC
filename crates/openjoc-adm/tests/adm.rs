@@ -337,3 +337,78 @@ fn temp_path(label: &str) -> PathBuf {
         std::thread::current().name().unwrap_or("thread")
     ))
 }
+
+/// Keep a new keyframe if the previous move has not settled, when a source
+/// property changes, and when targets merely serialize to the same precision.
+#[test]
+fn dense_holds_compact_without_removing_changes_or_interrupted_ramps() {
+    for rate in [48_000, 96_000] {
+        let mut source = admitted_scene();
+        source.sample_rate = rate;
+        source.duration_samples = 4096;
+        for row in &mut source.reconstruction_basis.as_mut().unwrap().rows {
+            row.resize(4096, 0.125);
+        }
+        source.base_lfe_pcm.as_mut().unwrap().resize(4096, 0.0);
+        source.metadata_timeline.retain(|u| u.start_sample == 0);
+        let first = source.metadata_timeline[0].clone();
+        for (t, x, gain) in [
+            (450, 0.0, None),               // initial position is immediate; this is a hold
+            (900, 1.0, None),               // real movement
+            (1149, 1.0, None),              // 249 samples: retain interrupted movement
+            (1399, 1.0, None),              // exactly 250 samples since last event: settled
+            (1799, 1.0, Some(-3.0)),        // keep raw property change
+            (2199, 1.0, Some(-3.0)),        // only a hold
+            (2599, 0.0, Some(-3.0)),        // return to initial position
+            (2999, 0.00000001, Some(-3.0)), // same XML precision, different target
+            (3399, 0.00000001, Some(-3.0)),
+        ] {
+            let mut update = first.clone();
+            update.start_sample = t;
+            update.position = Position::Room(Position3 { x, y: 0.25, z: 0.0 });
+            update.gain_db = gain;
+            source.metadata_timeline.push(update);
+        }
+        let export = build_export(&source, AdmPolicy::Strict).unwrap();
+        let doc = roxmltree::Document::parse(&export.xml).unwrap();
+        let channels: Vec<_> = doc
+            .descendants()
+            .filter(|n| {
+                n.has_tag_name("audioChannelFormat")
+                    && n.attribute("typeDefinition") == Some("Objects")
+            })
+            .collect();
+        assert_eq!(channels.len(), 15);
+        let start = |s: u64| {
+            format!(
+                "00:00:00.{:09}",
+                (s * 1_000_000_000 + u64::from(rate) / 2) / u64::from(rate)
+            )
+        };
+        let retained: Vec<_> = channels[0]
+            .children()
+            .filter(|n| n.has_tag_name("audioBlockFormat"))
+            .map(|n| n.attribute("rtime").unwrap())
+            .collect();
+        assert_eq!(retained, [0, 900, 1149, 1799, 2599, 2999].map(start));
+        assert!(channels[1..].iter().all(|channel| {
+            channel
+                .children()
+                .filter(|n| n.has_tag_name("audioBlockFormat"))
+                .count()
+                == 1
+        }));
+        // Even a repeated target must not hide the invalid timing/position.
+        let last = source.metadata_timeline.last().unwrap().clone();
+        source.metadata_timeline.push(last);
+        assert!(build_export(&source, AdmPolicy::Strict).is_err());
+        let last = source.metadata_timeline.last_mut().unwrap();
+        last.start_sample += 1;
+        last.position = Position::Room(Position3 {
+            x: f64::NAN,
+            y: 0.25,
+            z: 0.0,
+        });
+        assert!(build_export(&source, AdmPolicy::Strict).is_err());
+    }
+}

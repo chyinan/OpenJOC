@@ -54,6 +54,56 @@ pub struct AdmSourceEpochReport {
     pub binding_reason: Option<String>,
 }
 
+// Do not use rounded XML coordinates as an equality key. Be conservative even
+// about source properties not currently emitted by the reconstructed profile:
+// if an anchor, extent, gain, etc. changes, keep its original event boundary.
+fn same_hold_state(left: &MetadataUpdate, right: &MetadataUpdate) -> bool {
+    use openjoc_scene::{Position, Position3};
+    let coords = |p: &Position3| [p.x, p.y, p.z].map(f64::to_bits);
+    let state = |u: &MetadataUpdate| {
+        // Destructure exhaustively so a newly supported property cannot be
+        // silently omitted from this decision.
+        let MetadataUpdate {
+            object_id,
+            start_sample: _,
+            ramp_duration,
+            active,
+            position,
+            size,
+            priority,
+            gain_db,
+            channel_lock,
+            zones,
+            divergence,
+            trim_disabled,
+        } = u;
+        let (anchor, room, coded) = match position {
+            Position::Room(p) => (0, coords(p), None),
+            Position::RoomAtInfinity {
+                boundary_intersection,
+            } => (1, coords(boundary_intersection), None),
+            Position::Screen {
+                coded,
+                interpolated_room,
+            } => (2, coords(interpolated_room), Some(coords(coded))),
+            // position_for_adm rejects these before coalescing.
+            Position::Speaker(_) | Position::IntermediateSpatial(_) => return None,
+        };
+        Some((
+            *object_id,
+            *ramp_duration,
+            *active,
+            (anchor, room, coded),
+            [size.width, size.depth, size.height, *priority, *divergence].map(f64::to_bits),
+            gain_db.map(f64::to_bits),
+            *channel_lock,
+            *zones,
+            *trim_disabled,
+        ))
+    };
+    state(left).is_some_and(|key| Some(key) == state(right))
+}
+
 pub(super) fn dynamic_blocks_for_epoch(
     metadata_timeline: &[MetadataUpdate],
     profile: &DecodedJocBindingProfile,
@@ -84,7 +134,7 @@ pub(super) fn dynamic_blocks_for_epoch(
                 bound.oamd_dynamic_ordinal.0
             )));
         }
-        let mut blocks = Vec::with_capacity(updates.len());
+        let mut blocks: Vec<AdmDynamicBlock> = Vec::new();
         for (index, update) in updates.iter().enumerate() {
             let next_start = updates
                 .get(index + 1)
@@ -96,6 +146,20 @@ pub(super) fn dynamic_blocks_for_epoch(
                 )));
             }
             let position = position_for_adm(&update.position)?;
+            // Every event is still validated above. Only extend a hold if
+            // the retained block's initial jump has already reached its
+            // target. The first block is immediate; later moves take 250
+            // samples. The original start (and thus the ramp) stays put.
+            let immediate = blocks.len() == 1;
+            if let Some(previous) = blocks.last_mut()
+                && (immediate
+                    || previous.duration_samples
+                        >= u64::from(super::DOLBY_SUBSEQUENT_JUMP_INTERPOLATION_SAMPLES))
+                && same_hold_state(updates[index - 1], update)
+            {
+                previous.duration_samples = next_start - previous.start_sample;
+                continue;
+            }
             blocks.push(AdmDynamicBlock {
                 start_sample: update.start_sample,
                 duration_samples: next_start - update.start_sample,
